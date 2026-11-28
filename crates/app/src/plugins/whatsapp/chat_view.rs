@@ -288,6 +288,8 @@ pub struct ChatView {
     thumbs: HashMap<String, Option<PathBuf>>,
     /// Photos as shown in bubbles: the original when small, else a ≤720 px copy (see `preview`).
     previews: HashMap<String, Option<PathBuf>>,
+    /// Sticker under the mouse: the only one shown animated (others are stills, see `sticker_still`).
+    hovered_sticker: Option<String>,
     /// This chat's decoded images (RAM + GPU atlas), freed when the chat closes. gpui's global
     /// cache never evicts, so photos seen in old chats would pile up for the whole session.
     images: Entity<gpui::RetainAllImageCache>,
@@ -409,6 +411,7 @@ impl ChatView {
             thumbs: HashMap::new(),
             previews: HashMap::new(),
             images: gpui::RetainAllImageCache::new(cx),
+            hovered_sticker: None,
             composer_h: Rc::new(std::cell::Cell::new(64.)),
             recorder: None,
             error: None,
@@ -1645,38 +1648,56 @@ impl ChatView {
     /// ≤720 px JPEG made once in the background (a 12 MP photo decodes to ~48 MB otherwise).
     /// None while it's being made.
     fn preview(&mut self, m: &ChatMessage, cx: &mut Context<Self>) -> Option<PathBuf> {
-        const MAX: u32 = 720;
         let media = m.media.clone()?;
-        if let Some(p) = self.previews.get(&m.id) {
+        self.shrunk(&m.id, media, 720, false, cx)
+    }
+
+    /// Sticker as a still (first frame) of at most `max` px. Decoded stickers are 512×512 RGBA —
+    /// 1 MB per frame, every frame of an animated one — and the chat's image cache keeps them
+    /// all: a sticker-heavy chat held hundreds of MB. The animated original is shown on hover.
+    fn sticker_still(&mut self, id: &str, media: PathBuf, max: u32, cx: &mut Context<Self>) -> Option<PathBuf> {
+        self.shrunk(&format!("{id}-s{max}"), media, max, true, cx)
+    }
+
+    /// `media` as shown: the original when small (and not a sticker), else a copy of at most
+    /// `max` px (PNG for stickers, keeps transparency; JPEG for photos) made once in the
+    /// background. `None` until it's ready.
+    fn shrunk(&mut self, key: &str, media: PathBuf, max: u32, sticker: bool, cx: &mut Context<Self>) -> Option<PathBuf> {
+        if let Some(p) = self.previews.get(key) {
             return p.clone();
         }
-        if imagesize::size(&media).is_ok_and(|s| s.width.max(s.height) <= MAX as usize) {
-            self.previews.insert(m.id.clone(), Some(media.clone()));
+        if !sticker && imagesize::size(&media).is_ok_and(|s| s.width.max(s.height) <= max as usize) {
+            self.previews.insert(key.to_string(), Some(media.clone()));
             return Some(media);
         }
-        let dest = WhatsApp::global().dir().join("thumbs").join(format!("{}-{MAX}.jpg", m.id.replace(['/', ':'], "_")));
+        let ext = if sticker { "png" } else { "jpg" };
+        let dest = WhatsApp::global().dir().join("thumbs").join(format!("{}-{max}.{ext}", key.replace(['/', ':'], "_")));
         if dest.exists() {
-            self.previews.insert(m.id.clone(), Some(dest.clone()));
+            self.previews.insert(key.to_string(), Some(dest.clone()));
             return Some(dest);
         }
-        self.previews.insert(m.id.clone(), None);
-        let id = m.id.clone();
+        self.previews.insert(key.to_string(), None);
+        let key = key.to_string();
+        let original = media.clone();
         let task = cx.background_executor().spawn(async move {
-            let img = image::open(&media).ok()?.thumbnail(MAX, MAX).to_rgb8();
+            let img = image::open(&media).ok()?.thumbnail(max, max);
             std::fs::create_dir_all(dest.parent()?).ok()?;
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&dest).ok()?);
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img).ok()?;
+            let tmp = dest.with_extension("tmp");
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp).ok()?);
+            if sticker {
+                img.to_rgba8().write_to(&mut out, image::ImageFormat::Png).ok()?;
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img.to_rgb8()).ok()?;
+            }
+            drop(out);
+            std::fs::rename(&tmp, &dest).ok()?;
             Some(dest)
         });
         cx.spawn(async move |this, cx| {
             let made = task.await;
             let _ = this.update(cx, |this, cx| {
                 // Couldn't shrink it (format…): show the original.
-                let src = made.or_else(|| this.items.iter().find_map(|i| match i {
-                    Item::Msg(m) if m.id == id => m.media.clone(),
-                    _ => None,
-                }));
-                this.previews.insert(id, src);
+                this.previews.insert(key, Some(made.unwrap_or(original)));
                 cx.notify();
             });
         })
@@ -2297,11 +2318,37 @@ impl ChatView {
                 if m.media.is_none() {
                     wa.download(&m.chat, &m.id);
                 }
-                let src = if sticker { m.media.clone() } else { self.preview(m, cx) }.or_else(|| self.thumb(m));
+                let hovered = sticker && self.hovered_sticker.as_deref() == Some(m.id.as_str());
+                let src = if sticker {
+                    match m.media.clone() {
+                        Some(media) if hovered => Some(media),
+                        Some(media) => self.sticker_still(&m.id, media, 320, cx),
+                        None => None,
+                    }
+                } else {
+                    self.preview(m, cx)
+                }
+                .or_else(|| self.thumb(m));
                 let msg = m.clone();
                 let img = match src {
                     Some(p) => gpui::img(p).w(px(w)).h(px(h)).rounded(px(if sticker { 0. } else { 11. })).object_fit(gpui::ObjectFit::Cover).into_any_element(),
                     None => div().w(px(w)).h(px(h)).rounded(px(11.)).bg(theme::rgb(theme::SELECTED)).into_any_element(),
+                };
+                let img = if sticker {
+                    let id = m.id.clone();
+                    div()
+                        .id(SharedString::from(format!("stk-{}", m.id)))
+                        .child(img)
+                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                            let next = on.then(|| id.clone());
+                            if *on || this.hovered_sticker.as_deref() == Some(id.as_str()) {
+                                this.hovered_sticker = next;
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                } else {
+                    img
                 };
                 div()
                     .flex()
@@ -2993,7 +3040,7 @@ impl ChatView {
         gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element()
     }
 
-    fn render_stickers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_stickers(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.stickers_open {
             return None;
         }
@@ -3073,7 +3120,7 @@ impl ChatView {
         )
     }
 
-    fn render_sticker_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sticker_grid(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let favs = WhatsApp::global().store().stickers();
         if favs.is_empty() {
             div()
@@ -3093,6 +3140,7 @@ impl ChatView {
                 .overflow_y_scroll()
                 .children(favs.into_iter().enumerate().map(|(i, s)| {
                     let id = s.id.clone();
+                    let still = self.sticker_still(&format!("fav-{}", s.id), s.path.clone(), 144, cx);
                     div()
                         .id(("fav", i))
                         .size(px(72.))
@@ -3100,7 +3148,7 @@ impl ChatView {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|st| st.bg(theme::rgb(theme::HOVER)))
-                        .child(gpui::img(s.path).size_full().object_fit(gpui::ObjectFit::Contain))
+                        .children(still.map(|p| gpui::img(p).size_full().object_fit(gpui::ObjectFit::Contain)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             WhatsApp::global().send_sticker(&this.jid, &id);
                             this.interacted(cx);

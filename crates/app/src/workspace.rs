@@ -4320,7 +4320,7 @@ impl Workspace {
         );
         let content: AnyElement = match self.active_terminal() {
             Some(t) => t.clone().into_any_element(),
-            None => empty_state("No terminal open", "⌘T new terminal").into_any_element(),
+            None => self.render_terminal_empty(cx),
         };
         div()
             .flex()
@@ -4331,6 +4331,61 @@ impl Workspace {
             .child(bar)
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
+    }
+
+    /// Empty terminal panel: quick-start buttons for a shell, Claude Code or SSH.
+    fn render_terminal_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, icon_el: AnyElement, label: &'static str, hint: Option<&'static str>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w(px(200.))
+                .h(px(32.))
+                .px(px(12.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(theme::rgb(theme::BORDER))
+                .text_size(px(12.5))
+                .text_color(theme::rgb(theme::TEXT))
+                .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)))
+                .child(icon_el)
+                .child(div().flex_1().child(label))
+                .when_some(hint, |d, h| d.child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(h)))
+        };
+        let svg_icon = |path: &'static str, color: u32| gpui::svg().path(path).size(px(14.)).text_color(theme::rgb(color)).into_any_element();
+        let mut col = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .items_center()
+            .justify_center()
+            .bg(theme::rgb(theme::EDITOR_BG))
+            .child(div().mb(px(14.)).opacity(0.9).child(crate::assets::fragua_mark(44., theme::MARK_A, theme::MARK_B)))
+            .child(div().mb(px(8.)).text_size(px(13.)).text_color(theme::rgb(theme::TEXT_MUTED)).child("No terminal open"))
+            .child(button("empty-claude", crate::assets::claude_logo(14.).into_any_element(), "Claude Code", None).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                let cwd = this.active_project().and_then(|p| p.default_cwd());
+                this.open_claude(cwd, None, w, cx);
+            })))
+            .child(button("empty-terminal", svg_icon("icons/terminal.svg", 0x98c379), "Terminal", Some("⌘T")).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                this.new_terminal(&NewTerminal, w, cx);
+            })));
+        if crate::plugins::enabled(crate::plugins::SSH) {
+            // One server: connect directly. Otherwise open the new-tab menu (lists servers / "add one").
+            col = col.child(button("empty-ssh", svg_icon("icons/server.svg", 0x56b6c2), "SSH", None).on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
+                let servers = this.active_project().map(|p| p.servers.clone()).unwrap_or_default();
+                if let [server] = servers.as_slice() {
+                    this.open_ssh(server, w, cx);
+                } else {
+                    this.new_tab_menu = Some(e.position());
+                }
+                cx.notify();
+            })));
+        }
+        col.into_any_element()
     }
 
     fn render_editor_area(&mut self, cx: &mut Context<Self>) -> AnyElement {
