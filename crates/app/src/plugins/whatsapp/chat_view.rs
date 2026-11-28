@@ -2331,7 +2331,19 @@ impl ChatView {
                 .or_else(|| self.thumb(m));
                 let msg = m.clone();
                 let img = match src {
-                    Some(p) => gpui::img(p).w(px(w)).h(px(h)).rounded(px(if sticker { 0. } else { 11. })).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                    // gpui only advances GIF/WebP frames for images with an element id, so only the
+                    // hovered sticker gets one. The id must not be reused for another source: gpui
+                    // keeps the frame index per id and indexes the new image's frames with it
+                    // (an animated → still switch panicked with index out of bounds).
+                    Some(p) => {
+                        let animate = hovered && m.media.as_ref() == Some(&p);
+                        let i = gpui::img(p).w(px(w)).h(px(h)).rounded(px(if sticker { 0. } else { 11. })).object_fit(gpui::ObjectFit::Cover);
+                        if animate {
+                            i.id(SharedString::from(format!("anim-{}", m.id))).into_any_element()
+                        } else {
+                            i.into_any_element()
+                        }
+                    }
                     None => div().w(px(w)).h(px(h)).rounded(px(11.)).bg(theme::rgb(theme::SELECTED)).into_any_element(),
                 };
                 let img = if sticker {

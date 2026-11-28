@@ -173,6 +173,7 @@ fn main() {
         })
         .detach();
         bind_keys(cx);
+        notify::init();
         if plugins::enabled(plugins::WHATSAPP) {
             wa_bridge::init(cx);
         }

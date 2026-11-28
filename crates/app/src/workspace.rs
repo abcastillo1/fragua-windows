@@ -672,7 +672,11 @@ impl Workspace {
                 let cwd = t.cwd.clone().filter(|p| p.is_dir()).or_else(|| default_cwd.clone());
                 self.pending_restore = t.scrollback.as_deref().and_then(|id| std::fs::read_to_string(scrollback_file(id)).ok());
                 if t.title.as_deref() == Some("Claude") {
-                    self.open_claude(cwd, t.repository.clone(), window, cx);
+                    // Resume the conversation it had, if it's still on disk for that directory.
+                    let resume = t.claude_session.clone().filter(|id| {
+                        cwd.as_ref().is_some_and(|c| crate::claude_sessions::projects_dir().join(crate::claude_sessions::encode_dir(c)).join(format!("{id}.jsonl")).is_file())
+                    });
+                    self.open_claude_resume(cwd, t.repository.clone(), resume, window, cx);
                 } else {
                     self.open_terminal(cwd, t.repository.clone(), window, cx);
                 }
@@ -730,11 +734,20 @@ impl Workspace {
     /// Open a terminal that starts the real `claude` CLI inside the user's login shell,
     /// so PATH, auth, MCP servers, hooks and settings behave exactly as in any terminal.
     fn open_claude(&mut self, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_claude_resume(cwd, repository, None, window, cx);
+    }
+
+    /// Claude Code tab; with `resume`, it continues that session (`claude --resume <id>`).
+    fn open_claude_resume(&mut self, cwd: Option<PathBuf>, repository: Option<String>, resume: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.spawn_terminal(cwd, repository, window, cx) {
+            let line = match resume.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+                Some(id) => format!("claude --resume {id}\r"),
+                None => "claude\r".to_string(),
+            };
             view.update(cx, |t, cx| {
                 t.label = Some("Claude".into());
                 // Typed ahead: the shell reads it once its startup files are loaded.
-                t.send_input("claude\r");
+                t.send_input(&line);
                 cx.notify();
             });
             self.persist(cx);
@@ -3423,11 +3436,15 @@ impl Workspace {
                 .filter(|t| !t.read(cx).has_exited())
                 .map(|t| {
                     let t = t.read(cx);
+                    let is_claude = t.label.as_deref() == Some("Claude");
+                    let session = t.claude_status.as_ref().filter(|s| is_claude && !s.session_id.is_empty());
                     TerminalState {
-                        title: t.label.clone().filter(|l| l == "Claude"),
-                        cwd: t.current_cwd(),
+                        title: t.label.clone().filter(|_| is_claude),
+                        // Claude resumes by the session's own directory (sessions live per cwd).
+                        cwd: session.and_then(|s| s.cwd.clone()).or_else(|| t.current_cwd()),
                         repository: t.repository.clone(),
                         scrollback: Some(t.jt_id.clone()),
+                        claude_session: session.map(|s| s.session_id.clone()),
                     }
                 })
                 .collect();

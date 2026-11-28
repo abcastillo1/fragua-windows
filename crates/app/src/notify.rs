@@ -30,9 +30,50 @@ impl Source {
 static AUTHORIZED: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Ask for permission at launch: the answer comes back asynchronously, and until it does
+/// notifications fall back to osascript (Script Editor's icon, no image).
+pub fn init() {
+    native_ready();
+}
+
 pub fn notify(source: Source, title: &str, subtitle: &str, body: &str) {
-    if !native_ready() || !AUTHORIZED.load(Ordering::Relaxed) || !post(source, title, subtitle, body) {
+    if !native_ready() {
         osascript(title, subtitle, body);
+        return;
+    }
+    if !AUTHORIZED.load(Ordering::Relaxed) {
+        // Not known to be allowed (yet): this one goes through osascript, and the real
+        // permission is read again so the next ones go native once it's granted.
+        refresh_authorization();
+        osascript(title, subtitle, body);
+        return;
+    }
+    if !post(source, title, subtitle, body) {
+        osascript(title, subtitle, body);
+    }
+}
+
+/// Re-read the permission from the center (no prompt). A failed request used to switch native
+/// notifications off until restart, so WhatsApp's came with Script Editor's icon at times.
+#[allow(unexpected_cfgs)]
+fn refresh_authorization() {
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+    unsafe {
+        let center: *mut Object = msg_send![class!(UNUserNotificationCenter), currentNotificationCenter];
+        if center.is_null() {
+            return;
+        }
+        let handler = block::ConcreteBlock::new(|settings: *mut Object| {
+            if settings.is_null() {
+                return;
+            }
+            // authorized (2), provisional (3), ephemeral (4)
+            let status: isize = msg_send![settings, authorizationStatus];
+            AUTHORIZED.store(status >= 2, Ordering::Relaxed);
+        })
+        .copy();
+        let _: () = msg_send![center, getNotificationSettingsWithCompletionHandler: &*handler];
     }
 }
 
@@ -152,8 +193,9 @@ fn post(source: Source, title: &str, subtitle: &str, body: &str) -> bool {
         let (t, st, b) = (title.to_string(), subtitle.to_string(), body.to_string());
         let done = block::ConcreteBlock::new(move |err: *mut Object| {
             if !err.is_null() {
-                AUTHORIZED.store(false, Ordering::Relaxed);
+                // Only this one falls back; whether it's still allowed is checked again.
                 osascript(&t, &st, &b);
+                refresh_authorization();
             }
         })
         .copy();

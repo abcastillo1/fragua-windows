@@ -195,6 +195,10 @@ pub struct Music {
     /// Podcast / video progress by id (finished or where it was left).
     progress: HashMap<String, Progress>,
     progress_saved: Instant,
+    /// Last write of `session.json` (what's playing, restored on the next launch).
+    session_saved: Instant,
+    /// Restored from the last session but not loaded yet: Play loads it at `position`.
+    restored: bool,
     /// Audio URLs being resolved ahead of time.
     prefetching: HashSet<String>,
     /// The weekly "refresh preferences" Claude task, run by hand.
@@ -240,9 +244,18 @@ pub fn init(cx: &mut App) {
         // Library thumbnails are on disk already: offline lists show them too.
         let saved: Vec<Track> = m.library.iter().map(|e| e.track.clone()).collect();
         m.ensure_thumbs(&saved, cx);
+        m.restore_session(cx);
         m
     });
     cx.set_global(MusicGlobal(music.clone()));
+    {
+        let music = music.clone();
+        cx.on_app_quit(move |cx| {
+            music.read(cx).save_session();
+            async {}
+        })
+        .detach();
+    }
 
     // YouTube links opened in Brave play here (their tabs are closed).
     let (link_tx, mut link_rx) = futures::channel::mpsc::unbounded::<String>();
@@ -359,6 +372,8 @@ impl Music {
             suggesting: HashSet::new(),
             progress: load_progress(),
             progress_saved: Instant::now(),
+            session_saved: Instant::now(),
+            restored: false,
             prefetching: HashSet::new(),
             renewing: false,
             downloaded: HashSet::new(),
@@ -416,6 +431,7 @@ impl Music {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let Some(track) = self.current().cloned() else { return };
+        self.restored = false;
         if self.resume_at.is_none() {
             // Unfinished podcast / video: continue where it was left.
             if let Some(p) = self.progress.get(&track.id).filter(|p| track.mode != Mode::Music && !p.finished && p.pos > 20.) {
@@ -567,7 +583,7 @@ impl Music {
         if self.index.is_none() {
             return;
         }
-        if playing && self.error.is_some() {
+        if playing && (self.error.is_some() || self.restored) {
             // Retry (e.g. an expired URL after a long pause).
             let cur = self.current().map(|t| t.id.clone());
             self.urls.retain(|(id, _), _| Some(id) != cur.as_ref());
@@ -585,6 +601,7 @@ impl Music {
             self.audio.pause();
             self.video.pause();
             self.record_progress(false);
+            self.save_session();
         }
         self.sync_now_playing();
         cx.notify();
@@ -883,6 +900,10 @@ impl Music {
         if self.playing && self.progress_saved.elapsed() > Duration::from_secs(10) {
             self.record_progress(false);
         }
+        if self.playing && self.session_saved.elapsed() > Duration::from_secs(5) {
+            self.session_saved = Instant::now();
+            self.save_session();
+        }
         // Keep the muted video on the audio clock.
         if self.video_on && self.video_loaded.is_some() && self.video_loaded.as_deref() == self.current().map(|t| t.id.as_str()) {
             let visible = !self.video_view.is_hidden();
@@ -1011,6 +1032,43 @@ impl Music {
 
     pub fn progress_of(&self, id: &str) -> Option<&Progress> {
         self.progress.get(id)
+    }
+
+    /// Write what's playing (queue, track, position) so the next launch picks it up again.
+    fn save_session(&self) {
+        let Some(index) = self.index.filter(|&i| i < self.queue.len()) else {
+            let _ = std::fs::remove_file(session_file());
+            return;
+        };
+        let session = Session {
+            queue: self.queue.clone(),
+            index,
+            position: self.position,
+            playing: self.playing,
+            video_on: self.video_on,
+            at: now_secs(),
+        };
+        save_json(&session_file(), &session);
+    }
+
+    /// Back to the last session's track and position. It keeps playing when it was playing
+    /// until shortly before quitting (a reinstall / restart); otherwise it waits for Play.
+    fn restore_session(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = std::fs::read(session_file()).ok().and_then(|b| serde_json::from_slice::<Session>(&b).ok()) else { return };
+        let Some(track) = s.queue.get(s.index).cloned() else { return };
+        self.queue = s.queue;
+        self.index = Some(s.index);
+        self.video_on = s.video_on;
+        if s.playing && now_secs() - s.at < 15 * 60 {
+            self.resume_at = Some(s.position);
+            self.start(cx);
+        } else {
+            self.restored = true;
+            self.position = s.position;
+            self.duration = track.duration.unwrap_or(0.);
+            self.ensure_thumbs(std::slice::from_ref(&track), cx);
+            self.sync_now_playing();
+        }
     }
 
     /// Save where the current podcast / video is (music isn't tracked: it may repeat).
@@ -2235,6 +2293,21 @@ fn prune_song_cache() {
             let _ = std::fs::remove_file(path.with_extension("dur"));
         }
     }
+}
+
+/// What was playing when the app quit (see `Music::save_session`).
+#[derive(Serialize, Deserialize)]
+struct Session {
+    queue: Vec<Track>,
+    index: usize,
+    position: f64,
+    playing: bool,
+    video_on: bool,
+    at: i64,
+}
+
+fn session_file() -> PathBuf {
+    music_dir().join("session.json")
 }
 
 fn load_progress() -> HashMap<String, Progress> {

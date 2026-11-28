@@ -121,6 +121,15 @@ fi
 if [[ -n "${BUNDLE_ONLY:-}" ]]; then echo "Built $WORK"; exit 0; fi
 
 # Replace the installed copy (quit it first).
+# A normal quit first: the app saves terminals' output, open files, Claude sessions and what
+# was playing on quit, so the next launch picks up where it was. pkill only if it hangs.
+if pgrep -x juan-terminal >/dev/null; then
+  osascript -e 'tell application id "dev.juan-terminal.app" to quit' >/dev/null 2>&1 || true
+  for _ in $(seq 1 20); do
+    pgrep -x juan-terminal >/dev/null || break
+    sleep 0.5
+  done
+fi
 pkill -x juan-terminal 2>/dev/null || true
 sleep 0.5
 rm -rf "$DEST" "/Applications/Juan Terminal.app"  # old name (before Fragua)
