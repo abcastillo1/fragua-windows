@@ -1658,11 +1658,19 @@ impl ChatView {
         self.shrunk(&m.id, media, 720, false, cx)
     }
 
+    /// Whether `media` is decoded in this chat's image cache (starting the decode if not).
+    /// The cache reads `window.current_view()`, which only exists while rendering: outside a
+    /// render (event handlers, tasks) it panicked, so run it as this view.
+    fn image_decoded(&self, media: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let res = gpui::Resource::Path(media.into());
+        let images = self.images.clone();
+        window.with_rendered_view(cx.entity_id(), |window| images.update(cx, |c, cx| c.load(&res, window, cx)).is_some())
+    }
+
     /// Decode the hovered sticker's animated original into this chat's image cache, then show
     /// it (`anim_ready`). The still stays up meanwhile, so nothing flashes.
     fn preload_animated(&mut self, id: String, media: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let res = gpui::Resource::Path(media.into());
-        if self.images.update(cx, |c, cx| c.load(&res, window, cx)).is_some() {
+        if self.image_decoded(&media, window, cx) {
             self.anim_ready = Some(id);
             return;
         }
@@ -1674,7 +1682,7 @@ impl ChatView {
                     if this.hovered_sticker.as_deref() != Some(id.as_str()) {
                         return true;
                     }
-                    if this.images.update(cx, |c, cx| c.load(&res, window, cx)).is_some() {
+                    if this.image_decoded(&media, window, cx) {
                         this.anim_ready = Some(id.clone());
                         cx.notify();
                         return true;

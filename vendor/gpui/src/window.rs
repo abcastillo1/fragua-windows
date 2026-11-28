@@ -3363,7 +3363,8 @@ impl Window {
         self.rendered_entity_stack.last().copied().unwrap()
     }
 
-    pub(crate) fn with_rendered_view<R>(
+    /// Run `f` as if `id` were the view being rendered (for APIs that read `current_view`).
+    pub fn with_rendered_view<R>(
         &mut self,
         id: EntityId,
         f: impl FnOnce(&mut Self) -> R,
