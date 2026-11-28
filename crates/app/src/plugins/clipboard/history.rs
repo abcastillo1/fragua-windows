@@ -1,11 +1,12 @@
 //! Clipboard history: watches the general pasteboard (its change count, polled twice a
-//! second on the main thread: one integer read, no copying) and keeps the text copied, newest
-//! first, in `<state>/clipboard.json`. Copies that password managers mark as concealed or
-//! transient are skipped. Pinned entries (snippets) are never pruned.
+//! second on the main thread: one integer read, no copying) and keeps what was copied, newest
+//! first, in `<state>/clipboard.json`: text (classified as plain text, link or color), images
+//! (saved as PNG under `<state>/clipboard-assets/`) and Finder files (their paths). Copies that
+//! password managers mark as concealed or transient are skipped. Favorites are never pruned.
 
 #![allow(unexpected_cfgs)] // objc 0.2 macros
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
@@ -15,17 +16,215 @@ use crate::plugins::{self, CLIPBOARD};
 
 /// Longest text kept (bigger copies are skipped: logs, whole files).
 const MAX_TEXT: usize = 200_000;
+/// Biggest image kept (PNG bytes).
+const MAX_IMAGE: usize = 40 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Text,
+    Link,
+    Color,
+    Image,
+    File,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
+    /// Content hash: identifies the entry (dedup, favorite, delete).
+    #[serde(default)]
+    pub id: String,
+    /// The text; for files their paths (one per line); for images a label.
     pub text: String,
     /// Unix seconds of the last copy.
     pub at: i64,
     /// App in front when it was copied.
     #[serde(default)]
     pub app: String,
+    /// That app's bundle (for its icon).
+    #[serde(default)]
+    pub app_path: String,
+    /// Favorite (never pruned, listed first).
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub kind: Kind,
+    /// Image: the saved PNG. File: the copied files.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Image size in pixels.
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    /// Image / file size in bytes.
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+impl Clip {
+    /// Image or files: something that can be dragged out as a file.
+    pub fn is_asset(&self) -> bool {
+        matches!(self.kind, Kind::Image | Kind::File) && !self.files.is_empty()
+    }
+
+    /// First file (the PNG of an image).
+    pub fn path(&self) -> Option<&Path> {
+        self.files.first().map(Path::new)
+    }
+
+    /// A file that's an image (shown as a thumbnail).
+    pub fn image_path(&self) -> Option<&Path> {
+        let p = self.path()?;
+        match self.kind {
+            Kind::Image => Some(p),
+            Kind::File if is_image_file(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self.kind {
+            Kind::File => {
+                let names: Vec<String> = self.files.iter().map(|f| Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone())).collect();
+                match names.len() {
+                    0 => String::new(),
+                    1 => names[0].clone(),
+                    n => format!("{} y {} más", names[0], n - 1),
+                }
+            }
+            _ => self.text.clone(),
+        }
+    }
+}
+
+pub fn is_image_file(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "bmp" | "tiff" | "tif" | "avif" | "svg"))
+}
+
+fn hash(prefix: &str, bytes: &[u8]) -> String {
+    let mut h = sha1_smol::Sha1::new();
+    h.update(prefix.as_bytes());
+    h.update(bytes);
+    h.digest().to_string()
+}
+
+fn text_id(text: &str) -> String {
+    hash("t:", text.as_bytes())
+}
+
+/// Text → link / color / plain text.
+pub fn classify(text: &str) -> Kind {
+    let t = text.trim();
+    if parse_color(t).is_some() {
+        return Kind::Color;
+    }
+    if !t.contains(char::is_whitespace) && (t.starts_with("https://") || t.starts_with("http://")) && t.len() > 10 {
+        return Kind::Link;
+    }
+    Kind::Text
+}
+
+/// `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(…)`, `rgba(…)`, `hsl(…)` → (r, g, b, alpha).
+pub fn parse_color(t: &str) -> Option<(u8, u8, u8, f32)> {
+    let t = t.trim().trim_end_matches(';');
+    if t.len() > 40 || t.contains('\n') {
+        return None;
+    }
+    if let Some(h) = t.strip_prefix('#') {
+        if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let v = |s: &str| u8::from_str_radix(s, 16).ok();
+        return match h.len() {
+            3 => {
+                let c: Vec<u8> = h.chars().filter_map(|c| v(&format!("{c}{c}"))).collect();
+                Some((c[0], c[1], c[2], 1.))
+            }
+            6 => Some((v(&h[0..2])?, v(&h[2..4])?, v(&h[4..6])?, 1.)),
+            8 => Some((v(&h[0..2])?, v(&h[2..4])?, v(&h[4..6])?, v(&h[6..8])? as f32 / 255.)),
+            _ => None,
+        };
+    }
+    let lower = t.to_ascii_lowercase();
+    let (func, rest) = lower.split_once('(')?;
+    let args: Vec<&str> = rest.strip_suffix(')')?.split(|c| c == ',' || c == ' ' || c == '/').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if args.len() < 3 || args.len() > 4 {
+        return None;
+    }
+    let num = |s: &str| s.trim_end_matches('%').trim_end_matches("deg").parse::<f32>().ok();
+    let alpha = match args.get(3) {
+        Some(a) if a.ends_with('%') => num(a)? / 100.,
+        Some(a) => num(a)?,
+        None => 1.,
+    };
+    match func {
+        "rgb" | "rgba" => {
+            let c = |s: &str| -> Option<u8> { Some(if s.ends_with('%') { (num(s)? * 2.55).round() } else { num(s)? }.clamp(0., 255.) as u8) };
+            Some((c(args[0])?, c(args[1])?, c(args[2])?, alpha))
+        }
+        "hsl" | "hsla" => {
+            let (r, g, b) = hsl_to_rgb(num(args[0])?, num(args[1])? / 100., num(args[2])? / 100.);
+            Some((r, g, b, alpha))
+        }
+        _ => None,
+    }
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let c = (1. - (2. * l - 1.).abs()) * s;
+    let hp = (h.rem_euclid(360.)) / 60.;
+    let x = c * (1. - (hp % 2. - 1.).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.),
+        1 => (x, c, 0.),
+        2 => (0., c, x),
+        3 => (0., x, c),
+        4 => (x, 0., c),
+        _ => (c, 0., x),
+    };
+    let m = l - c / 2.;
+    let f = |v: f32| ((v + m) * 255.).round().clamp(0., 255.) as u8;
+    (f(r), f(g), f(b))
+}
+
+/// The color in every notation: (label, value).
+pub fn color_formats(r: u8, g: u8, b: u8, a: f32) -> Vec<(&'static str, String)> {
+    let (rf, gf, bf) = (r as f32 / 255., g as f32 / 255., b as f32 / 255.);
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.;
+    let d = max - min;
+    let s = if d == 0. { 0. } else { d / (1. - (2. * l - 1.).abs()) };
+    let h = if d == 0. {
+        0.
+    } else if max == rf {
+        60. * (((gf - bf) / d).rem_euclid(6.))
+    } else if max == gf {
+        60. * ((bf - rf) / d + 2.)
+    } else {
+        60. * ((rf - gf) / d + 4.)
+    };
+    let k = 1. - max;
+    let cmyk = |v: f32| if k >= 1. { 0. } else { (1. - v - k) / (1. - k) * 100. };
+    let mut out = vec![
+        ("HEX", if a < 1. { format!("#{r:02X}{g:02X}{b:02X}{:02X}", (a * 255.).round() as u8) } else { format!("#{r:02X}{g:02X}{b:02X}") }),
+        ("RGB", if a < 1. { format!("rgba({r}, {g}, {b}, {a:.2})") } else { format!("rgb({r}, {g}, {b})") }),
+        ("HSL", format!("hsl({:.0}, {:.0}%, {:.0}%)", h, s * 100., l * 100.)),
+        ("CMYK", format!("cmyk({:.0}%, {:.0}%, {:.0}%, {:.0}%)", cmyk(rf), cmyk(gf), cmyk(bf), k * 100.)),
+    ];
+    out.push(("SwiftUI", format!("Color(red: {rf:.3}, green: {gf:.3}, blue: {bf:.3})")));
+    out
+}
+
+/// 2,4 MB / 364 KB.
+pub fn fmt_bytes(b: u64) -> String {
+    match b {
+        0..1024 => format!("{b} B"),
+        1024..1_048_576 => format!("{} KB", b / 1024),
+        _ => format!("{:.1} MB", b as f64 / 1_048_576.).replace('.', ","),
+    }
 }
 
 pub struct History {
@@ -46,6 +245,11 @@ fn file() -> PathBuf {
     workspace_state::state_dir().join("clipboard.json")
 }
 
+/// Where copied images are kept.
+fn assets_dir() -> PathBuf {
+    workspace_state::state_dir().join("clipboard-assets")
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -55,7 +259,14 @@ pub fn init(cx: &mut App) {
     if cx.has_global::<HistoryGlobal>() {
         return;
     }
-    let entries: Vec<Clip> = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut entries: Vec<Clip> = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // Entries saved before ids / kinds existed.
+    for e in &mut entries {
+        if e.id.is_empty() {
+            e.id = text_id(&e.text);
+            e.kind = classify(&e.text);
+        }
+    }
     let history = cx.new(|cx| {
         let mut h = History { entries, last_change: unsafe { change_count() }, _poll: None, save_task: None };
         h.prune();
@@ -68,6 +279,7 @@ pub fn init(cx: &mut App) {
         h
     });
     cx.set_global(HistoryGlobal(history));
+    super::shelf::init(cx);
 }
 
 impl History {
@@ -80,39 +292,79 @@ impl History {
         if !plugins::enabled(CLIPBOARD) {
             return;
         }
-        let Some((text, app)) = (unsafe { read_pasteboard() }) else { return };
-        self.add(text, app, cx);
+        let Some((copied, app, app_path)) = (unsafe { read_pasteboard() }) else { return };
+        if !app_path.is_empty() {
+            crate::launcher::ensure_icon(Path::new(&app_path));
+        }
+        let base = Clip { id: String::new(), text: String::new(), at: now(), app, app_path, pinned: false, kind: Kind::Text, files: Vec::new(), width: 0, height: 0, bytes: 0 };
+        let clip = match copied {
+            Copied::Text(text) => {
+                if text.trim().is_empty() || text.len() > MAX_TEXT {
+                    return;
+                }
+                Clip { id: text_id(&text), kind: classify(&text), text, ..base }
+            }
+            Copied::Image(png) => {
+                if png.len() > MAX_IMAGE {
+                    return;
+                }
+                let id = hash("i:", &png);
+                let path = assets_dir().join(format!("{id}.png"));
+                if !path.exists() {
+                    let _ = std::fs::create_dir_all(assets_dir());
+                    if std::fs::write(&path, &png).is_err() {
+                        return;
+                    }
+                }
+                let (width, height) = imagesize::blob_size(&png).map(|s| (s.width as u32, s.height as u32)).unwrap_or((0, 0));
+                Clip { id, kind: Kind::Image, text: format!("Imagen {width} × {height}"), files: vec![path.display().to_string()], width, height, bytes: png.len() as u64, ..base }
+            }
+            Copied::Files(files) => {
+                let text = files.join("\n");
+                let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
+                let (width, height) = match files.first().map(Path::new) {
+                    Some(p) if files.len() == 1 && is_image_file(p) => imagesize::size(p).map(|s| (s.width as u32, s.height as u32)).unwrap_or((0, 0)),
+                    _ => (0, 0),
+                };
+                for f in &files {
+                    if !is_image_file(Path::new(f)) {
+                        crate::launcher::ensure_icon(Path::new(f));
+                    }
+                }
+                Clip { id: hash("f:", text.as_bytes()), kind: Kind::File, text, files, width, height, bytes, ..base }
+            }
+        };
+        self.add(clip, cx);
     }
 
-    fn add(&mut self, text: String, app: String, cx: &mut Context<Self>) {
-        if text.trim().is_empty() || text.len() > MAX_TEXT {
-            return;
+    fn add(&mut self, mut clip: Clip, cx: &mut Context<Self>) {
+        if let Some(ix) = self.entries.iter().position(|e| e.id == clip.id) {
+            clip.pinned = self.entries.remove(ix).pinned;
         }
-        let pinned = match self.entries.iter().position(|e| e.text == text) {
-            Some(ix) => self.entries.remove(ix).pinned,
-            None => false,
-        };
-        self.entries.insert(0, Clip { text, at: now(), app, pinned });
+        self.entries.insert(0, clip);
         self.prune();
         self.save(cx);
         cx.notify();
     }
 
-    /// Keep the configured number of entries / days (pinned ones always stay).
+    /// Keep the configured number of entries / days (favorites always stay).
     fn prune(&mut self) {
         let max = plugins::choice_number(CLIPBOARD, "history_size").unwrap_or(500) as usize;
         let oldest = plugins::choice_number(CLIPBOARD, "history_days").map(|d| now() - d as i64 * 86_400);
         let mut kept = 0;
+        let mut dropped = Vec::new();
         self.entries.retain(|e| {
             if e.pinned {
                 return true;
             }
             if oldest.is_some_and(|o| e.at < o) || kept >= max {
+                dropped.push(e.clone());
                 return false;
             }
             kept += 1;
             true
         });
+        drop_assets(dropped);
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -132,23 +384,27 @@ impl History {
         }));
     }
 
-    pub fn toggle_pin(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(e) = self.entries.iter_mut().find(|e| e.text == text) {
+    pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
             e.pinned = !e.pinned;
         }
         self.save(cx);
         cx.notify();
     }
 
-    pub fn remove(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.entries.retain(|e| e.text != text);
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (gone, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.entries).into_iter().partition(|e| e.id == id);
+        self.entries = kept;
+        drop_assets(gone);
         self.save(cx);
         cx.notify();
     }
 
-    /// Delete the history; pinned entries stay.
+    /// Delete the history; favorites stay.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.entries.retain(|e| e.pinned);
+        let (kept, gone): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.entries).into_iter().partition(|e| e.pinned);
+        self.entries = kept;
+        drop_assets(gone);
         self.save(cx);
         cx.notify();
     }
@@ -162,6 +418,47 @@ impl History {
             cx.notify();
         }
     }
+}
+
+/// Delete the saved PNGs of removed image entries (files copied in Finder are never touched).
+fn drop_assets(gone: Vec<Clip>) {
+    let dir = assets_dir();
+    let files: Vec<PathBuf> = gone.into_iter().filter(|c| c.kind == Kind::Image).flat_map(|c| c.files).map(PathBuf::from).filter(|p| p.starts_with(&dir)).collect();
+    if !files.is_empty() {
+        std::thread::spawn(move || {
+            for f in files {
+                let _ = std::fs::remove_file(f);
+            }
+        });
+    }
+}
+
+/// Put the entry back on the pasteboard, in its own type (text, PNG or file URLs).
+pub fn write_clip(clip: &Clip, cx: &mut App) {
+    match clip.kind {
+        Kind::Image => match clip.path().and_then(|p| std::fs::read(p).ok()) {
+            Some(png) => cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png))),
+            None => cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.text.clone())),
+        },
+        Kind::File => unsafe { write_files(&clip.files) },
+        _ => cx.write_to_clipboard(gpui::ClipboardItem::new_string(clip.text.clone())),
+    }
+}
+
+/// Copy the entry and, when allowed, paste it into `target` (the app that was in front; the
+/// one in front now when `None`).
+pub fn paste_clip(clip: &Clip, target: Option<i32>, cx: &mut App) {
+    write_clip(clip, cx);
+    if !plugins::setting(CLIPBOARD, "paste_on_pick") || !accessibility_trusted() {
+        return;
+    }
+    if let Some(pid) = target.filter(|p| *p != std::process::id() as i32) {
+        unsafe { activate_pid(pid) };
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(90));
+        unsafe { post_cmd_v() };
+    });
 }
 
 /// Copy `text` and, when allowed (setting + Accessibility permission), paste it into the app
@@ -247,8 +544,28 @@ unsafe fn rust_string(ns: *mut Object) -> Option<String> {
     }
 }
 
-/// (text, app in front), or None for non-text or concealed copies (password managers).
-unsafe fn read_pasteboard() -> Option<(String, String)> {
+pub enum Copied {
+    Text(String),
+    /// PNG bytes.
+    Image(Vec<u8>),
+    /// File paths.
+    Files(Vec<String>),
+}
+
+unsafe fn ns_data_bytes(data: *mut Object) -> Option<Vec<u8>> {
+    if data.is_null() {
+        return None;
+    }
+    unsafe {
+        let len: usize = msg_send![data, length];
+        let ptr: *const u8 = msg_send![data, bytes];
+        (!ptr.is_null() && len > 0).then(|| std::slice::from_raw_parts(ptr, len).to_vec())
+    }
+}
+
+/// (what was copied, app in front, its bundle path), or None for concealed copies (password
+/// managers) and types we don't keep.
+unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
     unsafe {
         let pb = general();
         if pb.is_null() {
@@ -259,18 +576,133 @@ unsafe fn read_pasteboard() -> Option<(String, String)> {
             return None;
         }
         let n: usize = msg_send![types, count];
+        let mut names = Vec::with_capacity(n);
         for i in 0..n {
             let t: *mut Object = msg_send![types, objectAtIndex: i];
             let name = rust_string(t).unwrap_or_default();
             if name.starts_with("org.nspasteboard.Concealed") || name.starts_with("org.nspasteboard.Transient") || name.starts_with("org.nspasteboard.AutoGenerated") || name.starts_with("com.agilebits") {
                 return None;
             }
+            names.push(name);
         }
-        let text = rust_string(msg_send![pb, stringForType: ns_string("public.utf8-plain-text")])?;
+        let has = |t: &str| names.iter().any(|n| n == t);
+        let copied = if has("public.file-url") {
+            // Finder files: NSURLs → paths.
+            let classes: *mut Object = msg_send![class!(NSArray), arrayWithObject: class!(NSURL)];
+            let urls: *mut Object = msg_send![pb, readObjectsForClasses: classes options: std::ptr::null_mut::<Object>()];
+            let mut files = Vec::new();
+            if !urls.is_null() {
+                let n: usize = msg_send![urls, count];
+                for i in 0..n {
+                    let u: *mut Object = msg_send![urls, objectAtIndex: i];
+                    let is_file: objc::runtime::BOOL = msg_send![u, isFileURL];
+                    if is_file == objc::runtime::YES {
+                        if let Some(p) = rust_string(msg_send![u, path]) {
+                            files.push(p);
+                        }
+                    }
+                }
+            }
+            if files.is_empty() {
+                return None;
+            }
+            Copied::Files(files)
+        } else if let Some(text) = rust_string(msg_send![pb, stringForType: ns_string("public.utf8-plain-text")]).filter(|t| !t.trim().is_empty()) {
+            Copied::Text(text)
+        } else if has("public.png") {
+            Copied::Image(ns_data_bytes(msg_send![pb, dataForType: ns_string("public.png")])?)
+        } else if has("public.tiff") {
+            // TIFF (screenshots from some apps, Preview…) → PNG.
+            let data: *mut Object = msg_send![pb, dataForType: ns_string("public.tiff")];
+            if data.is_null() {
+                return None;
+            }
+            let rep: *mut Object = msg_send![class!(NSBitmapImageRep), imageRepWithData: data];
+            if rep.is_null() {
+                return None;
+            }
+            let props: *mut Object = msg_send![class!(NSDictionary), dictionary];
+            Copied::Image(ns_data_bytes(msg_send![rep, representationUsingType: 4u64 properties: props])?)
+        } else {
+            return None;
+        };
         let ws: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
         let front: *mut Object = if ws.is_null() { std::ptr::null_mut() } else { msg_send![ws, frontmostApplication] };
-        let app = if front.is_null() { String::new() } else { rust_string(msg_send![front, localizedName]).unwrap_or_default() };
-        Some((text, app))
+        let (app, app_path) = if front.is_null() {
+            (String::new(), String::new())
+        } else {
+            let url: *mut Object = msg_send![front, bundleURL];
+            let path = if url.is_null() { String::new() } else { rust_string(msg_send![url, path]).unwrap_or_default() };
+            (rust_string(msg_send![front, localizedName]).unwrap_or_default(), path)
+        };
+        Some((copied, app, app_path))
+    }
+}
+
+/// Put file URLs on the pasteboard (pastes the files in Finder, attaches them in mail…).
+unsafe fn write_files(files: &[String]) {
+    unsafe {
+        let pb = general();
+        if pb.is_null() {
+            return;
+        }
+        let arr: *mut Object = msg_send![class!(NSMutableArray), array];
+        for f in files {
+            let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath: ns_string(f)];
+            if !url.is_null() {
+                let _: () = msg_send![arr, addObject: url];
+            }
+        }
+        let _: i64 = msg_send![pb, clearContents];
+        let _: objc::runtime::BOOL = msg_send![pb, writeObjects: arr];
+    }
+}
+
+/// Pid of the app in front (to paste back into it).
+pub fn frontmost_pid() -> Option<i32> {
+    unsafe {
+        let ws: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if ws.is_null() {
+            return None;
+        }
+        let front: *mut Object = msg_send![ws, frontmostApplication];
+        if front.is_null() {
+            return None;
+        }
+        let pid: i32 = msg_send![front, processIdentifier];
+        Some(pid)
+    }
+}
+
+unsafe fn activate_pid(pid: i32) {
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+        if !app.is_null() {
+            // NSApplicationActivateIgnoringOtherApps
+            let _: objc::runtime::BOOL = msg_send![app, activateWithOptions: 2u64];
+        }
+    }
+}
+
+/// Reveal in Finder.
+pub fn reveal(path: &Path) {
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+}
+
+/// Open with the default app (files) or browser (links).
+pub fn open(target: &str) {
+    let _ = std::process::Command::new("/usr/bin/open").arg(target).spawn();
+}
+
+/// "5 min", "2 h", "ayer"… (cards).
+pub fn ago_short(t: i64) -> String {
+    let d = (now() - t).max(0);
+    match d {
+        0..60 => "ahora".into(),
+        60..3600 => format!("{} min", d / 60),
+        3600..86_400 => format!("{} h", d / 3600),
+        86_400..172_800 => "ayer".into(),
+        _ => format!("{} d", d / 86_400),
     }
 }
 
@@ -283,5 +715,33 @@ pub fn ago(t: i64) -> String {
         3600..86_400 => format!("hace {} h", d / 3600),
         86_400..172_800 => "ayer".into(),
         _ => format!("hace {} días", d / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors() {
+        assert_eq!(parse_color("#C19AFA"), Some((0xc1, 0x9a, 0xfa, 1.)));
+        assert_eq!(parse_color("#fff"), Some((255, 255, 255, 1.)));
+        assert_eq!(parse_color("rgb(193, 154, 250)"), Some((193, 154, 250, 1.)));
+        assert_eq!(parse_color("hsl(0, 100%, 50%)"), Some((255, 0, 0, 1.)));
+        assert_eq!(parse_color("#hello"), None);
+        assert_eq!(parse_color("rgb(1,2)"), None);
+        let f = color_formats(193, 154, 250, 1.);
+        assert_eq!(f[0].1, "#C19AFA");
+        assert_eq!(f[1].1, "rgb(193, 154, 250)");
+        assert_eq!(f[2].1, "hsl(264, 91%, 79%)");
+        assert_eq!(f[3].1, "cmyk(23%, 38%, 0%, 2%)");
+    }
+
+    #[test]
+    fn kinds() {
+        assert_eq!(classify("#0080FF"), Kind::Color);
+        assert_eq!(classify("https://macapp.supply/"), Kind::Link);
+        assert_eq!(classify("see https://x.dev now"), Kind::Text);
+        assert_eq!(classify("Minneapolis 55410"), Kind::Text);
     }
 }

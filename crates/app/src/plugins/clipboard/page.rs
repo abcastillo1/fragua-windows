@@ -32,7 +32,7 @@ impl ClipboardPage {
     }
 
     fn row(&self, ix: usize, c: &Clip, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let preview: String = c.text.lines().filter(|l| !l.trim().is_empty()).take(3).map(|l| l.chars().take(220).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let preview: String = c.label().lines().filter(|l| !l.trim().is_empty()).take(3).map(|l| l.chars().take(220).collect::<String>()).collect::<Vec<_>>().join("\n");
         let lines = c.text.lines().count();
         let mut meta = vec![history::ago(c.at)];
         if !c.app.is_empty() {
@@ -42,8 +42,8 @@ impl ClipboardPage {
             meta.push(format!("{lines} líneas"));
         }
         meta.push(format!("{} caracteres", c.text.chars().count()));
-        let copied = self.copied.as_deref() == Some(c.text.as_str());
-        let (t1, t2, t3) = (c.text.clone(), c.text.clone(), c.text.clone());
+        let copied = self.copied.as_deref() == Some(c.id.as_str());
+        let (t1, t2, clip) = (c.id.clone(), c.id.clone(), c.clone());
         let h1 = self.history.clone();
         let h2 = self.history.clone();
         div()
@@ -105,8 +105,8 @@ impl ClipboardPage {
                     ),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(t3.clone()));
-                this.copied = Some(t3.clone());
+                history::write_clip(&clip, cx);
+                this.copied = Some(clip.id.clone());
                 cx.notify();
             }))
             .into_any_element()
@@ -129,7 +129,7 @@ impl Render for ClipboardPage {
         let header = |label: SharedString| div().px(px(14.)).pt(px(14.)).pb(px(4.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child(label);
         let mut ix = 0;
         if !pinned.is_empty() {
-            list = list.child(header("FIJADOS".into()));
+            list = list.child(header("FAVORITOS".into()));
             for c in pinned {
                 list = list.child(self.row(ix, c, cx));
                 ix += 1;

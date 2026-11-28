@@ -16,7 +16,7 @@ crates/app/src/plugins/
   whatsapp/           WhatsApp (chats, notifications, Dock badge, MCP tools)
   google/             Google Calendar y Gmail (OAuth, agenda, Meet links, unread mail)
   http/               Cliente HTTP (Postman v2.1 collections / environments, curl)
-  clipboard/          Portapapeles (history, pinned snippets, paste from the launcher)
+  clipboard/          Portapapeles (history, favorites, notch shelf, paste from the launcher)
   two_factor/         Códigos 2FA (TOTP)
   ssh/                Servidores SSH (client in crates/ssh_remote)
   ai_usage/           Métricas de uso de IA (⌘⇧U)
@@ -48,7 +48,7 @@ shortcuts, notifications and Dock badge). Their version is the app's: they updat
 | `whatsapp` | WhatsApp | Notificaciones · sin leer en el Dock |
 | `google` | Google Calendar y Gmail | Aviso N min antes · próxima reunión en la barra lateral · launcher · notificar correos |
 | `http` | Cliente HTTP | Seguir redirecciones · verificar TLS · tiempo máximo |
-| `clipboard` | Portapapeles | Atajo global ⌃⌘V · pegar al elegir · entradas guardadas · días |
+| `clipboard` | Portapapeles | Abrir desde el notch · atajo global ⌃⌘V · pegar al elegir · entradas guardadas · días |
 | `2fa` | Códigos 2FA | — |
 | `ssh` | Servidores SSH | — |
 | `ai-usage` | Métricas de uso de IA | Botón en la barra lateral |
@@ -83,9 +83,17 @@ auth is inherited from folders / collection. Pre-request and test scripts aren't
 
 ### Portapapeles
 
-Polls the pasteboard's change count twice a second; text only, concealed / transient copies
-(password managers) skipped. History in `clipboard.json`. Picking an entry in the launcher
-pastes it with a synthetic ⌘V when Fragua has the Accessibility permission.
+Polls the pasteboard's change count twice a second; keeps text (classified as text / link /
+color), images (PNG in `clipboard-assets/`) and Finder files (paths). Concealed / transient
+copies (password managers) are skipped. History in `clipboard.json`.
+
+`shelf.rs`: the history as cards in a PopUp panel that drops out of the notch. NSEvent
+mouse-moved monitors (no polling) only forward moves that touch the top edge, or any move while
+the shelf is open (leave check). The panel overrides `constrainFrameRect:toScreen:` to sit over
+the menu bar. Keys are taken with `intercept_keystrokes` before the search box. Images / files
+drag out through a native `NSDraggingSession`. Picking closes the panel, re-activates the app
+that was in front and pastes with a synthetic ⌘V (needs the Accessibility permission).
+`JT_SHELF_AT_START=1` opens it 3 s after launch for manual testing.
 
 ## External plugins
 

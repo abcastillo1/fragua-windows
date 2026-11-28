@@ -108,6 +108,22 @@ fn scan_apps() -> Vec<AppEntry> {
     out
 }
 
+/// Cached Finder icon (PNG) for an app or any file; rendered in the background when missing,
+/// so the first call may return a path that doesn't exist yet.
+pub(crate) fn ensure_icon(path: &Path) -> PathBuf {
+    let out = icon_path_for(path);
+    if !out.exists() {
+        let (src, dst) = (path.to_path_buf(), out.clone());
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(icon_dir());
+            if let Some(png) = unsafe { app_icon_png(&src, 64.) } {
+                let _ = std::fs::write(dst, png);
+            }
+        });
+    }
+    out
+}
+
 /// Render missing app icons to PNG (NSWorkspace iconForFile) on a background thread.
 fn cache_icons(apps: &[AppEntry]) {
     let missing: Vec<(PathBuf, PathBuf)> = apps.iter().filter(|a| !a.icon.exists()).map(|a| (a.path.clone(), a.icon.clone())).collect();
@@ -831,6 +847,7 @@ impl Launcher {
                 let mut v: Vec<(i64, crate::plugins::clipboard::history::Clip)> = self
                     .clips
                     .iter()
+                    .filter(|c| !c.is_asset())
                     .filter_map(|c| {
                         if rest.is_empty() {
                             return Some((0, c.clone()));
@@ -888,7 +905,7 @@ impl Launcher {
         if query.chars().count() < 3 {
             return Vec::new();
         }
-        let pinned: Vec<_> = self.clips.iter().filter(|c| c.pinned && fuzzy_match(query, &c.text.chars().take(200).collect::<String>()).is_some()).take(3).cloned().collect();
+        let pinned: Vec<_> = self.clips.iter().filter(|c| c.pinned && !c.is_asset() && fuzzy_match(query, &c.text.chars().take(200).collect::<String>()).is_some()).take(3).cloned().collect();
         let events: Vec<_> = self.events.iter().filter(|e| e.end > now && fuzzy_match(query, &e.title).is_some_and(|(s, _)| s > 0)).take(3).cloned().collect();
         let mut v: Vec<Item> = pinned.iter().map(|c| self.push_extra(Self::clip_extra(c))).collect();
         v.extend(events.iter().map(|e| self.push_extra(Self::event_extra(e, e.meeting.is_some()))));
@@ -1551,7 +1568,7 @@ pub fn ensure_music_hotkey(cx: &mut App) {
     }
 }
 
-/// ⌃⌘V system-wide: the launcher on the clipboard history. Registered once, when the
+/// ⌃⌘V system-wide: the clipboard shelf under the notch. Registered once, when the
 /// clipboard plugin and its hotkey setting are on.
 pub fn ensure_clipboard_hotkey(cx: &mut App) {
     static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1564,7 +1581,7 @@ pub fn ensure_clipboard_hotkey(cx: &mut App) {
                 while rx.next().await.is_some() {
                     let _ = cx.update(|cx| {
                         if crate::plugins::setting(crate::plugins::CLIPBOARD, "global_hotkey") && cx.has_global::<LauncherGlobal>() {
-                            toggle_with(Some("clip "), cx);
+                            crate::plugins::clipboard::shelf::toggle(cx);
                         }
                     });
                 }
