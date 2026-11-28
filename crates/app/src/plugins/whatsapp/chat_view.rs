@@ -290,6 +290,10 @@ pub struct ChatView {
     previews: HashMap<String, Option<PathBuf>>,
     /// Sticker under the mouse: the only one shown animated (others are stills, see `sticker_still`).
     hovered_sticker: Option<String>,
+    /// The hovered sticker's animated original is decoded: shown instead of the still. Until
+    /// then the still stays (swapping straight away left a blank gap while it decoded).
+    anim_ready: Option<String>,
+    _anim_load: Option<Task<()>>,
     /// This chat's decoded images (RAM + GPU atlas), freed when the chat closes. gpui's global
     /// cache never evicts, so photos seen in old chats would pile up for the whole session.
     images: Entity<gpui::RetainAllImageCache>,
@@ -412,6 +416,8 @@ impl ChatView {
             previews: HashMap::new(),
             images: gpui::RetainAllImageCache::new(cx),
             hovered_sticker: None,
+            anim_ready: None,
+            _anim_load: None,
             composer_h: Rc::new(std::cell::Cell::new(64.)),
             recorder: None,
             error: None,
@@ -1652,6 +1658,36 @@ impl ChatView {
         self.shrunk(&m.id, media, 720, false, cx)
     }
 
+    /// Decode the hovered sticker's animated original into this chat's image cache, then show
+    /// it (`anim_ready`). The still stays up meanwhile, so nothing flashes.
+    fn preload_animated(&mut self, id: String, media: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let res = gpui::Resource::Path(media.into());
+        if self.images.update(cx, |c, cx| c.load(&res, window, cx)).is_some() {
+            self.anim_ready = Some(id);
+            return;
+        }
+        self._anim_load = Some(cx.spawn_in(window, async move |this, cx| {
+            // Up to ~5 s; it only waits on the decode started just above.
+            for _ in 0..300 {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let done = this.update_in(cx, |this, window, cx| {
+                    if this.hovered_sticker.as_deref() != Some(id.as_str()) {
+                        return true;
+                    }
+                    if this.images.update(cx, |c, cx| c.load(&res, window, cx)).is_some() {
+                        this.anim_ready = Some(id.clone());
+                        cx.notify();
+                        return true;
+                    }
+                    false
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+        }));
+    }
+
     /// Sticker as a still (first frame) of at most `max` px. Decoded stickers are 512×512 RGBA —
     /// 1 MB per frame, every frame of an animated one — and the chat's image cache keeps them
     /// all: a sticker-heavy chat held hundreds of MB. The animated original is shown on hover.
@@ -2321,7 +2357,6 @@ impl ChatView {
                 let hovered = sticker && self.hovered_sticker.as_deref() == Some(m.id.as_str());
                 let src = if sticker {
                     match m.media.clone() {
-                        Some(media) if hovered => Some(media),
                         Some(media) => self.sticker_still(&m.id, media, 320, cx),
                         None => None,
                     }
@@ -2329,16 +2364,15 @@ impl ChatView {
                     self.preview(m, cx)
                 }
                 .or_else(|| self.thumb(m));
+                let animated = m.media.clone().filter(|_| hovered && self.anim_ready.as_deref() == Some(m.id.as_str()));
                 let msg = m.clone();
-                let img = match src {
-                    // gpui only advances GIF/WebP frames for images with an element id, so only the
-                    // hovered sticker gets one. The id must not be reused for another source: gpui
-                    // keeps the frame index per id and indexes the new image's frames with it
-                    // (an animated → still switch panicked with index out of bounds).
+                let img = match animated.or(src) {
                     Some(p) => {
-                        let animate = hovered && m.media.as_ref() == Some(&p);
                         let i = gpui::img(p).w(px(w)).h(px(h)).rounded(px(if sticker { 0. } else { 11. })).object_fit(gpui::ObjectFit::Cover);
-                        if animate {
+                        if self.anim_ready.as_deref() == Some(m.id.as_str()) && hovered {
+                            // gpui only advances GIF/WebP frames for images with an element id.
+                            // That id is only ever used for this one source: gpui keeps the frame
+                            // index per id, and a still under it panicked (index out of bounds).
                             i.id(SharedString::from(format!("anim-{}", m.id))).into_any_element()
                         } else {
                             i.into_any_element()
@@ -2348,13 +2382,22 @@ impl ChatView {
                 };
                 let img = if sticker {
                     let id = m.id.clone();
+                    let media = m.media.clone();
                     div()
                         .id(SharedString::from(format!("stk-{}", m.id)))
                         .child(img)
-                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
-                            let next = on.then(|| id.clone());
-                            if *on || this.hovered_sticker.as_deref() == Some(id.as_str()) {
-                                this.hovered_sticker = next;
+                        .on_hover(cx.listener(move |this, on: &bool, window, cx| {
+                            if *on {
+                                this.hovered_sticker = Some(id.clone());
+                                this.anim_ready = None;
+                                if let Some(media) = media.clone() {
+                                    this.preload_animated(id.clone(), media, window, cx);
+                                }
+                                cx.notify();
+                            } else if this.hovered_sticker.as_deref() == Some(id.as_str()) {
+                                this.hovered_sticker = None;
+                                this.anim_ready = None;
+                                this._anim_load = None;
                                 cx.notify();
                             }
                         }))
