@@ -196,7 +196,7 @@ mod configs {
                 Some(config)
             }
             Err(err) => {
-                eprintln!("juan-terminal: highlight query error for {name}: {err}");
+                eprintln!("Fragua: highlight query error for {name}: {err}");
                 None
             }
         }

@@ -55,7 +55,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "whatsapp_send",
-            "description": "Send a WhatsApp message from the user's account: text and/or files (absolute paths; images, videos and audio are sent as media, anything else as a document). It is not sent right away: it is placed in that chat's composer in juan-terminal, where the user reviews and sends it. Optionally reply to a message id.",
+            "description": "Send a WhatsApp message from the user's account: text and/or files (absolute paths; images, videos and audio are sent as media, anything else as a document). It is not sent right away: it is placed in that chat's composer in Fragua, where the user reviews and sends it. Optionally reply to a message id.",
             "inputSchema": {"type": "object", "properties": {
                 "chat": {"type": "string", "description": "Chat name, phone number (with country code) or JID"},
                 "text": {"type": "string", "description": "Message text (caption of the first file when files are attached)"},
@@ -73,7 +73,7 @@ fn text(s: impl Into<String>) -> Value {
 fn store() -> Result<Store, String> {
     let path = whatsapp::data_dir().join("cache.db");
     if !path.exists() {
-        return Err("WhatsApp no está vinculado en juan-terminal (abre la pestaña WhatsApp en la barra lateral y escanea el QR).".into());
+        return Err("WhatsApp no está vinculado en Fragua (abre la pestaña WhatsApp en la barra lateral y escanea el QR).".into());
     }
     Store::open_read_only(&path).map_err(|e| e.to_string())
 }

@@ -1806,8 +1806,12 @@ pub fn open_link(url: &str, cx: &mut App) -> bool {
     true
 }
 
-/// `cx.open_url`, except that YouTube video links play in the player.
+/// `cx.open_url`, except that YouTube video links play in the player and WhatsApp links
+/// (wa.me…) open the chat in Fragua.
 pub fn open_url(url: &str, cx: &mut App) {
+    if crate::plugins::whatsapp::wa_link::open_link(url, cx) {
+        return;
+    }
     if !open_link(url, cx) {
         cx.open_url(url);
     }
@@ -2135,7 +2139,7 @@ pub fn brain_dir() -> PathBuf {
 pub const BRAIN_RATINGS_FILE: &str = "calificaciones-media.md";
 
 const BRAIN_RATINGS_HEADER: &str = "# Calificaciones de música, podcasts y videos\n\n\
-Log automático desde el reproductor de juan-terminal: una línea por calificación (👍 gustó, 👎 no gustó, ⊘ se quitó). \
+Log automático desde el reproductor de Fragua: una línea por calificación (👍 gustó, 👎 no gustó, ⊘ se quitó). \
 La tarea semanal de preferencias lo lee para sugerir más de lo que gusta y nada de lo que no.\n\n";
 
 /// Append one line to the brain's ratings log, commit it there (only that file) and push.

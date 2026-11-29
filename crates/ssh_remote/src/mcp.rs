@@ -52,7 +52,7 @@ pub fn handle_with(project_id: &str, msg: &Value, list: impl Fn() -> Vec<SshServ
             "serverInfo": {"name": "juan-terminal", "version": env!("CARGO_PKG_VERSION")},
             "instructions": ({
                 let shown = |t: &str| !extra.hidden.iter().any(|h| h == t);
-                let mut s = String::from("You are running inside Fragua (formerly juan-terminal), the user's development workspace.");
+                let mut s = String::from("You are running inside Fragua, the user's development workspace.");
                 if shown("list_dev_servers") {
                     s.push_str(" When the user asks to see, screenshot, open or test their app/page (e.g. with Moli: `moli fetch --layout --dump screenshot URL > shot.png`, or any browser tool), first call list_dev_servers and use this project's local dev server URL (http://localhost:PORT) rather than the production site, unless they explicitly ask for production. If none is running, start it yourself in the background (list_dev_servers gives the repo's start command), wait until the URL responds, and then take the screenshot — don't fall back to production.");
                 }

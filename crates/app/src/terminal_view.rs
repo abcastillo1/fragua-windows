@@ -131,7 +131,7 @@ enum ClaudeMenu {
 const MODELS: &[(&str, &str)] = &[("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5"), ("Fable 5.2", "claude-fable-5-2")];
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-/// Rows of Claude Code's TUI that juan-terminal shows natively (welcome banner, mode and
+/// Rows of Claude Code's TUI that Fragua shows natively (welcome banner, mode and
 /// effort hints): hidden while Claude is in the foreground.
 /// Quote a path for the shell only when it needs it (`'` inside becomes `'\\''`).
 pub fn shell_quote(s: &str) -> String {

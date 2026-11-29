@@ -8,12 +8,13 @@ use core_foundation::string::{CFString, CFStringRef};
 #[link(name = "CoreServices", kind = "framework")]
 unsafe extern "C" {
     fn LSSetDefaultRoleHandlerForContentType(content_type: CFStringRef, role: u32, handler: CFStringRef) -> i32;
+    fn LSSetDefaultHandlerForURLScheme(scheme: CFStringRef, handler: CFStringRef) -> i32;
     fn UTTypeCreatePreferredIdentifierForTag(tag_class: CFStringRef, tag: CFStringRef, conforming_to: CFStringRef) -> CFStringRef;
 }
 
 const BUNDLE_ID: &str = "dev.juan-terminal.app";
 /// Bump to apply again (e.g. when new types are added).
-const VERSION: &str = "v3";
+const VERSION: &str = "v4";
 
 /// Content types claimed directly.
 pub const TYPES: &[&str] = &[
@@ -116,6 +117,12 @@ pub fn claim_once() {
         if status != 0 {
             failed.push(format!("{t}: {status}"));
         }
+    }
+    // whatsapp:// links (WhatsApp Desktop is the default otherwise) open the chat here.
+    let scheme = CFString::new("whatsapp");
+    let status = unsafe { LSSetDefaultHandlerForURLScheme(scheme.as_concrete_TypeRef(), handler.as_concrete_TypeRef()) };
+    if status != 0 {
+        failed.push(format!("whatsapp scheme: {status}"));
     }
     // Some system types refuse a handler change; don't retry forever over those.
     let _ = std::fs::create_dir_all(&dir);

@@ -414,7 +414,7 @@ impl ToolsPanel {
             if last_kind != Some(g.kind) {
                 last_kind = Some(g.kind);
                 let label = match g.kind {
-                    Kind::Builtin => "juan-terminal",
+                    Kind::Builtin => "Fragua",
                     Kind::Mcp => "MCP servers",
                     Kind::Skill => "Skills",
                 };

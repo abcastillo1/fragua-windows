@@ -46,7 +46,7 @@ pub struct Account {
     pub digits: u32,
     pub period: u64,
     pub algorithm: Algorithm,
-    /// juan-terminal project id it belongs to (groups the 2FA list).
+    /// Fragua project id it belongs to (groups the 2FA list).
     pub project: Option<String>,
 }
 

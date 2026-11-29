@@ -227,6 +227,7 @@ pub fn suggest(jid: &str, instruction: &str) -> Result<String, String> {
 
 /// "Pedir a Claude…" on a chat: an interactive Claude Code session with the chat (and its
 /// linked project) as context and the user's instruction as the task.
+#[derive(Clone)]
 pub struct AskPlan {
     /// File holding the first prompt.
     pub prompt_file: PathBuf,
@@ -235,6 +236,10 @@ pub struct AskPlan {
     /// MCP config of the linked project (its SSH servers), if any.
     pub mcp_config: Option<PathBuf>,
     pub project_name: Option<String>,
+    /// Terminal tab label; "Claude · WhatsApp" when unset.
+    pub label: Option<String>,
+    /// `claude --model` alias (sonnet, opus, haiku); Claude's default when unset.
+    pub model: Option<String>,
 }
 
 /// Blocking (may transcribe voice notes).
@@ -269,6 +274,8 @@ pub fn ask_plan(jid: &str, instruction: &str) -> Result<AskPlan, String> {
         add_dirs: folders.iter().skip(1).cloned().collect(),
         mcp_config: projects.first().and_then(crate::servers_mcp_config),
         project_name: projects.first().map(|p| p.name.clone()),
+        label: None,
+        model: None,
     })
 }
 

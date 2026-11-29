@@ -1,4 +1,4 @@
-//! Global launcher (⌘Space, system-wide): applications, URLs, juan-terminal projects and the
+//! Global launcher (⌘Space, system-wide): applications, URLs, Fragua projects and the
 //! active project's files — a Raycast/Spotlight replacement. Shown in a non-activating panel so
 //! opening it doesn't pull the main window forward unless a project/file is picked.
 
@@ -290,7 +290,7 @@ pub struct ServerEntry {
     pub target: String,
 }
 
-/// What to do inside juan-terminal once the project is active.
+/// What to do inside Fragua once the project is active.
 #[derive(Clone)]
 pub enum ProjectAction {
     Open,
@@ -301,6 +301,9 @@ pub enum ProjectAction {
     Git,
     Servers,
     Dev(PathBuf),
+    /// A prompt written in Brave's floating button: a new Claude terminal that starts with the
+    /// prompt file (`project` None: no project, in the home folder).
+    Ask { project: Option<String>, prompt_file: PathBuf, model: String },
 }
 
 #[derive(Clone)]
@@ -1552,7 +1555,7 @@ pub fn ensure_music_hotkey(cx: &mut App) {
             cx.spawn(async move |cx| {
                 while rx.next().await.is_some() {
                     let _ = cx.update(|cx| {
-                        // Switched off since: let the app in front handle it (inside juan-terminal
+                        // Switched off since: let the app in front handle it (inside Fragua
                         // the local ⌘⇧M binding still toggles the search).
                         if crate::plugins::setting(crate::plugins::MEDIA, "global_hotkey") {
                             toggle_music(cx);
@@ -1593,7 +1596,7 @@ pub fn ensure_clipboard_hotkey(cx: &mut App) {
 }
 
 /// ⌘⇧M: inside the app it toggles the search on the focused window, like the local binding;
-/// from another app it brings juan-terminal to the front with the search open.
+/// from another app it brings Fragua to the front with the search open.
 fn toggle_music(cx: &mut App) {
     if let Some(ws) = cx.active_window().and_then(|w| w.downcast::<Workspace>()) {
         let _ = ws.update(cx, |w, window, cx| w.toggle_music_action(window, cx));
@@ -1602,7 +1605,7 @@ fn toggle_music(cx: &mut App) {
     open_music(cx);
 }
 
-/// Bring juan-terminal to the front with the music search open (menu bar item, ⌘⇧M from
+/// Bring Fragua to the front with the music search open (menu bar item, ⌘⇧M from
 /// another app).
 pub fn open_music(cx: &mut App) {
     if !cx.has_global::<LauncherGlobal>() {

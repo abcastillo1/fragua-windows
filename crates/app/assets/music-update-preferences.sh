@@ -1,7 +1,7 @@
 #!/bin/zsh -l
-# Weekly (LaunchAgent com.juan-terminal.music-preferences) or from juan-terminal's music search
+# Weekly (LaunchAgent com.juan-terminal.music-preferences) or from Fragua's music search
 # ("Renovar con Claude"): Claude refreshes the search topics in preferences.json.
-# Written by juan-terminal; edits here are overwritten by the next app launch.
+# Written by Fragua; edits here are overwritten by the next app launch.
 set -u
 DIR="$HOME/Library/Application Support/juan-terminal/music"
 cd "$DIR" || exit 1
@@ -19,7 +19,7 @@ EXTRA=()
 echo "== $(date '+%Y-%m-%d %H:%M') refreshing preferences" >> update.log
 
 read -r -d '' PROMPT <<'EOF'
-Estás en la carpeta de datos del reproductor de música de juan-terminal. Actualiza preferences.json, que define los temas de búsqueda de YouTube con los que la app sugiere contenido en tres modos: "music", "podcast" y "videos".
+Estás en la carpeta de datos del reproductor de música de Fragua. Actualiza preferences.json, que define los temas de búsqueda de YouTube con los que la app sugiere contenido en tres modos: "music", "podcast" y "videos".
 
 Lee primero:
 - preferences.json: temas actuales por modo y "used" (temas ya usados en semanas anteriores).

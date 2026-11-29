@@ -1,4 +1,4 @@
-//! juan-terminal: native macOS development workspace.
+//! Fragua: native macOS development workspace.
 
 mod actions_panel;
 mod asset_view;
@@ -9,6 +9,7 @@ mod office;
 mod pdf_view;
 mod pptx_view;
 mod brave;
+mod brave_fab;
 mod calc;
 mod claude_board;
 mod claude_bridge;
@@ -165,6 +166,10 @@ fn main() {
         cx.spawn(async move |cx| {
             use futures::StreamExt;
             while let Some(urls) = open_rx.next().await {
+                // whatsapp:// links from other apps open the chat here.
+                for u in urls.iter().filter(|u| !u.starts_with("file:")) {
+                    let _ = cx.update(|cx| plugins::whatsapp::wa_link::open_link(u, cx));
+                }
                 let paths: Vec<std::path::PathBuf> = urls.iter().filter_map(|u| file_url_to_path(u)).collect();
                 if !paths.is_empty() && cx.update(|cx| open_paths_in_front_window(paths, cx)).is_err() {
                     break;
@@ -174,6 +179,7 @@ fn main() {
         .detach();
         bind_keys(cx);
         notify::init();
+        brave_fab::init(cx);
         if plugins::enabled(plugins::WHATSAPP) {
             wa_bridge::init(cx);
         }
@@ -197,13 +203,13 @@ fn main() {
         cx.on_action(|_: &workspace::Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {
-                name: "juan-terminal".into(),
+                name: "Fragua".into(),
                 items: vec![
                     MenuItem::action("Settings…", workspace::OpenSettings),
                     MenuItem::separator(),
                     MenuItem::os_submenu("Services", SystemMenuType::Services),
                     MenuItem::separator(),
-                    MenuItem::action("Quit juan-terminal", workspace::Quit),
+                    MenuItem::action("Quit Fragua", workspace::Quit),
                 ],
             },
             Menu {
@@ -295,7 +301,7 @@ fn main() {
         let window = match open_workspace_window(store, state, bounds, true, cx) {
             Ok(w) => w,
             Err(err) => {
-                eprintln!("juan-terminal: failed to open window: {err:#}");
+                eprintln!("Fragua: failed to open window: {err:#}");
                 startup_log(&format!("failed to open window: {err:#}"));
                 cx.quit();
                 return;
@@ -370,7 +376,7 @@ pub(crate) fn open_workspace_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("juan-terminal".into()),
+                title: Some("Fragua".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(14.), px(13.))),
             }),

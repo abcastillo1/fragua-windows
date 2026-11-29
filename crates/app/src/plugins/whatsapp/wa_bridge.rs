@@ -37,6 +37,7 @@ pub fn refresh_dock() {
 
 /// Idempotent: also called when the WhatsApp plugin is switched on.
 pub fn init(cx: &mut App) {
+    super::wa_link::init(cx);
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return refresh_dock();
     }

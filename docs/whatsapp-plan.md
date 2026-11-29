@@ -1,6 +1,6 @@
-# WhatsApp en juan-terminal
+# WhatsApp en Fragua
 
-Cliente de WhatsApp dentro de juan-terminal usando `whatsapp-rust` 0.7.0 (cliente no oficial de
+Cliente de WhatsApp dentro de Fragua usando `whatsapp-rust` 0.7.0 (cliente no oficial de
 WhatsApp Web multi-device; MIT; compila en Rust estable sin la feature `simd`).
 
 ## Alcance

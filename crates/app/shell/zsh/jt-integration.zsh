@@ -2,7 +2,7 @@
 zmodload zsh/datetime 2>/dev/null
 autoload -Uz add-zsh-hook
 
-# Block markers for juan-terminal's renderer. They're OSC 8 hyperlinks with a jt:// URI: the
+# Block markers for Fragua's renderer. They're OSC 8 hyperlinks with a jt:// URI: the
 # terminal keeps them on the grid cells, so they scroll and reflow with the text.
 #   jt://prompt?cwd=…&node=…&branch=…&dirty=…   row drawn as chips (live) or block header
 #   jt://cmd                                      the typed command (bold)
@@ -109,7 +109,7 @@ if (( ! $+functions[command_not_found_handler] )); then
   }
 fi
 
-# Claude Code: report Stop/Notification hook events back to juan-terminal ("Claude finished",
+# Claude Code: report Stop/Notification hook events back to Fragua ("Claude finished",
 # "Claude needs you"). Only for interactive sessions, not for subcommands like `claude mcp`.
 if [[ -n $JT_CLAUDE_SETTINGS && -f $JT_CLAUDE_SETTINGS ]] && (( ! $+aliases[claude] )) && (( ! $+functions[claude] )); then
   claude() {

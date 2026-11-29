@@ -771,6 +771,36 @@ impl Workspace {
         }));
     }
 
+    /// A prompt written in the floating button of Brave. With a project, it goes through the
+    /// launcher path: the window that has the project is focused, or this one switches to it
+    /// (asking to unlock it when its schedule says so) and the terminal opens once it's active.
+    pub(crate) fn open_brave_prompt(&mut self, project: Option<String>, prompt_file: PathBuf, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        let action = crate::launcher::ProjectAction::Ask { project: project.clone(), prompt_file, model };
+        match project {
+            Some(id) => self.launcher_run(id, action, window, cx),
+            None => self.run_launch_action(action, window, cx),
+        }
+    }
+
+    /// Claude Code terminal that starts with `prompt_file`, in `project` (already active here)
+    /// or in the home folder.
+    fn open_brave_ask(&mut self, project: Option<String>, prompt_file: PathBuf, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut cwd = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let (mut add_dirs, mut mcp_config, mut project_name) = (Vec::new(), None, None);
+        if let Some(p) = project.as_deref().and_then(|id| self.state.project(id)) {
+            if let Some(dir) = p.default_cwd() {
+                cwd = dir;
+            }
+            // Only repositories outside the project folder: --add-dir asks to trust each one on
+            // every launch, and the ones inside are already covered by the working directory.
+            add_dirs = p.repositories.iter().map(|r| r.path.clone()).filter(|r| !r.starts_with(&cwd)).collect();
+            mcp_config = crate::servers_mcp_config(p);
+            project_name = Some(p.name.clone());
+        }
+        let plan = crate::wa_reply::AskPlan { prompt_file, cwd, add_dirs, mcp_config, project_name, label: Some("Claude · Brave".into()), model: Some(model) };
+        self.open_claude_ask(plan, window, cx);
+    }
+
     fn open_claude_ask(&mut self, plan: crate::wa_reply::AskPlan, window: &mut Window, cx: &mut Context<Self>) {
         let q = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
         let mut line = String::new();
@@ -778,15 +808,21 @@ impl Workspace {
             line.push_str(&format!("JT_MCP_CONFIG={} ", q(cfg)));
         }
         line.push_str("claude");
+        if let Some(m) = plan.model.as_deref().filter(|m| m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')) {
+            line.push_str(&format!(" --model {m}"));
+        }
+        // The prompt goes before --add-dir: that flag takes several values and would swallow it.
+        line.push_str(&format!(" \"$(<{})\"", q(&plan.prompt_file)));
         for d in &plan.add_dirs {
             line.push_str(&format!(" --add-dir {}", q(d)));
         }
-        line.push_str(&format!(" \"$(<{})\"\r", q(&plan.prompt_file)));
+        line.push('\r');
         if let Some(view) = self.spawn_terminal(Some(plan.cwd), None, window, cx) {
             view.update(cx, |t, cx| {
+                let base = plan.label.clone().unwrap_or_else(|| "Claude · WhatsApp".into());
                 t.label = Some(match &plan.project_name {
-                    Some(p) => format!("Claude · WhatsApp · {p}"),
-                    None => "Claude · WhatsApp".into(),
+                    Some(p) => format!("{base} · {p}"),
+                    None => base,
                 });
                 t.send_input(&line);
                 cx.notify();
@@ -934,6 +970,7 @@ impl Workspace {
                     self.on_servers_event(&crate::servers_panel::ServersPanelEvent::OpenTerminal(server), window, cx);
                 }
             }
+            A::Ask { project, prompt_file, model } => self.open_brave_ask(project, prompt_file, model, window, cx),
             A::Actions => {
                 self.sidebar_visible = true;
                 self.sidebar_mode = SidebarMode::Files;
@@ -2706,7 +2743,7 @@ impl Workspace {
         if self.primary {
             self.push_brave_rules();
             if crate::brave_guard::take_no_js_warning() {
-                self.error = Some("Brave: turn on View › Developer › Allow JavaScript from Apple Events so juan-terminal can block adult pages and x.com videos.".into());
+                self.error = Some("Brave: turn on View › Developer › Allow JavaScript from Apple Events so Fragua can block adult pages and x.com videos.".into());
                 cx.notify();
             }
         }
@@ -4770,7 +4807,7 @@ impl Render for Workspace {
                 p.set_project(project, cx);
             });
         }
-        let title = self.active_project().map(|p| p.name.clone()).unwrap_or_else(|| "juan-terminal".into());
+        let title = self.active_project().map(|p| p.name.clone()).unwrap_or_else(|| "Fragua".into());
         if title != self.window_title {
             window.set_window_title(&title);
             self.window_title = title;

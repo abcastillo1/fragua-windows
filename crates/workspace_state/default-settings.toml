@@ -1,4 +1,4 @@
-# juan-terminal settings (edit and save; ⌘, opens this file in the app).
+# Fragua settings (edit and save; ⌘, opens this file in the app).
 #
 # blocked_websites: blocked system-wide through a managed block in /etc/hosts (macOS asks for
 #   your password when the list changes) and also blanked in Brave. Domains only; "www." is
@@ -6,14 +6,14 @@
 #   their own "Secure DNS" (DoH) ignore /etc/hosts: turn it off there. Adding a site blocks it
 #   right away; a removed site stays blocked for 24 hours first (no impulse unblocking).
 #
-# Brave (DNS untouched: juan-terminal watches Brave's tabs and sends blocked ones to a blank
+# Brave (DNS untouched: Fragua watches Brave's tabs and sends blocked ones to a blank
 #   page; subdomains included). Needs Brave › View › Developer › Allow JavaScript from Apple
 #   Events for the last two points:
 #   * brave_blocked_websites: always blank in Brave (other apps still reach them).
 #   * brave_no_video_websites: videos hidden and stopped; images stay.
 #   * any page whose text has many adult keywords is blanked, whatever its URL.
 #
-# [projects.<id>] schedule: hours the project can be opened in juan-terminal (<id> is the
+# [projects.<id>] schedule: hours the project can be opened in Fragua (<id> is the
 #   project's id in state.toml, usually its folder name). Outside them the project is locked in
 #   the sidebar and closed if it is open. Folders on disk are never moved or hidden.
 #   "websites" (optional): blanked in Brave while the project is locked.

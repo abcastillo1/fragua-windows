@@ -36,6 +36,8 @@ pub struct Rules {
 static RULES: Mutex<Option<Rules>> = Mutex::new(None);
 /// Where YouTube video links found in Brave go (the media player).
 static HANDOFF: Mutex<Option<futures::channel::mpsc::UnboundedSender<String>>> = Mutex::new(None);
+/// Where WhatsApp links (wa.me…) found in Brave go (the WhatsApp chat in Fragua).
+static WA_HANDOFF: Mutex<Option<futures::channel::mpsc::UnboundedSender<String>>> = Mutex::new(None);
 impl Rules {
     fn enforces(&self) -> bool {
         self.adult_filter || !self.blocked.is_empty() || !self.no_video.is_empty()
@@ -64,6 +66,18 @@ fn start() {
     }
 }
 
+/// Send WhatsApp links opened in Brave to `tx` (their tabs are closed).
+pub fn set_whatsapp_handoff(tx: futures::channel::mpsc::UnboundedSender<String>) {
+    *WA_HANDOFF.lock().unwrap() = Some(tx);
+    start();
+}
+
+/// Fragua wants WhatsApp links right now.
+fn wa_handoff() -> Option<futures::channel::mpsc::UnboundedSender<String>> {
+    let tx = WA_HANDOFF.lock().unwrap().clone()?;
+    crate::plugins::whatsapp::wa_link::enabled().then_some(tx)
+}
+
 /// The player wants YouTube links right now.
 fn handoff() -> Option<futures::channel::mpsc::UnboundedSender<String>> {
     let tx = HANDOFF.lock().unwrap().clone()?;
@@ -87,10 +101,11 @@ fn run() {
         if running {
             let rules = RULES.lock().unwrap().clone().unwrap_or_default();
             let handoff = handoff();
-            // Nothing to enforce (website blocker plugin off, no YouTube hand-off): don't touch
-            // Brave at all.
-            if rules.enforces() || handoff.is_some() {
-                tick(&rules, handoff.as_ref());
+            let wa = wa_handoff();
+            // Nothing to enforce (website blocker plugin off, no hand-offs): don't touch Brave
+            // at all.
+            if rules.enforces() || handoff.is_some() || wa.is_some() {
+                tick(&rules, handoff.as_ref(), wa.as_ref());
             }
         }
         std::thread::sleep(Duration::from_millis(if front { 1000 } else { 3000 }));
@@ -121,7 +136,7 @@ fn brave_state() -> (bool, bool) {
     })
 }
 
-fn tick(rules: &Rules, handoff: Option<&futures::channel::mpsc::UnboundedSender<String>>) {
+fn tick(rules: &Rules, handoff: Option<&futures::channel::mpsc::UnboundedSender<String>>, wa: Option<&futures::channel::mpsc::UnboundedSender<String>>) {
     // Only the YouTube hand-off: no guard script in pages.
     let js = if rules.enforces() { guard_js(&rules.no_video, rules.adult_filter) } else { String::new() };
     // One line per tab: window id, tab id, URL, guard result (active tabs only).
@@ -166,6 +181,13 @@ end run"#
         let [w, t, url, res] = f[..] else { continue };
         no_js |= res == "nojs";
         let host = url_host(url);
+        if let Some(tx) = wa.filter(|_| crate::plugins::whatsapp::wa_link::parse(url).is_some()) {
+            if first_handoff(url) {
+                let _ = tx.unbounded_send(url.to_string());
+            }
+            act.push(format!("c:{w}/{t}"));
+            continue;
+        }
         let ytm = handoff.is_some() && host.as_deref() == Some(YTM_HOST);
         if let Some((tx, (_, music))) = handoff.zip(crate::music::youtube_link(url)) {
             if first_handoff(url) {

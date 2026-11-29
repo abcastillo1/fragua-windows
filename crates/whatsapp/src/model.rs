@@ -261,7 +261,7 @@ pub struct Label {
     pub id: i64,
     pub name: String,
     pub color: u32,
-    /// juan-terminal project id linked to this label (context for suggested replies).
+    /// Fragua project id linked to this label (context for suggested replies).
     pub project: Option<String>,
 }
 

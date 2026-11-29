@@ -36,6 +36,10 @@ pub(super) struct LspHover {
 pub(super) struct Insights {
     pub blame: Option<BlameState>,
     pub blame_task: Option<gpui::Task<()>>,
+    /// Lines that differ from HEAD (gutter bars and the scrollbar's ruler). Kept while the next
+    /// ones are computed, so the markers don't blink while typing.
+    pub changes: Option<Vec<git_engine::LineChange>>,
+    changes_task: Option<gpui::Task<()>>,
     /// Pointer over the blame annotation: show its card here.
     pub blame_hover: Option<Point<Pixels>>,
     conflicts: Option<(u64, Vec<Conflict>)>,
@@ -57,6 +61,7 @@ impl EditorView {
         if self.pure_asset() || self.doc.line_count() > MAX_BLAME_LINES || !path.is_file() {
             return;
         }
+        self.schedule_changes(delay, cx);
         let version = self.doc.version();
         let text = self.doc.text();
         self.ins.blame_task = Some(cx.spawn(async move |this, cx| {
@@ -70,6 +75,23 @@ impl EditorView {
                     // Untracked file or not a repo: no annotation.
                     Err(_) => this.ins.blame = None,
                 }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Recompute which lines differ from HEAD after `delay` (debounced, like the blame).
+    fn schedule_changes(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(path) = self.doc.path.clone() else { return };
+        let text = self.doc.text();
+        self.ins.changes_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                Timer::after(delay).await;
+            }
+            let result = cx.background_executor().spawn(async move { git_engine::line_changes(&path, &text) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // Untracked outside a repo / ignored: no markers.
+                this.ins.changes = result.ok();
                 cx.notify();
             });
         }));

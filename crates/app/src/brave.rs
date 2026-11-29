@@ -1,7 +1,7 @@
 //! MCP tools that drive the user's real Brave (their profile, sessions and logins) from Claude:
 //! list tabs, open URLs, run JavaScript and screenshot a window. Control goes through
 //! AppleScript (Automation permission); screenshots use `screencapture -l <CGWindowID>`, which
-//! needs juan-terminal to have the Screen Recording permission.
+//! needs Fragua to have the Screen Recording permission.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -100,7 +100,7 @@ fn osascript(script: &str, argv: &[&str]) -> Result<String, String> {
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if err.contains("-1743") || err.contains("Not authorized") {
-            Err(format!("macOS blocked controlling Brave: allow juan-terminal → Brave Browser in System Settings › Privacy & Security › Automation. ({err})"))
+            Err(format!("macOS blocked controlling Brave: allow Fragua → Brave Browser in System Settings › Privacy & Security › Automation. ({err})"))
         } else {
             Err(err)
         }
@@ -261,7 +261,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
     if !out.status.success() || !path.exists() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!(
-            "Screenshot failed: macOS needs the Screen Recording permission for juan-terminal (System Settings › Privacy & Security › Screen & System Audio Recording › enable juan-terminal, then restart juan-terminal). ({err})"
+            "Screenshot failed: macOS needs the Screen Recording permission for Fragua (System Settings › Privacy & Security › Screen & System Audio Recording › enable Fragua, then restart Fragua). ({err})"
         ));
     }
     // Retina captures are huge; Claude downsizes anyway, so shrink to a long edge of 1600 px.
@@ -289,7 +289,7 @@ const PICK_JS: &str = r#"(() => {
   const pad = mk(`position:fixed;pointer-events:none;z-index:${Z};outline:1px dashed rgba(122,162,247,.55);display:none`);
   const tag = mk(`position:fixed;pointer-events:none;z-index:${Z};background:#1a1b1f;color:#d7dae0;font:11px/1.5 Menlo,monospace;padding:3px 7px;border-radius:5px;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,.35);display:none`);
   const bar = mk(`position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:${Z};background:#1a1b1f;color:#d7dae0;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:7px 14px;border-radius:8px;border:1px solid ${ACC};box-shadow:0 4px 18px rgba(0,0,0,.4);pointer-events:none`);
-  bar.innerHTML = '<b style="color:#7aa2f7">juan-terminal</b> · Click an element to send it to Claude · <b>Esc</b> to cancel';
+  bar.innerHTML = '<b style="color:#7aa2f7">Fragua</b> · Click an element to send it to Claude · <b>Esc</b> to cancel';
   const ours = new Set([box, pad, tag, bar]);
   const comp = (el) => {
     const out = { names: [], source: null };
@@ -393,7 +393,7 @@ pub fn cancel_pick() {
     PICK_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-fn js_in(target: &str, code: &str) -> Result<String, String> {
+pub(crate) fn js_in(target: &str, code: &str) -> Result<String, String> {
     let script = format!("on run argv\n tell application \"{APP}\" to return execute {target} javascript (item 1 of argv)\nend run");
     osascript(&script, &[code]).map_err(|e| {
         if e.contains("JavaScript") || e.contains("javascript") {
@@ -404,7 +404,7 @@ fn js_in(target: &str, code: &str) -> Result<String, String> {
     })
 }
 
-/// Bring juan-terminal back to the front (works from the MCP helper process too).
+/// Bring Fragua back to the front (works from the MCP helper process too).
 pub fn activate_self() {
     let _ = Command::new("osascript").args(["-e", "tell application id \"dev.juan-terminal.app\" to activate"]).output();
 }

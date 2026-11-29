@@ -2,7 +2,7 @@
 //!
 //! * A WebSocket MCP server on 127.0.0.1:<port>, announced through the lockfile
 //!   `~/.claude/ide/<port>.lock` (`{pid, workspaceFolders, ideName, transport:"ws", authToken}`).
-//! * Terminals get `CLAUDE_CODE_SSE_PORT=<port>`, so `claude` started inside juan-terminal
+//! * Terminals get `CLAUDE_CODE_SSE_PORT=<port>`, so `claude` started inside Fragua
 //!   auto-connects to this instance (the port match makes it valid regardless of cwd).
 //! * Claude authenticates with the `X-Claude-Code-Ide-Authorization` header (subprotocol `mcp`).
 //! * We push `selection_changed` notifications (active file + selection) and answer tools:
@@ -224,7 +224,7 @@ impl Drop for IdeServer {
     }
 }
 
-/// Lockfiles left by juan-terminal instances that were killed (no Drop ran).
+/// Lockfiles left by Fragua instances that were killed (no Drop ran).
 fn remove_stale_lockfiles(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -442,7 +442,7 @@ fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value
 
 fn tool_list() -> Vec<Value> {
     vec![
-        tool("getDiagnostics", "Get language diagnostics (tsgo, oxlint) from juan-terminal", json!({"uri": {"type": "string"}}), &[]),
+        tool("getDiagnostics", "Get language diagnostics (tsgo, oxlint) from Fragua", json!({"uri": {"type": "string"}}), &[]),
         tool("openFile", "Open a file in the editor", json!({"filePath": {"type": "string"}, "preview": {"type": "boolean"}, "startText": {"type": "string"}, "endText": {"type": "string"}, "makeFrontmost": {"type": "boolean"}}), &["filePath"]),
         tool("openDiff", "Show a proposed edit for the user to accept or reject", json!({"old_file_path": {"type": "string"}, "new_file_path": {"type": "string"}, "new_file_contents": {"type": "string"}, "tab_name": {"type": "string"}}), &["old_file_path", "new_file_path", "new_file_contents", "tab_name"]),
         tool("close_tab", "Close a diff tab", json!({"tab_name": {"type": "string"}}), &["tab_name"]),
@@ -594,7 +594,7 @@ pub fn tool_summary(v: &Value) -> Option<String> {
 pub fn hook_settings_json() -> String {
     let cmd = r#"[ -n "$CLAUDE_CODE_SSE_PORT" ] && [ -n "$JT_HOOK_TOKEN" ] && curl -s -m 2 -X POST -H "X-JT-Token: $JT_HOOK_TOKEN" -H "X-JT-Terminal: $JT_TERMINAL_ID" -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$CLAUDE_CODE_SSE_PORT/hook" >/dev/null 2>&1; exit 0"#;
     let hook = json!([{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}]);
-    // statusLine: hand the payload to juan-terminal (which draws its own bar) and print nothing.
+    // statusLine: hand the payload to Fragua (which draws its own bar) and print nothing.
     let status = r#"[ -n "$CLAUDE_CODE_SSE_PORT" ] && [ -n "$JT_HOOK_TOKEN" ] && curl -s -m 1 -X POST -H "X-JT-Token: $JT_HOOK_TOKEN" -H "X-JT-Terminal: $JT_TERMINAL_ID" -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$CLAUDE_CODE_SSE_PORT/statusline" >/dev/null 2>&1; exit 0"#;
     json!({
         "hooks": {"Stop": hook, "Notification": hook, "SessionEnd": hook, "UserPromptSubmit": hook, "PreToolUse": hook},

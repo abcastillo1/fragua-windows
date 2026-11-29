@@ -1,9 +1,9 @@
-//! What Claude Code gets inside juan-terminal, grouped (Brave, WhatsApp, SSH, Moli, other MCP
+//! What Claude Code gets inside Fragua, grouped (Brave, WhatsApp, SSH, Moli, other MCP
 //! servers, skills), and switching groups off so their tools — and their context — are gone
 //! from new Claude sessions:
 //! - our own MCP tools: the `--mcp-servers` server stops listing them (and their instructions);
 //! - other MCP servers: `permissions.deny: ["mcp__<server>"]` in the settings the `claude`
-//!   wrapper passes (only sessions started in juan-terminal);
+//!   wrapper passes (only sessions started in Fragua);
 //! - skills: their folder moves out of `~/.claude/skills` (global, reversible).
 
 use std::collections::BTreeSet;
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Tools of juan-terminal's own MCP server.
+    /// Tools of Fragua's own MCP server.
     Builtin,
     /// Another MCP server configured for Claude.
     Mcp,

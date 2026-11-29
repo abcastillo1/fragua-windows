@@ -1,4 +1,4 @@
-//! WhatsApp (multi-device, linked by QR) for juan-terminal: connection, local cache, and the
+//! WhatsApp (multi-device, linked by QR) for Fragua: connection, local cache, and the
 //! socket the MCP tools use to send through the app's connection.
 
 pub mod convert;

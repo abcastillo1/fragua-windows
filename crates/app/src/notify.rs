@@ -1,5 +1,5 @@
 //! macOS notifications posted by the app itself (UNUserNotificationCenter), so Notification
-//! Center shows juan-terminal's icon instead of Script Editor's, with a WhatsApp / Claude image
+//! Center shows Fragua's icon instead of Script Editor's, with a WhatsApp / Claude image
 //! attached. Outside the .app bundle (cargo run) or without permission it falls back to
 //! `osascript`.
 

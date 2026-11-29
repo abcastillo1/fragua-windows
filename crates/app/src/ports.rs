@@ -24,7 +24,7 @@ pub struct Listener {
     pub ports: Vec<(u16, String)>,
     /// macOS services (AirPlay receiver, rapportd…): hidden by default, never in "kill all".
     pub system: bool,
-    /// Started from juan-terminal (one of its terminals is an ancestor).
+    /// Started from Fragua (one of its terminals is an ancestor).
     pub ours: bool,
     /// Human name: the `.app` bundle or the executable ("Figma Agent", "node").
     pub app: String,
@@ -120,7 +120,7 @@ pub fn scan() -> anyhow::Result<Vec<Listener>> {
     scan_for(std::process::id() as i32)
 }
 
-/// `app_pid`: the juan-terminal process whose descendants count as "ours".
+/// `app_pid`: the Fragua process whose descendants count as "ours".
 pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
     let out = Command::new("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output()?;
     // lsof exits 1 when nothing matches.

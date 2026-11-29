@@ -119,7 +119,7 @@ pub struct SnapCell {
     pub mark: Mark,
 }
 
-/// Block markers emitted by juan-terminal's zsh integration.
+/// Block markers emitted by Fragua's zsh integration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mark {
     #[default]

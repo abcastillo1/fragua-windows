@@ -1,4 +1,4 @@
-# juan-terminal shell integration (loaded via ZDOTDIR; your own files are untouched).
+# Fragua shell integration (loaded via ZDOTDIR; your own files are untouched).
 # Point ZDOTDIR back to the user's so zsh reads their .zprofile/.zshrc/.zlogin next.
 _jt_integration_dir=$ZDOTDIR
 if [[ -n ${JT_USER_ZDOTDIR+x} ]]; then

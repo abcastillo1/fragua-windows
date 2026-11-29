@@ -1,7 +1,7 @@
-# Moli in juan-terminal
+# Moli in Fragua
 
 [Moli](https://github.com/lexmount/moli) (Apache-2.0 / MIT) is a headless browser for AI agents
-written in Rust (V8 + html5ever + libcurl, no Chromium). juan-terminal does not embed it and
+written in Rust (V8 + html5ever + libcurl, no Chromium). Fragua does not embed it and
 never starts it. Moli has **no MCP server**: Claude Code drives it through its CLI and CDP
 server, guided by Moli's official skills.
 

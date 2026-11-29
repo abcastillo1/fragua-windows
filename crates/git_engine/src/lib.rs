@@ -557,6 +557,91 @@ pub fn blame(file: &Path, contents: &str) -> Result<(Vec<Option<BlameLine>>, Str
     Ok((parse_blame(&String::from_utf8_lossy(&out.stdout)), email))
 }
 
+/// How a line of the buffer differs from HEAD (gutter bars and the scrollbar's ruler).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Added,
+    Modified,
+    /// Lines were deleted right before this one (a marker between lines).
+    Removed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineChange {
+    /// 0-based line of the buffer.
+    pub line: usize,
+    pub kind: LineKind,
+}
+
+/// Lines of `contents` (the editor buffer, unsaved edits included) that differ from the
+/// file's version in HEAD, sorted by line. A file not in HEAD yet is all `Added`; a file
+/// outside a repo or ignored by git is an error (no markers).
+pub fn line_changes(file: &Path, contents: &str) -> Result<Vec<LineChange>> {
+    let dir = file.parent().context("file has no parent")?;
+    let name = file.file_name().context("file has no name")?.to_string_lossy().into_owned();
+    let mut show = git(dir);
+    show.arg("show").arg(format!("HEAD:./{name}"));
+    let old = match run_text(show) {
+        Ok(t) => t,
+        Err(_) => {
+            let mut inside = git(dir);
+            inside.args(["rev-parse", "--is-inside-work-tree"]);
+            run_text(inside)?;
+            let mut ignored = git(dir);
+            ignored.args(["check-ignore", "-q", "--"]).arg(&name);
+            if ignored.status().is_ok_and(|s| s.success()) {
+                bail!("ignored by git");
+            }
+            return Ok((0..contents.lines().count()).map(|line| LineChange { line, kind: LineKind::Added }).collect());
+        }
+    };
+    if old == contents {
+        return Ok(Vec::new());
+    }
+    let text = diff_contents(&name, &old, contents)?;
+    Ok(parse_diff(&text).iter().flat_map(|f| changes_from_hunks(&f.hunks)).collect())
+}
+
+/// Added / modified / removed lines of the new side of `hunks`: a run of removed lines
+/// followed by added ones is a modification, extra added lines are additions, and removed
+/// lines with nothing replacing them leave a `Removed` marker before the next line.
+fn changes_from_hunks(hunks: &[Hunk]) -> Vec<LineChange> {
+    let mut out = Vec::new();
+    for h in hunks {
+        // 0-based index of the next line of the new side.
+        let mut pos = if h.new_len == 0 { h.new_start } else { h.new_start.saturating_sub(1) };
+        let (mut removed, mut added): (usize, Vec<usize>) = (0, Vec::new());
+        let flush = |removed: &mut usize, added: &mut Vec<usize>, pos: usize, out: &mut Vec<LineChange>| {
+            let modified = (*removed).min(added.len());
+            for (i, &line) in added.iter().enumerate() {
+                out.push(LineChange { line, kind: if i < modified { LineKind::Modified } else { LineKind::Added } });
+            }
+            if *removed > added.len() {
+                out.push(LineChange { line: pos, kind: LineKind::Removed });
+            }
+            *removed = 0;
+            added.clear();
+        };
+        for l in &h.lines {
+            match l.kind {
+                DiffLineKind::Context => {
+                    flush(&mut removed, &mut added, pos, &mut out);
+                    pos = l.new_no.unwrap_or(pos + 1);
+                }
+                DiffLineKind::Added => {
+                    let n = l.new_no.unwrap_or(pos + 1);
+                    added.push(n.saturating_sub(1));
+                    pos = n;
+                }
+                DiffLineKind::Removed => removed += 1,
+            }
+        }
+        flush(&mut removed, &mut added, pos, &mut out);
+    }
+    out.sort_by_key(|c| c.line);
+    out
+}
+
 fn parse_blame(text: &str) -> Vec<Option<BlameLine>> {
     let mut commits: std::collections::HashMap<String, BlameLine> = std::collections::HashMap::new();
     let mut lines: Vec<Option<BlameLine>> = Vec::new();
@@ -608,6 +693,19 @@ fn parse_activity(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_changes_from_diff() {
+        // old: a b c d e   new: a B c x y e   (b→B modified, d→x modified, y added, nothing removed)
+        let d = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,5 +1,6 @@\n a\n-b\n+B\n c\n-d\n+x\n+y\n e\n";
+        let ch = changes_from_hunks(&parse_diff(d)[0].hunks);
+        let got: Vec<(usize, LineKind)> = ch.iter().map(|c| (c.line, c.kind)).collect();
+        assert_eq!(got, vec![(1, LineKind::Modified), (3, LineKind::Modified), (4, LineKind::Added)]);
+        // old: a b c   new: a c   (b removed: marker before "c", which is line 1)
+        let d = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,2 @@\n a\n-b\n c\n";
+        let ch = changes_from_hunks(&parse_diff(d)[0].hunks);
+        assert_eq!(ch, vec![LineChange { line: 1, kind: LineKind::Removed }]);
+    }
 
     #[test]
     fn parse_blame_porcelain() {

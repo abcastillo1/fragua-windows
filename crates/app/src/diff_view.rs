@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use editor::{HIGHLIGHT_NAMES, HighlightSpan, Language, highlight};
 use git_engine::{DiffLineKind, FileDiff, inline_changes, side_by_side_indices};
 use gpui::{
-    App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, KeyBinding,
-    Render, ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, actions, div,
-    prelude::*, px, uniform_list,
+    App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollStrategy, SharedString,
+    StyledText, UniformListScrollHandle, Window, actions, canvas, div, fill, point, prelude::*, px, size,
+    uniform_list,
 };
 
 use crate::theme;
@@ -60,6 +61,17 @@ enum Row {
     Binary,
 }
 
+/// Width of the strip on the right edge: scrollbar thumb and change marks.
+const RULER_WIDTH: f32 = 14.;
+
+/// What a row shows, for the ruler (same colors as the editor: green added, blue modified, red removed).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Added,
+    Modified,
+    Removed,
+}
+
 /// Per-line highlight spans (byte ranges within the line) for old and new sides.
 type LineSpans = Vec<(std::ops::Range<usize>, u16)>;
 
@@ -88,6 +100,10 @@ pub struct DiffView {
     /// [file][hunk][line] -> changed byte ranges within a modified line.
     emphasis: Vec<Vec<Vec<Vec<std::ops::Range<usize>>>>>,
     scroll: UniformListScrollHandle,
+    /// Runs of changed rows for the ruler: (first row, row count, kind).
+    marks: Vec<(usize, usize, Mark)>,
+    /// Dragging the scrollbar thumb: pointer offset from the thumb's top.
+    sb_drag: Option<Pixels>,
     current_hunk: usize,
     focus_handle: FocusHandle,
 }
@@ -110,6 +126,8 @@ impl DiffView {
             spans,
             emphasis,
             scroll: UniformListScrollHandle::new(),
+            marks: Vec::new(),
+            sb_drag: None,
             current_hunk: 0,
             focus_handle: cx.focus_handle(),
         };
@@ -176,6 +194,117 @@ impl DiffView {
             }
         }
         self.current_hunk = self.current_hunk.min(self.blocks.len().saturating_sub(1));
+        self.marks = self.row_marks();
+    }
+
+    /// Changed rows merged into runs of the same kind.
+    fn row_marks(&self) -> Vec<(usize, usize, Mark)> {
+        let kind_of = |fi: usize, hi: usize, li: usize| self.files[fi].hunks[hi].lines[li].kind;
+        let mut out: Vec<(usize, usize, Mark)> = Vec::new();
+        for (ix, row) in self.rows.iter().enumerate() {
+            let mark = match row {
+                Row::Unified(fi, hi, li) => match kind_of(*fi, *hi, *li) {
+                    DiffLineKind::Added => Some(Mark::Added),
+                    DiffLineKind::Removed => Some(Mark::Removed),
+                    DiffLineKind::Context => None,
+                },
+                Row::Split(fi, hi, l, r) => {
+                    let lk = l.map(|i| kind_of(*fi, *hi, i));
+                    let rk = r.map(|i| kind_of(*fi, *hi, i));
+                    match (lk, rk) {
+                        (Some(DiffLineKind::Removed), Some(DiffLineKind::Added)) => Some(Mark::Modified),
+                        (Some(DiffLineKind::Removed), _) => Some(Mark::Removed),
+                        (_, Some(DiffLineKind::Added)) => Some(Mark::Added),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some(m) = mark else { continue };
+            match out.last_mut() {
+                Some((start, len, k)) if *k == m && *start + *len == ix => *len += 1,
+                _ => out.push((ix, 1, m)),
+            }
+        }
+        out
+    }
+
+    /// Scrollbar thumb and change marks along the right edge; click / drag scrolls.
+    fn ruler(&self, total_rows: usize, cx: &mut Context<Self>) -> gpui::Canvas<Bounds<Pixels>> {
+        let scroll = self.scroll.clone();
+        let marks = self.marks.clone();
+        let view = cx.entity();
+        canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, cx| {
+                let handle = scroll.0.borrow().base_handle.clone();
+                let th = bounds.size.height;
+                let (vp, max, off) = (handle.bounds().size.height, handle.max_offset().height, -handle.offset().y);
+                let thumb_h = (th * (vp / (max + vp).max(px(1.)))).max(px(28.)).min(th);
+                let thumb = (max > px(0.)).then(|| {
+                    let y = bounds.origin.y + (th - thumb_h) * (off / max).clamp(0., 1.);
+                    Bounds::new(point(bounds.origin.x + px(3.), y), size(px(8.), thumb_h))
+                });
+                if let Some(t) = thumb {
+                    window.paint_quad(gpui::PaintQuad { corner_radii: gpui::Corners::all(px(4.)), ..fill(t, theme::rgb(theme::TEXT_FAINT).opacity(0.35)) });
+                }
+                let rows = total_rows.max(1) as f32;
+                for (start, len, mark) in marks.iter().copied() {
+                    let col = match mark {
+                        Mark::Added => 0x3fb950,
+                        Mark::Modified => 0x58a6ff,
+                        Mark::Removed => theme::DELETED,
+                    };
+                    let y = bounds.origin.y + th * (start as f32 / rows);
+                    let h = (th * (len as f32 / rows)).max(px(2.));
+                    window.paint_quad(fill(Bounds::new(point(bounds.right() - px(6.), y), size(px(5.), h)), theme::rgb(col)));
+                }
+                // Scroll so the thumb's top follows the pointer.
+                let scroll_to = move |handle: &gpui::ScrollHandle, y: Pixels, grab: Pixels| {
+                    let room = (th - thumb_h).max(px(1.));
+                    let frac = ((y - grab - bounds.origin.y) / room).clamp(0., 1.);
+                    handle.set_offset(point(handle.offset().x, -(max * frac)));
+                };
+                window.on_mouse_event({
+                    let (view, handle) = (view.clone(), handle.clone());
+                    move |e: &MouseDownEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Bubble || e.button != MouseButton::Left || !bounds.contains(&e.position) {
+                            return;
+                        }
+                        let Some(t) = thumb else { return };
+                        let grab = if t.contains(&e.position) { e.position.y - t.origin.y } else { thumb_h / 2. };
+                        scroll_to(&handle, e.position.y, grab);
+                        view.update(cx, |v, cx| {
+                            v.sb_drag = Some(grab);
+                            cx.notify();
+                        });
+                    }
+                });
+                window.on_mouse_event({
+                    let (view, handle) = (view.clone(), handle.clone());
+                    move |e: &MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let Some(grab) = view.read(cx).sb_drag else { return };
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            scroll_to(&handle, e.position.y, grab);
+                            view.update(cx, |_, cx| cx.notify());
+                        } else {
+                            view.update(cx, |v, _| v.sb_drag = None);
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let view = view.clone();
+                    move |_: &MouseUpEvent, _, _, cx| {
+                        if view.read(cx).sb_drag.is_some() {
+                            view.update(cx, |v, _| v.sb_drag = None);
+                        }
+                    }
+                });
+            },
+        )
     }
 
     fn toggle_layout(&mut self, cx: &mut Context<Self>) {
@@ -454,7 +583,7 @@ impl Render for DiffView {
                 .child("No changes")
                 .into_any_element()
         } else {
-            uniform_list(
+            let list = uniform_list(
                 "diff-rows",
                 count,
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
@@ -546,8 +675,10 @@ impl Render for DiffView {
                 }),
             )
             .track_scroll(self.scroll.clone())
-            .flex_1()
-            .into_any_element()
+            .size_full()
+            .into_any_element();
+            let ruler = self.ruler(count, cx).absolute().top_0().right_0().bottom_0().w(px(RULER_WIDTH));
+            div().relative().flex_1().min_h_0().child(div().size_full().pr(px(RULER_WIDTH)).child(list)).child(ruler).into_any_element()
         };
 
         div()

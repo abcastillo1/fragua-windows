@@ -28,7 +28,7 @@ impl StayAwake {
             (true, None) => {
                 // Prevents idle display sleep, which also prevents idle system sleep.
                 let kind = CFString::new("PreventUserIdleDisplaySleep");
-                let name = CFString::new("juan-terminal is in the foreground");
+                let name = CFString::new("Fragua is in the foreground");
                 let mut id = 0u32;
                 let ok = unsafe { IOPMAssertionCreateWithName(kind.as_concrete_TypeRef(), ASSERTION_LEVEL_ON, name.as_concrete_TypeRef(), &mut id) };
                 if ok == 0 {
@@ -65,7 +65,7 @@ mod tests {
         s.set(true);
         assert!(s.is_active());
         let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains("juan-terminal is in the foreground"));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Fragua is in the foreground"));
         s.set(false);
         assert!(!s.is_active());
     }

@@ -23,7 +23,7 @@ pub const DEFAULT_SETTINGS: &str = include_str!("../default-settings.toml");
 #[serde(default)]
 pub struct Settings {
     pub blocked_websites: Vec<String>,
-    /// Blanked in Brave only: DNS is untouched, so other apps (juan-terminal's YouTube music)
+    /// Blanked in Brave only: DNS is untouched, so other apps (Fragua's YouTube music)
     /// keep working.
     pub brave_blocked_websites: Vec<String>,
     /// Brave hides and stops the videos of these sites (images stay).

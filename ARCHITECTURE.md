@@ -1,6 +1,6 @@
 # Architecture
 
-juan-terminal is a native macOS (Apple Silicon) development workspace written in Rust on top of
+Fragua is a native macOS (Apple Silicon) development workspace written in Rust on top of
 GPUI. One process, no Electron, no embedded browser, no background services.
 
 ## Crates (Milestone 1)

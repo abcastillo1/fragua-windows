@@ -180,6 +180,9 @@ struct WrapCache {
 
 /// Files bigger than this are never soft-wrapped (keeps layout O(visible)).
 const MAX_WRAP_LINES: usize = 50_000;
+/// Width of the strip on the right edge: scrollbar thumb and change marks (green added,
+/// blue modified, red removed, like VS Code's overview ruler).
+const RULER_WIDTH: Pixels = px(14.);
 
 /// Char indices (doc columns) where wrapped rows after the first start. Breaks after the last
 /// whitespace that fits, or mid-word when a word is longer than the row.
@@ -257,6 +260,11 @@ struct Layout {
     viewport: Bounds<Pixels>,
     lines: Vec<RenderedLine>,
     total_rows: usize,
+    /// Scrollbar track (the strip on the right edge), its thumb when the file is longer than
+    /// the window, and the largest scroll offset.
+    track: Bounds<Pixels>,
+    thumb: Option<Bounds<Pixels>>,
+    max_y: Pixels,
     /// Inline blame annotation: (bounds, line).
     blame: Option<(Bounds<Pixels>, usize)>,
     /// Conflict actions painted on `<<<<<<<` lines: (bounds, conflict index, resolution).
@@ -293,6 +301,8 @@ pub struct EditorView {
     layout: Option<Layout>,
     marked_text: Option<String>,
     selecting: bool,
+    /// Dragging the scrollbar thumb: pointer offset from the thumb's top.
+    sb_drag: Option<Pixels>,
     /// Drag-select: last pointer position, editor viewport and whether the edge-scroll ticker runs.
     drag_pos: Option<Point<Pixels>>,
     drag_viewport: Option<Bounds<Pixels>>,
@@ -383,6 +393,7 @@ impl EditorView {
             layout: None,
             marked_text: None,
             selecting: false,
+            sb_drag: None,
             drag_pos: None,
             drag_viewport: None,
             drag_ticking: false,
@@ -1611,6 +1622,14 @@ impl EditorView {
         window.focus(&self.focus_handle);
         self.clear_lsp_hover(cx);
         if e.click_count == 1 && !self.markdown_live {
+            if let Some(layout) = self.layout.as_ref().filter(|l| l.track.contains(&e.position)) {
+                // Scrollbar: grab the thumb, or jump so the thumb is centred where clicked.
+                if let Some(thumb) = layout.thumb {
+                    self.sb_drag = Some(if thumb.contains(&e.position) { e.position.y - thumb.origin.y } else { thumb.size.height / 2. });
+                    self.scrollbar_to(e.position.y, cx);
+                }
+                return;
+            }
             if let Some(layout) = self.layout.as_ref() {
                 if let Some(&(_, ix, how)) = layout.conflict_buttons.iter().find(|(b, _, _)| b.contains(&e.position)) {
                     self.resolve_conflict(ix, how, cx);
@@ -1713,6 +1732,17 @@ impl EditorView {
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.selecting = false;
         self.drag_pos = None;
+        self.sb_drag = None;
+    }
+
+    /// Scroll so the dragged thumb's top follows the pointer at window y `y`.
+    fn scrollbar_to(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let (Some(grab), Some(l)) = (self.sb_drag, self.layout.as_ref()) else { return };
+        let Some(thumb) = l.thumb else { return };
+        let room = (l.track.size.height - thumb.size.height).max(px(1.));
+        let frac = ((y - grab - l.track.origin.y) / room).clamp(0., 1.);
+        self.scroll.y = l.max_y * frac;
+        cx.notify();
     }
 
     /// How far the drag pointer is above (negative) or below (positive) the viewport.
@@ -1791,17 +1821,27 @@ impl EditorView {
 
     /// Track the pointer window-wide while drag-selecting (called from the elements' paint).
     pub(crate) fn register_drag(view: &Entity<Self>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let selecting = view.update(cx, |v, _| {
+        let (selecting, scrolling) = view.update(cx, |v, _| {
             v.drag_viewport = Some(bounds);
-            v.selecting
+            (v.selecting, v.sb_drag.is_some())
         });
-        if !selecting {
+        if !selecting && !scrolling {
             return;
         }
         let view = view.clone();
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
             if phase == gpui::DispatchPhase::Bubble {
-                view.update(cx, |v, cx| v.drag_moved(e.position, e.pressed_button, cx));
+                view.update(cx, |v, cx| {
+                    if v.sb_drag.is_some() {
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            v.scrollbar_to(e.position.y, cx);
+                        } else {
+                            v.sb_drag = None;
+                        }
+                    } else {
+                        v.drag_moved(e.position, e.pressed_button, cx);
+                    }
+                });
             }
         });
     }
@@ -2313,6 +2353,8 @@ struct Prepaint {
     text_clip: Bounds<Pixels>,
     /// Clickable spots (conflict actions, blame): pointing-hand cursor.
     hand: Vec<gpui::Hitbox>,
+    /// Gutter change bars, scrollbar thumb and ruler marks: (bounds, color, corner radius).
+    overlay: Vec<(Bounds<Pixels>, Hsla, Pixels)>,
 }
 
 fn color(hex: u32) -> Hsla {
@@ -2401,7 +2443,7 @@ impl Element for EditorElement {
             let digits = line_count.max(1).to_string().len().max(3);
             let gutter_width = char_width * (digits as f32 + 3.);
             let text_left = bounds.origin.x + gutter_width;
-            let text_width = (bounds.size.width - gutter_width).max(px(0.));
+            let text_width = (bounds.size.width - gutter_width - RULER_WIDTH).max(px(0.));
             let pad_top = px(6.);
 
             // Soft wrap: columns that fit the text area (monospace).
@@ -2507,6 +2549,9 @@ impl Element for EditorElement {
             let small = (font_size * 0.86).round();
 
             let gutter_font = view.font.clone();
+            let changes: Vec<git_engine::LineChange> = view.ins.changes.clone().unwrap_or_default();
+            let red = color(theme::DELETED);
+            let mut overlay: Vec<(Bounds<Pixels>, Hsla, Pixels)> = Vec::new();
             let mut line = first;
             while line < line_count {
                 let line_vrow = view.row_starts().get(line).copied().unwrap_or(line);
@@ -2542,6 +2587,17 @@ impl Element for EditorElement {
                 let num_shaped = ts.shape_line(number, font_size, &[num_run], None);
                 let num_x = bounds.origin.x + gutter_width - char_width * 1.5 - num_shaped.width;
                 gutter.push((point(num_x, text_origin.y + line_height * line_vrow as f32), num_shaped));
+                // Bars at the left edge of lines that differ from HEAD.
+                let lo = changes.partition_point(|c| c.line < line);
+                for c in changes[lo..].iter().take_while(|c| c.line == line) {
+                    let y0 = text_origin.y + line_height * line_vrow as f32;
+                    let x0 = bounds.origin.x + px(2.);
+                    overlay.push(match c.kind {
+                        git_engine::LineKind::Added => (Bounds::new(point(x0, y0), size(px(3.), line_height * nrows as f32)), green, px(0.)),
+                        git_engine::LineKind::Modified => (Bounds::new(point(x0, y0), size(px(3.), line_height * nrows as f32)), blue, px(0.)),
+                        git_engine::LineKind::Removed => (Bounds::new(point(x0, y0 - px(1.)), size(px(10.), px(2.))), red, px(0.)),
+                    });
+                }
 
                 for r in 0..nrows {
                     let vrow = line_vrow + r;
@@ -2659,6 +2715,40 @@ impl Element for EditorElement {
             });
 
             let text_clip = Bounds::new(point(text_left, bounds.origin.y), size(text_width, bounds.size.height));
+            // Scrollbar thumb and the change marks of the whole file along the right edge.
+            let track = Bounds::new(point(bounds.right() - RULER_WIDTH, bounds.origin.y), size(RULER_WIDTH, bounds.size.height));
+            let th = track.size.height;
+            let thumb = (max_y > px(0.)).then(|| {
+                let h = (th * (bounds.size.height / (max_y + bounds.size.height))).max(px(28.)).min(th);
+                let y = track.origin.y + (th - h) * (view.scroll.y / max_y).clamp(0., 1.);
+                Bounds::new(point(track.origin.x + px(3.), y), size(px(8.), h))
+            });
+            if let Some(t) = thumb {
+                overlay.push((t, color(theme::TEXT_FAINT).opacity(0.35), px(4.)));
+            }
+            let rows_total = total_rows.max(1) as f32;
+            let row_of = |l: usize| -> usize { if l >= line_count { total_rows } else { view.row_starts().get(l).copied().unwrap_or(l) } };
+            let mut i = 0;
+            while i < changes.len() {
+                let c = changes[i];
+                let (mut last, mut j) = (c.line, i + 1);
+                // Merge runs of the same kind on consecutive lines.
+                while c.kind != git_engine::LineKind::Removed && j < changes.len() && changes[j].kind == c.kind && changes[j].line == last + 1 {
+                    last = changes[j].line;
+                    j += 1;
+                }
+                let (r0, r1) = (row_of(c.line), row_of(last + 1));
+                let mark_h = if c.kind == git_engine::LineKind::Removed { px(2.) } else { (th * ((r1 - r0) as f32 / rows_total)).max(px(2.)) };
+                let mark_y = track.origin.y + th * (r0 as f32 / rows_total) - if c.kind == git_engine::LineKind::Removed { px(1.) } else { px(0.) };
+                let col = match c.kind {
+                    git_engine::LineKind::Added => green,
+                    git_engine::LineKind::Modified => blue,
+                    git_engine::LineKind::Removed => red,
+                };
+                overlay.push((Bounds::new(point(track.right() - px(6.), mark_y), size(px(5.), mark_h)), col, px(0.)));
+                i = j;
+            }
+
             let hand = conflict_buttons
                 .iter()
                 .map(|(b, _, _)| *b)
@@ -2668,7 +2758,7 @@ impl Element for EditorElement {
                     (b.size.width > px(0.)).then(|| window.insert_hitbox(b, gpui::HitboxBehavior::Normal))
                 })
                 .collect();
-            view.layout = Some(Layout { text_origin, line_height, char_width, viewport: bounds, lines: rendered, total_rows, blame: blame_hit, conflict_buttons });
+            view.layout = Some(Layout { text_origin, line_height, char_width, viewport: bounds, lines: rendered, total_rows, track, thumb, max_y, blame: blame_hit, conflict_buttons });
 
             Prepaint {
                 quads,
@@ -2680,6 +2770,7 @@ impl Element for EditorElement {
                 line_height,
                 text_clip,
                 hand,
+                overlay,
             }
         })
     }
@@ -2712,6 +2803,11 @@ impl Element for EditorElement {
             }
             for c in &state.extra_cursors {
                 window.paint_quad(fill(*c, color(theme::ACCENT)));
+            }
+        });
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for (b, c, r) in state.overlay.drain(..) {
+                window.paint_quad(gpui::PaintQuad { corner_radii: gpui::Corners::all(r), ..fill(b, c) });
             }
         });
     }

@@ -163,7 +163,7 @@ impl Store {
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN important INTEGER NOT NULL DEFAULT 0", []);
         // Whisper transcriptions of voice notes (NULL = not transcribed yet).
         let _ = conn.execute("ALTER TABLE messages ADD COLUMN transcript TEXT", []);
-        // Project (juan-terminal project id) a label is linked to: Claude's suggested replies
+        // Project (Fragua project id) a label is linked to: Claude's suggested replies
         // in those chats may read that project's code, servers and connectors.
         let _ = conn.execute("ALTER TABLE labels ADD COLUMN project TEXT", []);
         // Forwarding score (0 = not forwarded). Newly added: backfill from the stored protos.
@@ -851,7 +851,7 @@ impl Store {
         let _ = db.execute("DELETE FROM labels WHERE id=?1", [id]);
     }
 
-    /// Link label `id` to a juan-terminal project (None unlinks it).
+    /// Link label `id` to a Fragua project (None unlinks it).
     pub fn set_label_project(&self, id: i64, project: Option<&str>) {
         let _ = self.db().execute("UPDATE labels SET project=?2 WHERE id=?1", params![id, project]);
     }

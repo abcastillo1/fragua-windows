@@ -61,7 +61,7 @@ deactivation and on quit. Same mechanism as `caffeinate -d`.
 
 ## D13 — Project schedules and blocked websites live in the app (replaces focus-time)
 `settings.toml` is separate from `state.toml` because the user edits it while the app keeps
-rewriting the state file. Schedules only lock projects inside juan-terminal: no root daemon, no
+rewriting the state file. Schedules only lock projects inside Fragua: no root daemon, no
 moving or hiding folders. Website blocking needs root, so the managed `/etc/hosts` block is
 written through `osascript … with administrator privileges`, only at launch or on save and only
 when it differs; no timed (per-schedule) website blocking, which would need a privileged daemon.
@@ -90,7 +90,7 @@ suggested again, unfinished ones resume. Media keys / Now Playing via MediaPlaye
 global ⌃⌥Space / ⌃⌥←→ / ⌃⌥⇧←→ via Carbon hotkeys. `ureq` is reused from the WhatsApp crate's tree.
 
 ## D15 — Site blocking in Brave instead of DNS (except adult/gambling)
-DNS blocking breaks everything on the Mac: YouTube in /etc/hosts would kill juan-terminal's
+DNS blocking breaks everything on the Mac: YouTube in /etc/hosts would kill Fragua's
 music (yt-dlp), and work.example would break work tools. So only `blocked_websites` (adult,
 gambling) stays in /etc/hosts; schedules, `brave_blocked_websites` and project `websites` are
 enforced only in Brave: a `brave-guard` thread lists Brave's tabs through AppleScript (1 s while
@@ -98,7 +98,7 @@ Brave is frontmost, 3 s otherwise, nothing while it isn't running, checked in-pr
 blocked tabs to `about:blank`. A guard script injected into each window's active tab blanks pages
 with ≥ 6 adult-keyword hits of ≥ 3 different words (or an adult rating meta) and hides videos on
 `brave_no_video_websites`. Trade-offs: a page can show for up to ~1 s, it only works while
-juan-terminal runs, and Brave tab ids overflow AppleScript integers, so tabs are matched by id
+Fragua runs, and Brave tab ids overflow AppleScript integers, so tabs are matched by id
 as text. Moving a host from /etc/hosts to Brave releases it from the hosts file at once (it stays
 blocked); Brave lists have no 24 h removal delay.
 

@@ -105,7 +105,7 @@ pub fn install_git_textconv() -> Option<std::path::PathBuf> {
     let user = std::process::Command::new("git").args(["config", "--global", "core.attributesFile"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
     let user = user.map(|u| if let Some(r) = u.strip_prefix("~/") { home.join(r) } else { u.into() }).unwrap_or_else(|| home.join(".config/git/attributes"));
     let mut text = std::fs::read_to_string(user).unwrap_or_default();
-    text.push_str("\n# juan-terminal: Office documents diff as text\n");
+    text.push_str("\n# Fragua: Office documents diff as text\n");
     for e in ["docx", "docm", "xlsx", "xlsm", "xls", "ods", "pptx", "pptm"] {
         text.push_str(&format!("*.{e} diff=jtoffice\n*.{} diff=jtoffice\n", e.to_ascii_uppercase()));
     }
