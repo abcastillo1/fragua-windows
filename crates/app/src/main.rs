@@ -47,6 +47,7 @@ mod terminal_view;
 mod text_area;
 mod text_input;
 mod theme;
+mod updater;
 mod tools_panel;
 mod video_player;
 mod net;
@@ -183,6 +184,7 @@ fn main() {
             wa_bridge::init(cx);
         }
         net::init(cx);
+        updater::init(cx);
         if plugins::enabled(plugins::MEDIA) {
             music::init(cx);
         }

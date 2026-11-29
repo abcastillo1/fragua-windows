@@ -4295,6 +4295,7 @@ impl Workspace {
                 .w_full()
                 .pb(px(8.)),
             ))
+            .children(crate::updater::sidebar_card(cx))
             .children(crate::plugins::google::sidebar_card(cx))
             .children(music_card)
             .when(bottom_panels, |d| {

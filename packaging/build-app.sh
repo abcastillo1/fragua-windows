@@ -15,7 +15,7 @@ PROFILE=${PROFILE:-fastrelease}
 
 # `fastrelease`: optimized without LTO, incremental — a rebuild after a change takes seconds.
 # Utility QoS: lower priority than what the user is doing, so the Mac stays responsive.
-/usr/sbin/taskpolicy -c utility cargo build --profile "$PROFILE" -p juan-terminal
+FRAGUA_VERSION="$VERSION" /usr/sbin/taskpolicy -c utility cargo build --profile "$PROFILE" -p juan-terminal
 
 rm -rf "$WORK"
 mkdir -p "$WORK/Contents/MacOS" "$WORK/Contents/Resources"
