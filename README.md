@@ -32,12 +32,43 @@
 - **⌘Space launcher.** Apps, URLs, projects, files and project actions.
 - **Small things.** TOTP 2FA codes from the Keychain, music/podcast/video player, light/dark theme, Claude usage meters (5 h / weekly).
 
-## Screenshots
+## A tour
+
+### Launcher (⌘Space)
+Works from any app, even over a browser. Apps, URLs, projects, files, calendar events, project actions (Claude, terminal, Git, GitHub Actions, dev servers) and prefixes like `ssh`, `claude`, `repo`, `gh`, `pr`.
+
+![Launcher over a web page in Brave](docs/screenshots/launcher.png)
+
+### Clipboard history (⌃⌘V, or move the mouse up to the notch)
+Everything you copy comes back as a strip of cards with a preview: text, links, colors, images and files. Enter pastes into the app you were in, ⌘1…9 pastes directly, ⌘D favorites, and images and files can be dragged out of the card. Colors open in HEX, RGB, HSL, CMYK and SwiftUI. Copies from password managers are never stored, and nothing leaves your Mac.
+
+![Clipboard shelf](docs/screenshots/clipboard.png)
+![Clipboard color preview](docs/screenshots/clipboard-preview.png)
+
+### Music, podcasts and video (⌘⇧M)
+Search YouTube without opening a browser and play it here (yt-dlp underneath). Playback starts in about 2 s, songs are cached for offline replay, and "Watch later" downloads podcasts and videos. Global controls (⌃⌥Space, ⌃⌥←/→) and a now-playing card in the sidebar. YouTube and YouTube Music links that reach Brave are played here and the tab closes.
+
+| | |
+|---|---|
+| ![Music search](docs/screenshots/music.png) | ![Now playing card](docs/screenshots/music-player.png) |
+
+### Workspace
+Editor, terminal, Git and Claude Code in one native window.
 
 | | |
 |---|---|
 | ![Editor and terminal](docs/screenshots/editor.png) | ![Git diff](docs/screenshots/git.png) |
-| ![Claude Code](docs/screenshots/claude.png) | ![Launcher](docs/screenshots/launcher.png) |
+| ![Claude Code sessions](docs/screenshots/claude.png) | |
+
+## Under the hood
+
+- **One small native process.** About 70k lines of Rust in 11 crates. It opens in under a second and idles around 50 MB of RAM. No Electron, no embedded browser, no background services. See [PERFORMANCE.md](PERFORMANCE.md).
+- **Fragua is Claude's IDE.** It speaks the same protocol as the VS Code and JetBrains extensions: a local WebSocket MCP server, so any `claude` started in a Fragua terminal connects by itself, sees your selection and opens diffs for you to accept or reject. The built-in MCP server also hands Claude your Brave (`brave_open`, `brave_screenshot`, `brave_eval_js`, `brave_pick_element`), your dev servers, SSH and WhatsApp drafts.
+- **Floating Brave button.** A small button over any Brave page opens a new Claude Code terminal in Fragua with your prompt, the URL and the selected text. The inspect button lets you click an element and sends its selector, styles, HTML and a screenshot.
+- **Built with GPUI** (the UI framework of Zed) and `alacritty_terminal` for the VT emulation. Tree-sitter for highlighting, LSP for hover.
+- **Everything optional is a plugin.** Music and video, WhatsApp, Google Calendar and Gmail, HTTP client (Postman collections), clipboard, 2FA, SSH, AI usage meters and the website blocker switch on and off from one screen. External plugins are a folder with a `plugin.json`. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Private by default.** State lives in `~/Library/Application Support/juan-terminal/`. The clipboard, WhatsApp and 2FA data stay on your Mac, and Claude drafts messages but never sends them.
+- **Decisions are written down.** [DECISIONS.md](DECISIONS.md) explains choices like pinned GPUI from crates.io, runtime Metal shaders and `$SHELL -l`.
 
 ## Install
 
