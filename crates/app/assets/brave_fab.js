@@ -67,6 +67,8 @@
     '.item:hover{background:#2c2c32}.item .ic{width:18px;height:18px;border-radius:5px}',
     '.item .lbl{flex:1}.item .ck{color:#ff5a5f;font-size:12px;width:12px;text-align:right}',
     '.sp{flex:1}.host{display:flex;align-items:center;gap:6px;font-size:11px;color:#5c6168;max-width:200px}',
+    '.excl{border:0;background:transparent;font:inherit;font-size:11px;color:#5c6168;cursor:pointer;padding:2px 4px;border-radius:5px}',
+    '.excl:hover{color:#ff5a5f;background:#232326}',
     '.host img{width:14px;height:14px;border-radius:3px;flex:none}.host span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.foot{display:flex;align-items:center;gap:14px;height:38px;padding:0 14px;border-top:1px solid #262629;background:#161618;font-size:11.5px;color:#5c6168}',
     '.foot span{display:flex;align-items:center;gap:6px}',
@@ -238,7 +240,16 @@
     try { u = l && l.href ? l.href : location.origin + '/favicon.ico'; } catch (_) {}
     if (u) hostIcon.src = u;
   }
-  chips.appendChild(modelDD.btn); chips.appendChild(projDD.btn); chips.appendChild(el('span', 'sp')); chips.appendChild(hostChip);
+  // Hide the button on this site (saved in brave-fab.json `exclude`; Fragua stops injecting there).
+  var excl = el('button', 'excl', '✕');
+  excl.type = 'button';
+  excl.title = 'No mostrar el botón en este sitio';
+  excl.addEventListener('click', function () {
+    window.__jtOut.push({ t: 'exclude', d: location.hostname.replace(/^www\./, '') });
+    close();
+    fab.classList.add('hide');
+  });
+  chips.appendChild(modelDD.btn); chips.appendChild(projDD.btn); chips.appendChild(el('span', 'sp')); chips.appendChild(hostChip); chips.appendChild(excl);
 
   var foot = el('div', 'foot');
   function hint(k, t) { var s = el('span'); s.appendChild(el('kbd', '', k)); s.appendChild(document.createTextNode(t)); return s; }

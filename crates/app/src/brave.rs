@@ -393,6 +393,11 @@ pub fn cancel_pick() {
     PICK_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// URL of `target` (e.g. "active tab of front window"), without running JavaScript in the page.
+pub(crate) fn active_url(target: &str) -> Result<String, String> {
+    osascript(&format!("tell application \"{APP}\" to return URL of {target}"), &[])
+}
+
 pub(crate) fn js_in(target: &str, code: &str) -> Result<String, String> {
     let script = format!("on run argv\n tell application \"{APP}\" to return execute {target} javascript (item 1 of argv)\nend run");
     osascript(&script, &[code]).map_err(|e| {

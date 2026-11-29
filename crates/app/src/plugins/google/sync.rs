@@ -179,11 +179,11 @@ impl Google {
         self.seen_mail = Some(ids);
     }
 
-    /// The meeting happening now, else the next one today (not all-day).
-    pub fn next_meeting(&self) -> Option<&Event> {
+    /// The meeting happening now, else the next one today (not all-day), skipping `hidden` ones.
+    pub fn next_meeting(&self, hidden: impl Fn(&str) -> bool) -> Option<&Event> {
         let t = now();
         let end_of_day = end_of_today();
-        self.events.iter().filter(|e| !e.all_day && e.end > t && e.start < end_of_day).min_by_key(|e| e.start)
+        self.events.iter().filter(|e| !e.all_day && e.end > t && e.start < end_of_day && !hidden(&e.id)).min_by_key(|e| e.start)
     }
 }
 

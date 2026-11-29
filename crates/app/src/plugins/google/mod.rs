@@ -53,19 +53,50 @@ pub fn init_if_enabled(cx: &mut App) {
     }
 }
 
+/// Occurrences hidden from the sidebar card with its ✕: `(event id, end)`. With
+/// `singleEvents=true` each occurrence of a recurring event has its own id, so only that one is
+/// hidden. Saved in `<state dir>/google-dismissed.json`; entries drop once the event ends.
+static DISMISSED: std::sync::Mutex<Option<Vec<(String, i64)>>> = std::sync::Mutex::new(None);
+
+fn dismissed_path() -> std::path::PathBuf {
+    workspace_state::state_dir().join("google-dismissed.json")
+}
+
+fn with_dismissed<R>(f: impl FnOnce(&mut Vec<(String, i64)>) -> R) -> R {
+    let mut guard = DISMISSED.lock().unwrap_or_else(|e| e.into_inner());
+    let list = guard.get_or_insert_with(|| std::fs::read(dismissed_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    f(list)
+}
+
+fn is_dismissed(id: &str) -> bool {
+    with_dismissed(|l| l.iter().any(|(d, _)| d == id))
+}
+
+fn dismiss(e: &sync::Event) {
+    with_dismissed(|l| {
+        let t = sync::now();
+        l.retain(|(_, end)| *end > t);
+        l.push((e.id.clone(), e.end));
+        if let Ok(json) = serde_json::to_vec(l) {
+            let _ = std::fs::write(dismissed_path(), json);
+        }
+    });
+}
+
 /// Sidebar card for the meeting happening now or starting within the hour.
 pub fn sidebar_card(cx: &App) -> Option<gpui::AnyElement> {
     if !super::setting(GOOGLE, "sidebar_card") {
         return None;
     }
     let g = sync::global(cx)?;
-    let e = g.read(cx).next_meeting()?.clone();
+    let e = g.read(cx).next_meeting(is_dismissed)?.clone();
     let t = sync::now();
     if e.start - t > 3600 {
         return None;
     }
     let meeting = e.meeting.clone();
     let link = e.link.clone();
+    let closed = e.clone();
     Some(
         div()
             .id("next-meeting")
@@ -97,6 +128,22 @@ pub fn sidebar_card(cx: &App) -> Option<gpui::AnyElement> {
                     sync::open(&url);
                 }))
             })
+            .child(
+                div()
+                    .id("next-meeting-close")
+                    .flex_none()
+                    .p(px(4.))
+                    .rounded(px(5.))
+                    .text_color(theme::rgb(theme::TEXT_FAINT))
+                    .hover(|s| s.bg(theme::rgb(theme::BORDER)).text_color(theme::rgb(theme::TEXT)))
+                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Omitir este evento")).into())
+                    .child(gpui::svg().path("icons/close.svg").size(px(10.)).text_color(theme::rgb(theme::TEXT_FAINT)))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        dismiss(&closed);
+                        window.refresh();
+                    }),
+            )
             .on_click(move |_, _, _| {
                 if !link.is_empty() {
                     sync::open(&link);

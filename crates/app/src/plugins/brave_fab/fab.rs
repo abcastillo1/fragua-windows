@@ -12,6 +12,8 @@
 //! Settings: `<state dir>/brave-fab.json`
 //! `{"model": "sonnet", "rules": [{"d": "bemovil.net", "p": "bemovil"}], "pos": {"x": 1200, "y": 700}}`
 //! A rule sends pages of that domain (and its subdomains) to that project id by default.
+//! `exclude` lists domains (and their subdomains) where the button is never injected (pages
+//! that break with JavaScript from Apple Events, like chatgpt.com); the ✕ in the box adds one.
 //! `model` (sonnet, opus or haiku) is the one preselected in the box; the last one picked there
 //! is saved here.
 
@@ -47,6 +49,8 @@ struct Pos {
 struct Config {
     model: String,
     rules: Vec<Rule>,
+    /// Domains (and subdomains) where no JavaScript is injected.
+    exclude: Vec<String>,
     pos: Option<Pos>,
 }
 
@@ -59,8 +63,17 @@ fn valid_model(m: &str) -> Option<String> {
 impl Default for Config {
     fn default() -> Self {
         let rule = |d: &str, p: &str| Rule { d: d.into(), p: p.into() };
-        Config { model: "sonnet".into(), rules: vec![rule("bemovil.net", "bemovil"), rule("talkia.co", "employees"), rule("blokay.com", "blokay")], pos: None }
+        Config { model: "sonnet".into(), rules: vec![rule("bemovil.net", "bemovil"), rule("talkia.co", "employees"), rule("blokay.com", "blokay")], exclude: vec!["chatgpt.com".into()], pos: None }
     }
+}
+
+/// Does `url`'s host equal one of `domains` or is it a subdomain of one?
+fn excluded(url: &str, domains: &[String]) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    domains.iter().map(|d| d.trim().trim_start_matches('.').to_ascii_lowercase()).filter(|d| !d.is_empty()).any(|d| host == d || host.ends_with(&format!(".{d}")))
 }
 
 fn config_path() -> PathBuf {
@@ -185,7 +198,7 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
         }
         was_on = on;
         if !on {
-            if Instant::now() < cleanup_until && brave_frontmost() {
+            if Instant::now() < cleanup_until && brave_frontmost() && !crate::brave::active_url(TARGET).is_ok_and(|u| excluded(&u, &cfg.exclude)) {
                 let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabDestroy){window.__jtFabDestroy();window.__jtFabDestroy=null;}return '';})()");
             }
             continue;
@@ -227,6 +240,10 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             }
             continue;
         }
+        // Excluded site: don't run any JavaScript in it (reading the URL is plain AppleScript).
+        if !cfg.exclude.is_empty() && crate::brave::active_url(TARGET).is_ok_and(|u| excluded(&u, &cfg.exclude)) {
+            continue;
+        }
         let drain = format!("(function(){{if(window.__jtFabVer!=='{ver}'||!window.__jtFabHost||!window.__jtFabHost.isConnected)return '#inject';var o=window.__jtOut||[];window.__jtOut=[];return o.length?JSON.stringify(o):'';}})()");
         // Errors: no window, a page JavaScript can't run on (brave://, new tab), or Brave
         // blocking JavaScript from Apple Events. Nothing to do but try again later.
@@ -249,6 +266,15 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
                     if let Some(model) = m.get("model").and_then(|v| v.as_str()).and_then(valid_model) {
                         cfg.model = model;
                         save_config(&cfg);
+                    }
+                }
+                Some("exclude") => {
+                    if let Some(d) = m.get("d").and_then(|v| v.as_str()).map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()) {
+                        if !cfg.exclude.contains(&d) {
+                            cfg.exclude.push(d);
+                            save_config(&cfg);
+                        }
+                        let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabDestroy){window.__jtFabDestroy();window.__jtFabDestroy=null;}return '';})()");
                     }
                 }
                 Some("inspect") => inspect(&mut pending, None),
