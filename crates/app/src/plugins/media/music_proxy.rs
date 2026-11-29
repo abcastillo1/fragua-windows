@@ -169,6 +169,18 @@ fn parse_range(v: &str) -> Option<(u64, Option<u64>)> {
     Some((start, if end.is_empty() { None } else { end.parse().ok() }))
 }
 
+/// Blocks until googlevideo serves `url` (a 1-byte range answers 2xx) or `max` has passed
+/// since `since`. Freshly issued URLs from some clients 403 for a couple of seconds.
+pub fn wait_ready(url: &str, since: std::time::Instant, max: Duration) {
+    let Some(p) = proxy() else { return };
+    while since.elapsed() < max {
+        if p.agent.get(url).header("Range", "bytes=0-0").call().is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn probe_len(agent: &ureq::Agent, url: &str) -> Option<u64> {
     for _ in 0..2 {
         if let Ok(resp) = agent.get(url).header("Range", "bytes=0-0").call() {

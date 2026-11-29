@@ -1,7 +1,7 @@
 //! Music / podcast / video player backed by YouTube through `yt-dlp`.
 //!
 //! * Search and suggestions: `yt-dlp --flat-playlist -J` (one request, no video pages).
-//! * Playback: `yt-dlp -g` resolves a direct audio URL that `AVPlayer` streams (starts after a
+//! * Playback: `yt-dlp -g` (visionos client) resolves a direct audio URL that `AVPlayer` streams (starts after a
 //!   few seconds of buffer). Video is only resolved and streamed on demand, in a second muted
 //!   `AVPlayer` kept in sync with the audio one, so audio-only listening never pulls video.
 //! * Tuned for instant start over quality: 128 kb/s AAC audio, ≤480p video, URLs resolved
@@ -499,8 +499,8 @@ impl Music {
                     cx.background_executor().spawn(async move { stream_url(&id, false).map(|u| (u, Instant::now())) }).await
                 }
             };
-            if let Ok((_, at)) = &url {
-                wait_until_valid(*at, cx).await;
+            if let Ok((u, at)) = &url {
+                wait_until_valid(u, *at, cx).await;
             }
             let _ = this.update(cx, |m, cx| {
                 if m.generation != generation {
@@ -791,8 +791,8 @@ impl Music {
                     cx.background_executor().spawn(async move { stream_url(&id, true).map(|u| (u, Instant::now())) }).await
                 }
             };
-            if let Ok((_, at)) = &url {
-                wait_until_valid(*at, cx).await;
+            if let Ok((u, at)) = &url {
+                wait_until_valid(u, *at, cx).await;
             }
             let _ = this.update(cx, |m, cx| {
                 if m.generation != generation || !m.video_on {
@@ -1511,16 +1511,18 @@ fn run_ytdlp(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// YouTube only enables a freshly issued stream URL a few seconds after handing it out (yt-dlp:
-/// "Sleeping 5 seconds as required by the site"); before that every range is 403. URLs resolved
-/// ahead of time (top results, next track) are usually past this by the time they're played.
-const URL_WARMUP: Duration = Duration::from_millis(5500);
+/// With the default clients YouTube only enables a freshly issued stream URL ~2 s after handing
+/// it out (yt-dlp: "Sleeping … as required by the site"); before that every range is 403. The
+/// `visionos` client's URLs work at once. Instead of a fixed sleep, probe until it answers,
+/// capped at this. URLs resolved ahead of time (top results, next track) are usually past it.
+const URL_WARMUP: Duration = Duration::from_millis(6000);
 
-async fn wait_until_valid(resolved: Instant, cx: &mut gpui::AsyncApp) {
-    let wait = URL_WARMUP.saturating_sub(resolved.elapsed());
-    if !wait.is_zero() {
-        cx.background_executor().timer(wait).await;
+async fn wait_until_valid(url: &str, resolved: Instant, cx: &mut gpui::AsyncApp) {
+    if resolved.elapsed() >= URL_WARMUP {
+        return;
     }
+    let url = url.to_string();
+    cx.background_executor().spawn(async move { crate::music_proxy::wait_ready(&url, resolved, URL_WARMUP) }).await;
 }
 
 fn stream_url(id: &str, video: bool) -> Result<String, String> {
@@ -1529,8 +1531,14 @@ fn stream_url(id: &str, video: bool) -> Result<String, String> {
     let height = crate::plugins::choice_number(crate::plugins::MEDIA, "video_quality").unwrap_or(480);
     let video_format = format!("bestvideo[vcodec^=avc1][height<={height}][ext=mp4]/18");
     let format = if video { video_format.as_str() } else { "140/139/bestaudio[ext=m4a]/18" };
-    let out = run_ytdlp(&["-f", format, "-g", &url])?;
-    out.lines().map(str::trim).find(|l| l.starts_with("http")).map(str::to_string).ok_or_else(|| "sin URL de audio".to_string())
+    let first_url = |out: String| out.lines().map(str::trim).find(|l| l.starts_with("http")).map(str::to_string);
+    // `visionos` alone: one player request (~1.5 s vs ~3.5 s) and its URLs need no warm-up.
+    // Falls back to yt-dlp's default clients if YouTube stops serving it.
+    if let Some(u) = run_ytdlp(&["--extractor-args", "youtube:player_client=visionos;skip=hls", "-f", format, "-g", &url]).ok().and_then(first_url) {
+        return Ok(u);
+    }
+    let out = run_ytdlp(&["--extractor-args", "youtube:skip=hls", "-f", format, "-g", &url])?;
+    first_url(out).ok_or_else(|| "sin URL de audio".to_string())
 }
 
 /// Exact stream length from googlevideo's `dur=` query parameter.
@@ -2241,7 +2249,7 @@ fn run_download(track: &Track, url: Option<(String, Instant)>, progress: &Atomic
             Some(u) => u,
             None => (stream_url(&track.id, video)?, Instant::now()),
         };
-        std::thread::sleep(URL_WARMUP.saturating_sub(at.elapsed()));
+        crate::music_proxy::wait_ready(&url, at, URL_WARMUP);
         Ok(url)
     };
     let audio = audio_file(&track.id);
