@@ -1,8 +1,4 @@
-# On every pushed tag (vX.Y.Z): build "Fragua.app" for Apple Silicon, pack it in a .dmg      - name: Build app bundle
-        env:
-          # audiopus_sys ships a CMakeLists older than CMake 4 accepts.
-          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-        run: |
+# On every pushed tag (vX.Y.Z): build "Fragua.app" for Apple Silicon, pack it in a .dmg
 # and attach it to that tag's GitHub release (created here if it doesn't exist yet).
 name: Release DMG
 
