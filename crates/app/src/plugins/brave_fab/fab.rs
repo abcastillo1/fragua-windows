@@ -1,7 +1,9 @@
 //! Floating "Ask Claude" button inside Brave. While Brave is the front app, the active tab gets
 //! a small draggable button (JS injected through AppleScript, like the element picker; no
 //! extension). It opens a box to write a prompt and pick the project; Fragua then opens a new
-//! Claude Code terminal with it.
+//! Claude Code terminal with it. A second, smaller button inspects: the user clicks an element
+//! (same picker as the terminal's Inspect button), then the box asks for the project and sends
+//! the element's context and screenshot path with the prompt.
 //!
 //! The page and the app talk through `window.__jtOut`: the page queues messages, a background
 //! thread drains them about once a second (works on any page, whatever its CSP).
@@ -87,6 +89,46 @@ fn save_config(cfg: &Config) {
     }
 }
 
+/// Inspect requested from the terminal's Inspect button: `Some(project id to preselect)`.
+static INSPECT_REQUEST: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+/// Ask the Brave plugin to run the inspector and then show the page's launcher (project, model,
+/// description). False when the plugin is off (the caller falls back to its own flow).
+pub fn request_inspect(cx: &App) -> bool {
+    if !crate::plugins::enabled(crate::plugins::BRAVE_FAB) {
+        return false;
+    }
+    use crate::workspace::{Workspace, workspace_windows};
+    let project = cx
+        .active_window()
+        .and_then(|w| w.downcast::<Workspace>())
+        .and_then(|w| w.read(cx).ok().and_then(|ws| ws.active_project_id().map(str::to_string)))
+        .or_else(|| workspace_windows(cx).first().and_then(|w| w.read(cx).ok().and_then(|ws| ws.active_project_id().map(str::to_string))));
+    if let Ok(mut r) = INSPECT_REQUEST.lock() {
+        *r = Some(project);
+    }
+    true
+}
+
+/// Run the picker in the active tab and open the launcher on the element (`project`
+/// preselects the project). The picked element waits in `pending` for the send.
+fn inspect(pending: &mut Option<crate::brave::Pick>, project: Option<&str>) {
+    *pending = None;
+    let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabHide)window.__jtFabHide();return '';})()");
+    match crate::brave::pick_element(Duration::from_secs(180)) {
+        Ok(Some(pick)) => {
+            let label = pick.summary.lines().next().unwrap_or_default().to_string();
+            let call = format!("(function(){{if(window.__jtFabInspected)window.__jtFabInspected({},{});return '';}})()", serde_json::json!(label), serde_json::json!(project.unwrap_or("")));
+            let _ = crate::brave::js_in(TARGET, &call);
+            *pending = Some(pick);
+        }
+        // Cancelled, timed out or failed: bring the buttons back.
+        _ => {
+            let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabShow)window.__jtFabShow();return '';})()");
+        }
+    }
+}
+
 /// A prompt written in the page, ready to open in a Claude terminal.
 struct Job {
     project: Option<String>,
@@ -133,6 +175,8 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
     // before), for a while after turning off or launching; then stop touching Brave.
     let mut was_on = true;
     let mut cleanup_until = Instant::now() + CLEANUP;
+    // Element picked with the inspect button, waiting for the project (sent along with the prompt).
+    let mut pending: Option<crate::brave::Pick> = None;
     loop {
         std::thread::sleep(Duration::from_millis(800));
         let on = crate::plugins::enabled(crate::plugins::BRAVE_FAB);
@@ -146,7 +190,8 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             }
             continue;
         }
-        if !brave_frontmost() {
+        let request = INSPECT_REQUEST.lock().ok().and_then(|mut r| r.take());
+        if request.is_none() && !brave_frontmost() {
             continue;
         }
         if loaded.elapsed() > Duration::from_secs(10) {
@@ -159,19 +204,35 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             loaded = Instant::now();
         }
         let ver = version(&cfg, &projects);
-        let drain = format!("(function(){{if(window.__jtFabVer!=='{ver}')return '#inject';var o=window.__jtOut||[];window.__jtOut=[];return o.length?JSON.stringify(o):'';}})()");
+        let cfg_json = || {
+            serde_json::json!({
+                "ver": ver,
+                "model": cfg.model,
+                "projects": projects.iter().map(|p| serde_json::json!({"id": p.id, "name": p.name, "icon": p.icon})).collect::<Vec<_>>(),
+                "rules": cfg.rules,
+                "pos": cfg.pos,
+            })
+        };
+        if let Some(project) = request {
+            // From the terminal: make sure the launcher is in the tab, then pick.
+            let probe = format!("(function(){{return (window.__jtFabVer==='{ver}'&&window.__jtFabHost&&window.__jtFabHost.isConnected)?'ok':'#inject';}})()");
+            match crate::brave::js_in(TARGET, &probe) {
+                Ok(out) => {
+                    if out.trim() == "#inject" {
+                        let _ = crate::brave::js_in(TARGET, &FAB_JS.replace("__CFG__", &cfg_json().to_string()));
+                    }
+                    inspect(&mut pending, project.as_deref());
+                }
+                Err(_) => {}
+            }
+            continue;
+        }
+        let drain = format!("(function(){{if(window.__jtFabVer!=='{ver}'||!window.__jtFabHost||!window.__jtFabHost.isConnected)return '#inject';var o=window.__jtOut||[];window.__jtOut=[];return o.length?JSON.stringify(o):'';}})()");
         // Errors: no window, a page JavaScript can't run on (brave://, new tab), or Brave
         // blocking JavaScript from Apple Events. Nothing to do but try again later.
         let Ok(out) = crate::brave::js_in(TARGET, &drain) else { continue };
         if out.trim() == "#inject" {
-            let cfg_json = serde_json::json!({
-                "ver": ver,
-                "model": cfg.model,
-                "projects": projects.iter().map(|(id, name)| serde_json::json!({"id": id, "name": name})).collect::<Vec<_>>(),
-                "rules": cfg.rules,
-                "pos": cfg.pos,
-            });
-            let _ = crate::brave::js_in(TARGET, &FAB_JS.replace("__CFG__", &cfg_json.to_string()));
+            let _ = crate::brave::js_in(TARGET, &FAB_JS.replace("__CFG__", &cfg_json().to_string()));
             continue;
         }
         let Ok(Value::Array(messages)) = serde_json::from_str::<Value>(out.trim()) else { continue };
@@ -190,8 +251,11 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
                         save_config(&cfg);
                     }
                 }
+                Some("inspect") => inspect(&mut pending, None),
+                Some("inspect-discard") => pending = None,
                 Some("send") => {
-                    if let Some(job) = make_job(&m, &cfg.model) {
+                    let pick = if m.get("inspect").and_then(|v| v.as_bool()) == Some(true) { pending.take() } else { None };
+                    if let Some(job) = make_job(&m, &cfg.model, pick) {
                         let _ = tx.unbounded_send(job);
                     }
                 }
@@ -201,24 +265,70 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
     }
 }
 
-/// Projects offered in the box (id, name), in the order of the sidebar.
-fn project_list() -> Vec<(String, String)> {
-    workspace_state::StateStore::default_location().load().projects.into_iter().map(|p| (p.id, p.name)).collect()
+/// A project offered in the box, in the order of the sidebar. `icon` is a small data URI
+/// (the page can't read local files), empty when the project has none.
+#[derive(Clone, Debug)]
+struct ProjectEntry {
+    id: String,
+    name: String,
+    icon: String,
+}
+
+fn project_list() -> Vec<ProjectEntry> {
+    workspace_state::StateStore::default_location()
+        .load()
+        .projects
+        .into_iter()
+        .map(|p| {
+            let icon = p.icon_path().and_then(|path| icon_data_uri(&path)).unwrap_or_default();
+            ProjectEntry { id: p.id, name: p.name, icon }
+        })
+        .collect()
+}
+
+/// `path` as a ≤48 px PNG (or the SVG itself) in a data URI; cached until the file changes.
+fn icon_data_uri(path: &std::path::Path) -> Option<String> {
+    use base64::Engine;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (std::time::SystemTime, Option<String>)>>> = OnceLock::new();
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((at, uri)) = cache.lock().ok()?.get(path)
+        && *at == modified
+    {
+        return uri.clone();
+    }
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let uri = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        std::fs::read(path).ok().filter(|b| b.len() < 200_000).map(|b| format!("data:image/svg+xml;base64,{}", b64(&b)))
+    } else {
+        let tmp = std::env::temp_dir().join(format!("fragua-fab-icon-{}.png", std::process::id()));
+        let ok = std::process::Command::new("sips").args(["-Z", "48", "-s", "format", "png"]).arg(path).arg("--out").arg(&tmp).output().is_ok_and(|o| o.status.success());
+        let bytes = ok.then(|| std::fs::read(&tmp).ok()).flatten();
+        let _ = std::fs::remove_file(&tmp);
+        bytes.map(|b| format!("data:image/png;base64,{}", b64(&b)))
+    };
+    cache.lock().ok()?.insert(path.to_path_buf(), (modified, uri.clone()));
+    uri
 }
 
 /// Changes when the projects, the rules or the script itself do (a change re-injects the
 /// button, so pages already open pick up a new version of the app).
-fn version(cfg: &Config, projects: &[(String, String)]) -> String {
+fn version(cfg: &Config, projects: &[ProjectEntry]) -> String {
     let text = format!("{:?}{:?}{FAB_JS}", cfg.rules, projects);
     let h = text.bytes().fold(5381u64, |h, b| h.wrapping_mul(33) ^ b as u64);
     format!("{h:x}")
 }
 
-fn make_job(m: &Value, default_model: &str) -> Option<Job> {
+fn make_job(m: &Value, default_model: &str, pick: Option<crate::brave::Pick>) -> Option<Job> {
     let s = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
-    let text = s("text");
+    let mut text = s("text");
     if text.is_empty() {
-        return None;
+        if pick.is_none() {
+            return None;
+        }
+        text = "Revisa este elemento de la página.".into();
     }
     let mut p = format!("{text}\n\n---\nEnviado desde Brave con el botón flotante de Fragua.\n");
     let (url, title, sel) = (s("url"), s("title"), s("sel"));
@@ -227,6 +337,12 @@ fn make_job(m: &Value, default_model: &str) -> Option<Job> {
     }
     if !sel.is_empty() {
         p.push_str(&format!("- Texto seleccionado en la página:\n```\n{sel}\n```\n"));
+    }
+    if let Some(pick) = &pick {
+        p.push_str(&format!("\n{}\n", pick.summary));
+        if let Some(shot) = &pick.shot {
+            p.push_str(&format!("- Captura del elemento: {} (léela con Read)\n", shot.display()));
+        }
     }
     p.push_str("Si necesitas ver la pestaña, usa brave_tabs, brave_eval_js o brave_screenshot.\n");
 

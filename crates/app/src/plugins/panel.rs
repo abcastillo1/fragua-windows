@@ -132,17 +132,19 @@ impl PluginsPanel {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(theme::rgb(theme::HOVER)))
-            .child(
-                div()
-                    .size(px(30.))
+            .child(match super::app_icon(&m.id) {
+                Some(path) => gpui::img(path).size(px(32.)).flex_none().rounded(px(8.)).object_fit(gpui::ObjectFit::Contain).opacity(if active { 1. } else { 0.4 }).into_any_element(),
+                None => div()
+                    .size(px(32.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(7.))
+                    .rounded(px(8.))
                     .bg(theme::rgb(if active { theme::BRAND_TINT } else { theme::HOVER }))
-                    .child(gpui::svg().path(m.icon).size(px(16.)).text_color(theme::rgb(if active { theme::ACCENT } else { theme::TEXT_FAINT }))),
-            )
+                    .child(gpui::svg().path(m.icon).size(px(16.)).text_color(theme::rgb(if active { theme::ACCENT } else { theme::TEXT_FAINT })))
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .flex()

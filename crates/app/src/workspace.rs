@@ -88,6 +88,7 @@ actions!(
         ToggleTheme,
         SaveAll,
         Quit,
+        ReloadWindow,
         ToggleQuickOpen,
         SearchInProject,
         ShowFiles,
@@ -3562,15 +3563,30 @@ impl Workspace {
     }
 
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit_app(false, window, cx);
+    }
+
+    /// "Reload Window": quit and start the app again (sessions, tabs and music are restored).
+    fn reload_window(&mut self, _: &ReloadWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit_app(true, window, cx);
+    }
+
+    fn quit_app(&mut self, relaunch: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let finish = move |cx: &mut App| {
+            if relaunch {
+                relaunch_app();
+            }
+            cx.quit();
+        };
         let dirty = self.dirty_count(cx);
         if dirty == 0 {
             self.persist(cx);
-            cx.quit();
+            finish(cx);
             return;
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("You have {dirty} unsaved file(s). Save before quitting?"),
+            &format!("You have {dirty} unsaved file(s). Save before {}?", if relaunch { "reloading" } else { "quitting" }),
             None,
             &["Save All", "Don't Save", "Cancel"],
             cx,
@@ -3585,7 +3601,7 @@ impl Workspace {
                     this.save_all(cx);
                 }
                 this.persist(cx);
-                cx.quit();
+                finish(cx);
             });
         })
         .detach();
@@ -4847,6 +4863,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_project))
             .on_action(cx.listener(Self::add_repository))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(Self::reload_window))
             .on_action(cx.listener(Self::toggle_quick_open))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::toggle_usage))
@@ -5213,4 +5230,17 @@ pub fn toggle_theme(cx: &mut App) {
 fn scrollback_file(id: &str) -> PathBuf {
     let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     workspace_state::state_dir().join("scrollback").join(format!("{safe}.ansi"))
+}
+
+/// Start a fresh copy of the app once this one has exited (the bundle if running from one,
+/// otherwise the same executable).
+fn relaunch_app() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let path = exe.to_string_lossy().to_string();
+    let q = |p: &str| format!("'{}'", p.replace('\'', "'\\''"));
+    let cmd = match path.find(".app/Contents/MacOS/") {
+        Some(i) => format!("sleep 1; open -n {}", q(&path[..i + 4])),
+        None => format!("sleep 1; {} >/dev/null 2>&1 &", q(&path)),
+    };
+    let _ = std::process::Command::new("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }

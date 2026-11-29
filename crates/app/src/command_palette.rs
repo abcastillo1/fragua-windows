@@ -96,6 +96,7 @@ fn builtin_commands() -> Vec<Command> {
         c("Google: Agenda y correo", "", Box::new(w::OpenAgenda)),
         c("App: Settings (schedules, blocked websites)", "⌘,", Box::new(w::OpenSettings)),
         c("Project: Keep Project Open 1 More Hour (emergency)", "", Box::new(w::ExtendProjectHours)),
+        c("Developer: Reload Window", "", Box::new(w::ReloadWindow)),
         c("App: Quit", "⌘Q", Box::new(w::Quit)),
     ]
 }

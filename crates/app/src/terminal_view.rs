@@ -336,6 +336,11 @@ impl TerminalView {
             crate::brave::cancel_pick();
             return;
         }
+        // With the Brave plugin on, the page's own launcher takes over after the pick
+        // (project, model, description) and sends the prompt from there.
+        if crate::plugins::brave_fab::fab::request_inspect(cx) {
+            return;
+        }
         self.picking = true;
         self.claude_menu = None;
         cx.notify();

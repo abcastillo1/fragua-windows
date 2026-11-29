@@ -579,3 +579,20 @@ mod tests {
         assert!(m.mcp.is_none());
     }
 }
+
+/// Colored app-style tile for a built-in plugin (None: use the monochrome `Manifest::icon`).
+pub fn app_icon(id: &str) -> Option<&'static str> {
+    Some(match id {
+        MEDIA => "icons/app-music.svg",
+        WHATSAPP => "icons/app-whatsapp.svg",
+        GOOGLE => "icons/app-calendar.svg",
+        HTTP => "icons/app-http.svg",
+        CLIPBOARD => "icons/app-clipboard.svg",
+        TWO_FACTOR => "icons/app-2fa.svg",
+        SSH => "icons/app-ssh.svg",
+        AI_USAGE => "icons/app-usage.svg",
+        BRAVE_FAB => "icons/app-brave.svg",
+        WEBSITE_BLOCKER => "icons/app-lock.svg",
+        _ => return None,
+    })
+}

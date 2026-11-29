@@ -8,6 +8,7 @@ Un botón flotante dentro de Brave para mandarle un prompt a Claude sin salir de
 
 - Aparece en la pestaña activa mientras Brave está al frente (se puede arrastrar).
 - Abre un cuadro para escribir el prompt, elegir el proyecto y el modelo.
+- Debajo del logo hay un segundo botón (inspeccionar): haces clic en un elemento de la página y después el cuadro te pregunta el proyecto; Claude recibe el elemento (selector, componente, estilos, HTML) y su captura.
 - Fragua abre una terminal nueva de Claude Code con el prompt, la URL y el texto seleccionado.
 - Reglas por dominio (qué proyecto se preselecciona) en `brave-fab.json` de la carpeta de estado.
 

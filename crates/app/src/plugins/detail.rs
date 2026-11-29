@@ -169,8 +169,9 @@ impl PluginPage {
             .px(px(32.))
             .pt(px(28.))
             .pb(px(18.))
-            .child(
-                div()
+            .child(match super::app_icon(&m.id) {
+                Some(path) => gpui::img(path).size(px(84.)).flex_none().rounded(px(19.)).object_fit(gpui::ObjectFit::Contain).opacity(if active { 1. } else { 0.4 }).into_any_element(),
+                None => div()
                     .size(px(84.))
                     .flex_none()
                     .flex()
@@ -180,8 +181,9 @@ impl PluginPage {
                     .bg(theme::rgb(if active { theme::BRAND_TINT } else { theme::HOVER }))
                     .border_1()
                     .border_color(theme::rgb(if active { theme::MARK_A } else { theme::BORDER }))
-                    .child(gpui::svg().path(m.icon).size(px(42.)).text_color(theme::rgb(if active { theme::ACCENT } else { theme::TEXT_FAINT }))),
-            )
+                    .child(gpui::svg().path(m.icon).size(px(42.)).text_color(theme::rgb(if active { theme::ACCENT } else { theme::TEXT_FAINT })))
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .flex()

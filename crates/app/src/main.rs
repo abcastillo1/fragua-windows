@@ -263,6 +263,7 @@ fn main() {
                     MenuItem::action("Portapapeles", workspace::OpenClipboardHistory),
                     MenuItem::action("Agenda y correo", workspace::OpenAgenda),
                     MenuItem::action("Command Palette…", workspace::ToggleCommandPalette),
+                    MenuItem::action("Reload Window", workspace::ReloadWindow),
                     MenuItem::action("Go to File…", workspace::ToggleQuickOpen),
                     MenuItem::action("Search in Project", workspace::SearchInProject),
                     MenuItem::action("Files", workspace::ShowFiles),
