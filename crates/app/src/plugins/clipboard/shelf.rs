@@ -338,6 +338,13 @@ fn remove_window(cx: &mut App) {
     g.leaving = false;
     if let Some(w) = g.window.take() {
         let _ = w.update(cx, |_, window, _| window.remove_window());
+        // The window's decoded images are freed once it's gone; malloc keeps those big blocks
+        // cached (dirty) unless asked to hand them back.
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            crate::plugins::ai_usage::usage_stats::release_freed_memory();
+        })
+        .detach();
     }
     OPEN.store(false, Ordering::Relaxed);
 }
@@ -638,6 +645,13 @@ pub struct Shelf {
     drag_from: Option<Point<Pixels>>,
     suppress_click: bool,
     was_active: bool,
+    /// This window's decoded images (RAM + GPU atlas), freed when the shelf closes: gpui's
+    /// global cache never evicts, so every image ever shown stayed for the whole session.
+    images: Entity<gpui::RetainAllImageCache>,
+    /// Card thumbnail per image path: Some(thumb), or None when it can't be made (the original
+    /// is shown then). Missing = still being made.
+    thumbs: std::collections::HashMap<PathBuf, Option<PathBuf>>,
+    thumbs_pending: std::collections::HashSet<PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -710,7 +724,69 @@ impl Shelf {
             drag_from: None,
             suppress_click: false,
             was_active: false,
+            images: gpui::RetainAllImageCache::new(cx),
+            thumbs: Default::default(),
+            thumbs_pending: Default::default(),
             _subs: subs,
+        }
+    }
+
+    /// Card thumbnails of the visible image clips: reuse the ones on disk, make the rest in the
+    /// background, one at a time. The card shows its plain background until its thumbnail is
+    /// ready.
+    fn ensure_thumbs(&mut self, visible: &[Clip], cx: &mut Context<Self>) {
+        let mut missing = Vec::new();
+        for clip in visible {
+            let Some(src) = clip.image_path() else { continue };
+            if self.thumbs.contains_key(src) || self.thumbs_pending.contains(src) {
+                continue;
+            }
+            match history::cached_thumb(src) {
+                Some(t) => {
+                    self.thumbs.insert(src.to_path_buf(), Some(t));
+                }
+                None => {
+                    self.thumbs_pending.insert(src.to_path_buf());
+                    missing.push(src.to_path_buf());
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let (tx, mut rx) = unbounded::<(PathBuf, Option<PathBuf>)>();
+        cx.background_executor()
+            .spawn(async move {
+                for src in missing {
+                    let thumb = history::make_thumb(&src, (CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
+                    if tx.unbounded_send((src, thumb)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        cx.spawn(async move |this, cx| {
+            while let Some((src, thumb)) = rx.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    this.thumbs_pending.remove(&src);
+                    this.thumbs.insert(src, thumb);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What a card shows for the image `src`: its thumbnail, the original if no thumbnail can
+    /// be made, nothing while it's being made.
+    fn card_image(&self, src: &Path) -> Option<PathBuf> {
+        match self.thumbs.get(src) {
+            Some(Some(t)) => Some(t.clone()),
+            Some(None) => Some(src.to_path_buf()),
+            None => None,
         }
     }
 
@@ -990,15 +1066,19 @@ impl Shelf {
                 );
             }
             Kind::Image => {
-                if let Some(p) = clip.path() {
-                    card = card.child(img(p.to_path_buf()).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
+                if let Some(p) = clip.path().and_then(|p| self.card_image(p)) {
+                    card = card.child(img(p).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
                 }
                 title = Some("Imagen".into());
                 meta = Some(history::fmt_bytes(clip.bytes));
             }
             Kind::File => {
                 match clip.image_path() {
-                    Some(p) => card = card.child(img(p.to_path_buf()).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover)),
+                    Some(p) => {
+                        if let Some(t) = self.card_image(p) {
+                            card = card.child(img(t).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Cover));
+                        }
+                    }
                     None => {
                         if let Some(p) = clip.path() {
                             card = card.child(div().absolute().top(px(14.)).left_0().right_0().flex().justify_center().child(Self::file_icon(p, 52.)));
@@ -1484,6 +1564,7 @@ impl Render for Shelf {
         }
 
         let visible = self.visible(cx);
+        self.ensure_thumbs(&visible, cx);
         if self.selected >= visible.len() {
             self.selected = visible.len().saturating_sub(1);
         }
@@ -1509,6 +1590,7 @@ impl Render for Shelf {
         let ear = |path: &'static str, x: f32| gpui::svg().path(path).absolute().top_0().left(px(x)).size(px(EAR)).text_color(black(1.));
 
         let mut root = div()
+            .image_cache(self.images.clone())
             .id("clip-shelf")
             .size_full()
             .relative()

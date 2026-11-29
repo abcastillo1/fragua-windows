@@ -16,11 +16,12 @@
 //!
 //! Layout: one folder per built-in plugin, `plugins/<plugin>/mod.rs` with its `manifest()`, an
 //! `ABOUT` text for its page and its code (`media/`, `whatsapp/`, `google/`, `http/`,
-//! `clipboard/`, `two_factor/`, `ssh/`, `ai_usage/`, `website_blocker/`); `panel.rs` is the
+//! `clipboard/`, `two_factor/`, `ssh/`, `ai_usage/`, `brave_fab/`, `website_blocker/`); `panel.rs` is the
 //! Plugins list in the sidebar and `detail.rs` the page each plugin opens in a tab. The host (workspace, launcher, MCP server) asks
 //! `plugins::enabled(id)` / `plugins::setting(id, key)` at each integration point.
 
 pub mod ai_usage;
+pub mod brave_fab;
 pub mod clipboard;
 pub mod detail;
 pub mod google;
@@ -47,6 +48,7 @@ pub const WEBSITE_BLOCKER: &str = "website-blocker";
 pub const CLIPBOARD: &str = "clipboard";
 pub const GOOGLE: &str = "google";
 pub const HTTP: &str = "http";
+pub const BRAVE_FAB: &str = "brave-fab";
 
 /// Turning these off only takes effect after this long.
 const OFF_DELAY_SECS: i64 = 24 * 3600;
@@ -185,6 +187,7 @@ pub fn builtins() -> Vec<Manifest> {
         two_factor::manifest(),
         ssh::manifest(),
         ai_usage::manifest(),
+        brave_fab::manifest(),
         website_blocker::manifest(),
     ]
 }
@@ -237,6 +240,7 @@ pub fn about(id: &str) -> &'static str {
         CLIPBOARD => clipboard::ABOUT,
         GOOGLE => google::ABOUT,
         HTTP => http::ABOUT,
+        BRAVE_FAB => brave_fab::ABOUT,
         _ => "",
     }
 }
@@ -343,7 +347,7 @@ pub fn wanted(id: &str) -> bool {
 }
 
 fn is_builtin(id: &str) -> bool {
-    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP].contains(&id)
+    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB].contains(&id)
 }
 
 /// Whether the plugin is active right now.

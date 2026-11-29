@@ -1,4 +1,4 @@
-// Fragua floating button, injected into the active Brave tab (see brave_fab.rs).
+// Fragua floating button, injected into the active Brave tab (see src/plugins/brave_fab/fab.rs).
 // `__CFG__` is replaced with {ver, model, projects:[{id,name}], rules:[{d,p}], pos:{x,y}|null}.
 // Messages for Fragua are queued in window.__jtOut and drained by the app (~1 s).
 (function () {

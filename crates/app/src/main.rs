@@ -9,7 +9,6 @@ mod office;
 mod pdf_view;
 mod pptx_view;
 mod brave;
-mod brave_fab;
 mod calc;
 mod claude_board;
 mod claude_bridge;
@@ -179,7 +178,7 @@ fn main() {
         .detach();
         bind_keys(cx);
         notify::init();
-        brave_fab::init(cx);
+        plugins::brave_fab::fab::init(cx);
         if plugins::enabled(plugins::WHATSAPP) {
             wa_bridge::init(cx);
         }

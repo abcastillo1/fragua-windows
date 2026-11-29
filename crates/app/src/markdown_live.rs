@@ -13,7 +13,7 @@ use gpui::{
     WrappedLine, fill, point, px, relative, size,
 };
 
-use crate::editor_view::EditorView;
+use crate::editor_view::{EditorView, RULER_WIDTH};
 use crate::theme;
 
 const MAX_WIDTH: f32 = 780.;
@@ -67,6 +67,10 @@ pub struct MdLayout {
     pub bounds_origin: Point<Pixels>,
     pub width: Pixels,
     pub lines: std::rc::Rc<Vec<MdLine>>,
+    /// Scrollbar strip on the right edge, its thumb (when scrollable) and the largest offset.
+    pub track: Bounds<Pixels>,
+    pub thumb: Option<Bounds<Pixels>>,
+    pub max_y: Pixels,
 }
 
 fn cell_caret(cell: &Cell, col: usize, line: &str) -> Pixels {
@@ -163,6 +167,10 @@ enum Paint {
 pub struct Prepaint {
     quads: Vec<(Bounds<Pixels>, Hsla)>,
     texts: Vec<Paint>,
+    /// Line numbers (painted unclipped by the content mask of the text column).
+    gutter: Vec<(Point<Pixels>, Pixels, ShapedLine)>,
+    /// Change bars, scrollbar thumb and ruler marks: (bounds, color, corner radius).
+    overlay: Vec<(Bounds<Pixels>, Hsla, Pixels)>,
     cursor: Option<Bounds<Pixels>>,
     marked: Option<(Point<Pixels>, Pixels, WrappedLine)>,
 }
@@ -296,10 +304,16 @@ impl Element for MarkdownElement {
         self.view.update(cx, |view, _| {
             let ts = window.text_system().clone();
             let scale = view.font_scale();
-            let width = (bounds.size.width - px(64.)).min(px(MAX_WIDTH)).max(px(200.));
-            let left = bounds.origin.x + (bounds.size.width - width) / 2.;
             let prose = gpui::font(theme::UI_FONT);
             let mono = gpui::font(theme::MONO_FONT);
+            // Line-number gutter on the left, scrollbar/change ruler on the right.
+            let num_size = px(12. * scale);
+            let num_char = ts.advance(ts.resolve_font(&mono), num_size, '0').map(|s| s.width).unwrap_or(num_size * 0.6);
+            let digits = view.doc.line_count().max(1).to_string().len().max(2);
+            let gutter_w = num_char * (digits as f32 + 3.);
+            let avail = (bounds.size.width - gutter_w - RULER_WIDTH).max(px(0.));
+            let width = (avail - px(48.)).min(px(MAX_WIDTH)).max(px(200.));
+            let left = bounds.origin.x + gutter_w + ((avail - width) / 2.).max(px(0.));
             let sel = view.doc.selection.range();
             let (cur_line, cur_col) = view.doc.line_col(view.doc.selection.head);
             let (sel_l0, _) = view.doc.line_col(sel.start);
@@ -416,7 +430,7 @@ impl Element for MarkdownElement {
 
             // Autoscroll to the caret.
             if view.take_autoscroll() {
-                let tmp = MdLayout { origin: point(px(0.), px(0.)), bounds_origin: bounds.origin, width, lines: std::rc::Rc::new(vec![]) };
+                let tmp = MdLayout { origin: point(px(0.), px(0.)), bounds_origin: bounds.origin, width, lines: std::rc::Rc::new(vec![]), track: bounds, thumb: None, max_y: px(0.) };
                 if let Some(l) = lines.iter().find(|l| l.line == cur_line) {
                     let cy = tmp.caret(l, cur_col, &view.doc.line(cur_line)).y;
                     let lh = l.line_height;
@@ -431,7 +445,48 @@ impl Element for MarkdownElement {
             view.set_scroll_y(view.scroll_y().clamp(px(0.), max_scroll));
 
             let origin = point(left, bounds.origin.y - view.scroll_y());
-            let layout = MdLayout { origin, bounds_origin: bounds.origin, width, lines };
+            let track = Bounds::new(point(bounds.right() - RULER_WIDTH, bounds.origin.y), size(RULER_WIDTH, bounds.size.height));
+            let th = track.size.height;
+            let thumb = (max_scroll > px(0.)).then(|| {
+                let h = (th * (bounds.size.height / (max_scroll + bounds.size.height))).max(px(28.)).min(th);
+                let y = track.origin.y + (th - h) * (view.scroll_y() / max_scroll).clamp(0., 1.);
+                Bounds::new(point(track.origin.x + px(3.), y), size(px(8.), h))
+            });
+            let layout = MdLayout { origin, bounds_origin: bounds.origin, width, lines, track, thumb, max_y: max_scroll };
+
+            let (green, blue, red) = (hsla(0x3fb950), hsla(0x58a6ff), hsla(theme::DELETED));
+            let changes: Vec<git_engine::LineChange> = view.ins_changes().to_vec();
+            let kind_color = |k: git_engine::LineKind| match k {
+                git_engine::LineKind::Added => green,
+                git_engine::LineKind::Modified => blue,
+                git_engine::LineKind::Removed => red,
+            };
+            let mut gutter = Vec::new();
+            let mut overlay: Vec<(Bounds<Pixels>, Hsla, Pixels)> = Vec::new();
+            if let Some(t) = thumb {
+                overlay.push((t, hsla(theme::TEXT_FAINT).opacity(0.35), px(4.)));
+            }
+            // Whole-file change marks along the ruler, merging consecutive lines of one kind.
+            let total = total_height.max(px(1.));
+            let y_of = |line: usize| -> Pixels {
+                let ix = layout.lines.partition_point(|l| l.line < line);
+                layout.lines.get(ix).map(|l| l.y).unwrap_or(total)
+            };
+            let mut i = 0;
+            while i < changes.len() {
+                let c = changes[i];
+                let (mut last, mut j) = (c.line, i + 1);
+                while c.kind != git_engine::LineKind::Removed && j < changes.len() && changes[j].kind == c.kind && changes[j].line == last + 1 {
+                    last = changes[j].line;
+                    j += 1;
+                }
+                let removed = c.kind == git_engine::LineKind::Removed;
+                let (y0, y1) = (y_of(c.line), y_of(last + 1));
+                let mark_h = if removed { px(2.) } else { (th * ((y1 - y0) / total)).max(px(2.)) };
+                let mark_y = track.origin.y + th * (y0 / total) - if removed { px(1.) } else { px(0.) };
+                overlay.push((Bounds::new(point(track.right() - px(6.), mark_y), size(px(5.), mark_h)), kind_color(c.kind), px(0.)));
+                i = j;
+            }
 
             let mut quads = Vec::new();
             let mut paints = Vec::new();
@@ -449,6 +504,27 @@ impl Element for MarkdownElement {
                 }
                 if ly + l.height < top {
                     continue;
+                }
+                if l.height > px(0.) {
+                    let lo = changes.partition_point(|c| c.line < l.line);
+                    let mut num_color = None;
+                    for c in changes[lo..].iter().take_while(|c| c.line == l.line) {
+                        let x0 = bounds.origin.x + px(2.);
+                        if c.kind == git_engine::LineKind::Removed {
+                            overlay.push((Bounds::new(point(x0, ly - px(1.)), size(px(10.), px(2.))), red, px(0.)));
+                        } else {
+                            num_color = Some(kind_color(c.kind));
+                            overlay.push((Bounds::new(point(x0, ly + l.text_top), size(px(3.), l.height - l.text_top)), kind_color(c.kind), px(0.)));
+                        }
+                    }
+                    let number = SharedString::from((l.line + 1).to_string());
+                    let col = num_color.unwrap_or_else(|| hsla(if l.line == cur_line { theme::GUTTER_TEXT_ACTIVE } else { theme::GUTTER_TEXT }));
+                    let run = TextRun { len: number.len(), font: mono.clone(), color: col, background_color: None, underline: None, strikethrough: None };
+                    let shaped = ts.shape_line(number, num_size, &[run], None);
+                    let num_lh = (num_size * 1.5).round();
+                    let nx = bounds.origin.x + gutter_w - num_char * 1.5 - shaped.width;
+                    let ny = ly + l.text_top + (l.line_height - num_lh) / 2.;
+                    gutter.push((point(nx, ny), num_lh, shaped));
                 }
                 let text = &view.doc.line(l.line).to_string();
                 let line_start = view.doc.pos(l.line, 0);
@@ -513,7 +589,7 @@ impl Element for MarkdownElement {
                 Some((c.origin, c.size.height, w))
             });
             view.set_md_layout(layout);
-            Prepaint { quads, texts: paints, cursor: if focused { cursor } else { None }, marked }
+            Prepaint { quads, texts: paints, gutter, overlay, cursor: if focused { cursor } else { None }, marked }
         })
     }
 
@@ -540,6 +616,12 @@ impl Element for MarkdownElement {
             }
             if let Some(c) = state.cursor {
                 window.paint_quad(fill(c, hsla(theme::ACCENT)));
+            }
+            for (o, lh, s) in &state.gutter {
+                let _ = s.paint(*o, *lh, window, cx);
+            }
+            for (b, c, r) in state.overlay.drain(..) {
+                window.paint_quad(gpui::PaintQuad { corner_radii: gpui::Corners::all(r), ..fill(b, c) });
             }
         });
     }

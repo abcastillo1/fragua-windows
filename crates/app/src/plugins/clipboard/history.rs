@@ -250,6 +250,50 @@ fn assets_dir() -> PathBuf {
     workspace_state::state_dir().join("clipboard-assets")
 }
 
+/// Where the card-sized copy of `src` goes (keyed by path + mtime, so edited files refresh).
+fn thumb_file(src: &Path) -> Option<PathBuf> {
+    let mtime = std::fs::metadata(src).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(assets_dir().join("thumbs").join(format!("{}.png", hash("t:", format!("{}-{mtime}", src.display()).as_bytes()))))
+}
+
+/// The card thumbnail of `src`, if it was already made.
+pub fn cached_thumb(src: &Path) -> Option<PathBuf> {
+    thumb_file(src).filter(|p| p.is_file())
+}
+
+/// Make (or reuse) a copy of the image `src` just big enough to cover `w`×`h` px. Cards used
+/// the original: a screenshot decoded to 8–35 MB of RAM (plus the GPU atlas) per card, kept by
+/// gpui for the whole session. Scaled by `sips` in its own process, so the full-size decode
+/// never touches the app's heap (malloc kept those blocks after freeing them). Blocking (run it
+/// in the background); None if it can't be scaled (SVG…).
+pub fn make_thumb(src: &Path, w: u32, h: u32) -> Option<PathBuf> {
+    let out = thumb_file(src)?;
+    if out.is_file() {
+        return Some(out);
+    }
+    let size = imagesize::size(src).ok()?;
+    let (iw, ih) = (size.width.max(1) as f32, size.height.max(1) as f32);
+    let k = (w as f32 / iw).max(h as f32 / ih).min(1.);
+    let (tw, th) = (((iw * k).ceil() as u32).max(1), ((ih * k).ceil() as u32).max(1));
+    std::fs::create_dir_all(out.parent()?).ok()?;
+    let tmp = out.with_extension("tmp.png");
+    let ok = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "-z", &th.to_string(), &tw.to_string()])
+        .arg(src)
+        .arg("--out")
+        .arg(&tmp)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok || std::fs::rename(&tmp, &out).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    Some(out)
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -420,17 +464,24 @@ impl History {
     }
 }
 
-/// Delete the saved PNGs of removed image entries (files copied in Finder are never touched).
+/// Delete the saved PNGs of removed image entries and the card thumbnails (files copied in
+/// Finder are never touched).
 fn drop_assets(gone: Vec<Clip>) {
     let dir = assets_dir();
-    let files: Vec<PathBuf> = gone.into_iter().filter(|c| c.kind == Kind::Image).flat_map(|c| c.files).map(PathBuf::from).filter(|p| p.starts_with(&dir)).collect();
-    if !files.is_empty() {
-        std::thread::spawn(move || {
-            for f in files {
+    let images: Vec<(PathBuf, bool)> = gone.iter().filter_map(|c| c.image_path().map(|p| (p.to_path_buf(), c.kind == Kind::Image))).collect();
+    if images.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for (f, saved) in images {
+            if let Some(t) = cached_thumb(&f) {
+                let _ = std::fs::remove_file(t);
+            }
+            if saved && f.starts_with(&dir) {
                 let _ = std::fs::remove_file(f);
             }
-        });
-    }
+        }
+    });
 }
 
 /// Put the entry back on the pasteboard, in its own type (text, PNG or file URLs).

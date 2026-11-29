@@ -131,7 +131,7 @@ fn save_store(s: &Store) -> std::io::Result<()> {
 
 /// Hand freed heap pages back to the OS after a big scan (macOS malloc keeps them otherwise,
 /// so the process footprint stays at its peak).
-fn release_freed_memory() {
+pub(crate) fn release_freed_memory() {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {

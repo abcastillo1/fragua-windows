@@ -182,7 +182,7 @@ struct WrapCache {
 const MAX_WRAP_LINES: usize = 50_000;
 /// Width of the strip on the right edge: scrollbar thumb and change marks (green added,
 /// blue modified, red removed, like VS Code's overview ruler).
-const RULER_WIDTH: Pixels = px(14.);
+pub(crate) const RULER_WIDTH: Pixels = px(14.);
 
 /// Char indices (doc columns) where wrapped rows after the first start. Breaks after the last
 /// whitespace that fits, or mid-word when a word is longer than the row.
@@ -599,6 +599,9 @@ impl EditorView {
     }
     pub(crate) fn marked(&self) -> Option<String> {
         self.marked_text.clone()
+    }
+    pub(crate) fn ins_changes(&self) -> &[git_engine::LineChange] {
+        self.ins.changes.as_deref().unwrap_or(&[])
     }
     pub(crate) fn set_md_layout(&mut self, l: crate::markdown_live::MdLayout) {
         self.md_layout = Some(l);
@@ -1621,15 +1624,17 @@ impl EditorView {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
         self.clear_lsp_hover(cx);
-        if e.click_count == 1 && !self.markdown_live {
-            if let Some(layout) = self.layout.as_ref().filter(|l| l.track.contains(&e.position)) {
+        if e.click_count == 1 {
+            if let Some((_, thumb, _)) = self.scrollbar_geom().filter(|(t, _, _)| t.contains(&e.position)) {
                 // Scrollbar: grab the thumb, or jump so the thumb is centred where clicked.
-                if let Some(thumb) = layout.thumb {
+                if let Some(thumb) = thumb {
                     self.sb_drag = Some(if thumb.contains(&e.position) { e.position.y - thumb.origin.y } else { thumb.size.height / 2. });
                     self.scrollbar_to(e.position.y, cx);
                 }
                 return;
             }
+        }
+        if e.click_count == 1 && !self.markdown_live {
             if let Some(layout) = self.layout.as_ref() {
                 if let Some(&(_, ix, how)) = layout.conflict_buttons.iter().find(|(b, _, _)| b.contains(&e.position)) {
                     self.resolve_conflict(ix, how, cx);
@@ -1737,12 +1742,22 @@ impl EditorView {
 
     /// Scroll so the dragged thumb's top follows the pointer at window y `y`.
     fn scrollbar_to(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let (Some(grab), Some(l)) = (self.sb_drag, self.layout.as_ref()) else { return };
-        let Some(thumb) = l.thumb else { return };
-        let room = (l.track.size.height - thumb.size.height).max(px(1.));
-        let frac = ((y - grab - l.track.origin.y) / room).clamp(0., 1.);
-        self.scroll.y = l.max_y * frac;
+        let (Some(grab), Some((track, Some(thumb), max_y))) = (self.sb_drag, self.scrollbar_geom()) else { return };
+        let room = (track.size.height - thumb.size.height).max(px(1.));
+        let frac = ((y - grab - track.origin.y) / room).clamp(0., 1.);
+        self.scroll.y = max_y * frac;
         cx.notify();
+    }
+
+    /// Scrollbar track, thumb and largest scroll offset of whichever view is showing.
+    fn scrollbar_geom(&self) -> Option<(Bounds<Pixels>, Option<Bounds<Pixels>>, Pixels)> {
+        if self.markdown_live {
+            let md = self.md_layout.as_ref()?;
+            Some((md.track, md.thumb, md.max_y))
+        } else {
+            let l = self.layout.as_ref()?;
+            Some((l.track, l.thumb, l.max_y))
+        }
     }
 
     /// How far the drag pointer is above (negative) or below (positive) the viewport.

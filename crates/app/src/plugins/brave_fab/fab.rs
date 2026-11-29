@@ -6,8 +6,9 @@
 //! The page and the app talk through `window.__jtOut`: the page queues messages, a background
 //! thread drains them about once a second (works on any page, whatever its CSP).
 //!
+//! On/off is the "brave-fab" plugin (checked on every poll, so toggling applies live).
 //! Settings: `<state dir>/brave-fab.json`
-//! `{"enabled": true, "model": "sonnet", "rules": [{"d": "bemovil.net", "p": "bemovil"}], "pos": {"x": 1200, "y": 700}}`
+//! `{"model": "sonnet", "rules": [{"d": "bemovil.net", "p": "bemovil"}], "pos": {"x": 1200, "y": 700}}`
 //! A rule sends pages of that domain (and its subdomains) to that project id by default.
 //! `model` (sonnet, opus or haiku) is the one preselected in the box; the last one picked there
 //! is saved here.
@@ -20,8 +21,10 @@ use gpui::App;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const FAB_JS: &str = include_str!("../assets/brave_fab.js");
+const FAB_JS: &str = include_str!("../../../assets/brave_fab.js");
 const TARGET: &str = "active tab of front window";
+/// How long after turning the plugin off (or launching with it off) open tabs get cleaned up.
+const CLEANUP: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Rule {
@@ -40,7 +43,6 @@ struct Pos {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
-    enabled: bool,
     model: String,
     rules: Vec<Rule>,
     pos: Option<Pos>,
@@ -55,7 +57,7 @@ fn valid_model(m: &str) -> Option<String> {
 impl Default for Config {
     fn default() -> Self {
         let rule = |d: &str, p: &str| Rule { d: d.into(), p: p.into() };
-        Config { enabled: true, model: "sonnet".into(), rules: vec![rule("bemovil.net", "bemovil"), rule("talkia.co", "employees"), rule("blokay.com", "blokay")], pos: None }
+        Config { model: "sonnet".into(), rules: vec![rule("bemovil.net", "bemovil"), rule("talkia.co", "employees"), rule("blokay.com", "blokay")], pos: None }
     }
 }
 
@@ -93,9 +95,6 @@ struct Job {
 }
 
 pub fn init(cx: &mut App) {
-    if !load_config().enabled {
-        return;
-    }
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
     std::thread::spawn(move || run(tx));
     cx.spawn(async move |cx| {
@@ -130,8 +129,23 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
     let mut cfg = load_config();
     let mut projects = project_list();
     let mut loaded = Instant::now();
+    // While off, keep removing the button from tabs that still have it (they had it injected
+    // before), for a while after turning off or launching; then stop touching Brave.
+    let mut was_on = true;
+    let mut cleanup_until = Instant::now() + CLEANUP;
     loop {
         std::thread::sleep(Duration::from_millis(800));
+        let on = crate::plugins::enabled(crate::plugins::BRAVE_FAB);
+        if was_on && !on {
+            cleanup_until = Instant::now() + CLEANUP;
+        }
+        was_on = on;
+        if !on {
+            if Instant::now() < cleanup_until && brave_frontmost() {
+                let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabDestroy){window.__jtFabDestroy();window.__jtFabDestroy=null;}return '';})()");
+            }
+            continue;
+        }
         if !brave_frontmost() {
             continue;
         }
@@ -143,9 +157,6 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             cfg.model = valid_model(&model).unwrap_or(cfg.model);
             projects = project_list();
             loaded = Instant::now();
-        }
-        if !cfg.enabled {
-            continue;
         }
         let ver = version(&cfg, &projects);
         let drain = format!("(function(){{if(window.__jtFabVer!=='{ver}')return '#inject';var o=window.__jtOut||[];window.__jtOut=[];return o.length?JSON.stringify(o):'';}})()");
