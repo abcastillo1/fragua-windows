@@ -19,7 +19,7 @@ Use an isolated state dir for reproducible runs: `JUAN_TERMINAL_STATE_DIR=/tmp/j
 
 | Metric | Value | Notes |
 |---|---|---|
-| Release binary | 4.9 MB | thin LTO, stripped |
+| Release binary | 58 MB (was 4.9 MB in the first milestone) | thin LTO, stripped; grew as features were added |
 | Startup to window | 0.88 s | cold, includes runtime Metal shader compilation (D2) |
 | Idle, 1 terminal, RSS | 51 MB | `ps` |
 | Idle, 1 terminal, footprint | 76 MB | `top` MEM |

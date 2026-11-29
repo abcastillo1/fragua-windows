@@ -4354,7 +4354,7 @@ impl Workspace {
             let is_active = ix == active;
             let t = tab.read(cx);
             let (title, exited) = (t.title(), t.has_exited());
-            let is_claude = t.label.as_deref() == Some("Claude");
+            let is_claude = t.label.as_deref().is_some_and(|l| l == "Claude" || l.starts_with("Claude · "));
             let attention = t.attention;
             let is_ssh = t.label.as_deref().is_some_and(|l| l.starts_with("ssh · "));
             let (tab_icon, tab_color) = if is_claude { ("icons/claude.svg", 0xd97757) } else if is_ssh { ("icons/server.svg", 0x56b6c2) } else { ("icons/terminal.svg", 0x98c379) };
