@@ -93,15 +93,55 @@ fn set_dock_badge(label: String) {
     }
 }
 
+/// The "fragua-look" Claude Code mod, bundled in the app: compact tool rows (click to
+/// open), prompt bubbles and turn dividers. Written to the state dir once per launch
+/// (only when changed) so `claude` in Fragua's terminals loads it.
+const CLAUDE_MOD: &[(&str, &str)] = &[
+    (".claude-plugin/plugin.json", include_str!("../assets/claude-mod/fragua-look/.claude-plugin/plugin.json")),
+    ("hooks/hooks.json", include_str!("../assets/claude-mod/fragua-look/hooks/hooks.json")),
+    ("hooks/register.tsx", include_str!("../assets/claude-mod/fragua-look/hooks/register.tsx")),
+    ("types/index.d.ts", include_str!("../assets/claude-mod/fragua-look/types/index.d.ts")),
+];
+
+fn claude_mod_dir() -> Option<String> {
+    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = workspace_state::state_dir().join("claude-mod/fragua-look");
+        for (rel, text) in CLAUDE_MOD {
+            let path = dir.join(rel);
+            if std::fs::read_to_string(&path).ok().as_deref() == Some(*text) {
+                continue;
+            }
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            std::fs::write(&path, text).ok()?;
+        }
+        Some(dir.to_string_lossy().into_owned())
+    })
+    .clone()
+}
+
 impl Workspace {
     /// Environment that lets `claude` in this terminal find us and report hook events.
     pub(crate) fn claude_terminal_env(&self, terminal_id: &str) -> Vec<(String, String)> {
         let Some(ide) = &self.ide else { return Vec::new() };
-        vec![
+        let mut env = vec![
             ("CLAUDE_CODE_SSE_PORT".into(), ide.port().to_string()),
             ("JT_HOOK_TOKEN".into(), ide.token().to_string()),
             ("JT_TERMINAL_ID".into(), terminal_id.to_string()),
-        ]
+        ];
+        // Fragua's look for Claude Code (a mod loaded with --plugin-dir semantics); any
+        // folders the user already lists stay.
+        if let Some(dir) = claude_mod_dir() {
+            let mut dirs = std::env::var("CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
+            if !dirs.split(':').any(|d| d == dir) {
+                if !dirs.is_empty() {
+                    dirs.push(':');
+                }
+                dirs.push_str(&dir);
+            }
+            env.push(("CLAUDE_CODE_PLUGIN_DIRS".into(), dirs));
+        }
+        env
     }
 
     /// Push open editors, the active selection and project folders to the IDE server.

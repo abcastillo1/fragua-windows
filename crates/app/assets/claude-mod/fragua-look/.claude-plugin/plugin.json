@@ -1,0 +1,1 @@
+{ "name": "fragua-look", "version": "0.1.0", "description": "Cleaner Claude Code transcript: prompt bubbles, one-line tool rows (click to open), turn dividers", "types": "./types/index.d.ts" }
