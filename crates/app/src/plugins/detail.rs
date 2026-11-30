@@ -245,9 +245,19 @@ impl PluginPage {
         let id = self.m.id.clone();
         let wanted = super::wanted(&id);
         let mut col = div().flex().flex_col().gap(px(18.));
-        if !self.m.settings.is_empty() {
+        // The website blocker's categories get their own section above its other switches.
+        let groups: Vec<(&'static str, Vec<(usize, &super::SettingSpec)>)> = {
+            let all: Vec<_> = self.m.settings.iter().enumerate().collect();
+            if id == super::WEBSITE_BLOCKER {
+                let (cats, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, s)| s.key.starts_with("cat_"));
+                vec![("Qué bloquear", cats), ("Dónde", rest)]
+            } else {
+                vec![("Opciones", all)]
+            }
+        };
+        for (title, specs) in groups.into_iter().filter(|(_, v)| !v.is_empty()) {
             let mut list = div().flex().flex_col().rounded(px(8.)).border_1().border_color(theme::rgb(theme::BORDER)).overflow_hidden();
-            for (i, s) in self.m.settings.iter().enumerate() {
+            for (i, (_, s)) in specs.into_iter().enumerate() {
                 if s.is_choice() {
                     list = list.child(self.render_choice(i, s, wanted, cx));
                     continue;
@@ -281,14 +291,17 @@ impl PluginPage {
                         .when(wanted, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.toggle_setting(key.clone(), w, cx)))),
                 );
             }
-            col = col.child(section_title("Opciones")).child(list);
-            if !wanted {
-                col = col.child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Activa el plugin para cambiar sus opciones."));
-            }
+            col = col.child(section_title(title)).child(list);
+        }
+        if !self.m.settings.is_empty() && !wanted {
+            col = col.child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Activa el plugin para cambiar sus opciones."));
+        }
+        if let Some(v) = self.config.clone() {
+            col = col.child(v);
         }
         if id == super::WEBSITE_BLOCKER {
             let ws = self.ws.clone();
-            col = col.child(section_title("Listas y horarios")).child(
+            col = col.child(section_title("Avanzado")).child(
                 div()
                     .flex()
                     .items_center()
@@ -298,11 +311,8 @@ impl PluginPage {
                             ws.update(cx, |w, cx| w.open_settings(&crate::workspace::OpenSettings, window, cx));
                         }
                     }))
-                    .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Sitios bloqueados, horarios y YouTube sin video.")),
+                    .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Listas extra, horarios por sitio y por proyecto.")),
             );
-        }
-        if let Some(v) = self.config.clone() {
-            col = col.child(v);
         }
         col.into_any_element()
     }

@@ -253,6 +253,7 @@ pub fn config_view(id: &str, ws: gpui::WeakEntity<crate::workspace::Workspace>, 
         HTTP => Some(cx.new(|cx| http::config::HttpConfig::new(ws, cx)).into()),
         CLIPBOARD => Some(cx.new(clipboard::ClipboardConfig::new).into()),
         MEDIA => Some(cx.new(media::MediaConfig::new).into()),
+        WEBSITE_BLOCKER => Some(cx.new(|cx| website_blocker::config::BlockerConfig::new(ws, window, cx)).into()),
         _ => None,
     }
 }

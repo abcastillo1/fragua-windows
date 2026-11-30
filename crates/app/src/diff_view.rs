@@ -8,9 +8,8 @@ use editor::{HIGHLIGHT_NAMES, HighlightSpan, Language, highlight};
 use git_engine::{DiffLineKind, FileDiff, inline_changes, side_by_side_indices};
 use gpui::{
     App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollStrategy, SharedString,
-    StyledText, UniformListScrollHandle, Window, actions, canvas, div, fill, point, prelude::*, px, size,
-    uniform_list,
+    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
+    SharedString, StyledText, Window, actions, canvas, div, fill, list, point, prelude::*, px, size,
 };
 
 use crate::theme;
@@ -99,7 +98,8 @@ pub struct DiffView {
     spans: Vec<Vec<Vec<LineSpans>>>,
     /// [file][hunk][line] -> changed byte ranges within a modified line.
     emphasis: Vec<Vec<Vec<Vec<std::ops::Range<usize>>>>>,
-    scroll: UniformListScrollHandle,
+    /// Rows have variable height: long lines wrap instead of scrolling sideways.
+    scroll: ListState,
     /// Runs of changed rows for the ruler: (first row, row count, kind).
     marks: Vec<(usize, usize, Mark)>,
     /// Dragging the scrollbar thumb: pointer offset from the thumb's top.
@@ -125,7 +125,7 @@ impl DiffView {
             row_block: Default::default(),
             spans,
             emphasis,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(400.)).measure_all(),
             marks: Vec::new(),
             sb_drag: None,
             current_hunk: 0,
@@ -195,6 +195,10 @@ impl DiffView {
         }
         self.current_hunk = self.current_hunk.min(self.blocks.len().saturating_sub(1));
         self.marks = self.row_marks();
+        // Keep the scroll position across refreshes (staging a block rebuilds the rows).
+        let top = self.scroll.logical_scroll_top();
+        self.scroll.reset(self.rows.len());
+        self.scroll.scroll_to(ListOffset { item_ix: top.item_ix.min(self.rows.len().saturating_sub(1)), offset_in_item: top.offset_in_item });
     }
 
     /// Changed rows merged into runs of the same kind.
@@ -237,9 +241,9 @@ impl DiffView {
         canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, cx| {
-                let handle = scroll.0.borrow().base_handle.clone();
+                let handle = scroll.clone();
                 let th = bounds.size.height;
-                let (vp, max, off) = (handle.bounds().size.height, handle.max_offset().height, -handle.offset().y);
+                let (vp, max, off) = (handle.viewport_bounds().size.height, handle.max_offset_for_scrollbar().height, -handle.scroll_px_offset_for_scrollbar().y);
                 let thumb_h = (th * (vp / (max + vp).max(px(1.)))).max(px(28.)).min(th);
                 let thumb = (max > px(0.)).then(|| {
                     let y = bounds.origin.y + (th - thumb_h) * (off / max).clamp(0., 1.);
@@ -248,22 +252,33 @@ impl DiffView {
                 if let Some(t) = thumb {
                     window.paint_quad(gpui::PaintQuad { corner_radii: gpui::Corners::all(px(4.)), ..fill(t, theme::rgb(theme::TEXT_FAINT).opacity(0.35)) });
                 }
+                // Rows wrap (different heights): place marks by their measured pixel offset,
+                // falling back to row counts until the list has been measured.
                 let rows = total_rows.max(1) as f32;
+                let content = handle.item_top_and_content_height(0).1;
+                let frac_of = |ix: usize| {
+                    if content > px(0.) {
+                        handle.item_top_and_content_height(ix).0 / content
+                    } else {
+                        ix as f32 / rows
+                    }
+                };
                 for (start, len, mark) in marks.iter().copied() {
                     let col = match mark {
                         Mark::Added => 0x3fb950,
                         Mark::Modified => 0x58a6ff,
                         Mark::Removed => theme::DELETED,
                     };
-                    let y = bounds.origin.y + th * (start as f32 / rows);
-                    let h = (th * (len as f32 / rows)).max(px(2.));
+                    let (a, b) = (frac_of(start), frac_of(start + len));
+                    let y = bounds.origin.y + th * a;
+                    let h = (th * (b - a)).max(px(2.));
                     window.paint_quad(fill(Bounds::new(point(bounds.right() - px(6.), y), size(px(5.), h)), theme::rgb(col)));
                 }
                 // Scroll so the thumb's top follows the pointer.
-                let scroll_to = move |handle: &gpui::ScrollHandle, y: Pixels, grab: Pixels| {
+                let scroll_to = move |handle: &ListState, y: Pixels, grab: Pixels| {
                     let room = (th - thumb_h).max(px(1.));
                     let frac = ((y - grab - bounds.origin.y) / room).clamp(0., 1.);
-                    handle.set_offset(point(handle.offset().x, -(max * frac)));
+                    handle.set_offset_from_scrollbar(point(px(0.), -(max * frac)));
                 };
                 window.on_mouse_event({
                     let (view, handle) = (view.clone(), handle.clone());
@@ -273,6 +288,7 @@ impl DiffView {
                         }
                         let Some(t) = thumb else { return };
                         let grab = if t.contains(&e.position) { e.position.y - t.origin.y } else { thumb_h / 2. };
+                        handle.scrollbar_drag_started();
                         scroll_to(&handle, e.position.y, grab);
                         view.update(cx, |v, cx| {
                             v.sb_drag = Some(grab);
@@ -291,14 +307,16 @@ impl DiffView {
                             scroll_to(&handle, e.position.y, grab);
                             view.update(cx, |_, cx| cx.notify());
                         } else {
+                            handle.scrollbar_drag_ended();
                             view.update(cx, |v, _| v.sb_drag = None);
                         }
                     }
                 });
                 window.on_mouse_event({
-                    let view = view.clone();
+                    let (view, handle) = (view.clone(), handle.clone());
                     move |_: &MouseUpEvent, _, _, cx| {
                         if view.read(cx).sb_drag.is_some() {
+                            handle.scrollbar_drag_ended();
                             view.update(cx, |v, _| v.sb_drag = None);
                         }
                     }
@@ -320,7 +338,9 @@ impl DiffView {
         }
         let n = self.blocks.len() as isize;
         self.current_hunk = (self.current_hunk as isize + delta).rem_euclid(n) as usize;
-        self.scroll.scroll_to_item(self.blocks[self.current_hunk].row, ScrollStrategy::Center);
+        // A couple of rows of context above the change.
+        let row = self.blocks[self.current_hunk].row;
+        self.scroll.scroll_to(ListOffset { item_ix: row.saturating_sub(3), offset_in_item: px(0.) });
         cx.notify();
     }
 
@@ -347,6 +367,93 @@ impl DiffView {
             })));
         }
         Some(row)
+    }
+
+    /// One row of the diff; code lines wrap (the row grows) instead of overflowing.
+    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+                let row = self.rows[ix].clone();
+                let base = div().id(ix).flex().items_center().h(px(ROW_H)).w_full().text_size(px(12.5)).font_family(theme::MONO_FONT).whitespace_nowrap();
+                // Code rows: at least one line high, long lines wrap (gutters stretch with them).
+                let code = div().id(ix).flex().min_h(px(ROW_H)).w_full().text_size(px(12.5)).line_height(px(ROW_H)).font_family(theme::MONO_FONT);
+                match row {
+                    Row::FileHeader(fi) => {
+                        let f = &self.files[fi];
+                        let (a, d) = f.stats();
+                        let name = f.display_path().to_string();
+                        let (icon, color) = crate::assets::file_icon(name.rsplit('/').next().unwrap_or(""));
+                        base.gap(px(8.))
+                            .px(px(10.))
+                            .bg(theme::rgb(theme::SIDEBAR_BG))
+                            .font_family(theme::UI_FONT)
+                            .child(gpui::svg().path(icon).size(px(13.)).text_color(theme::rgb(color)))
+                            .child(div().text_color(theme::rgb(theme::TEXT)).child(name))
+                            .child(div().text_color(theme::rgb(theme::ADDED)).child(format!("+{a}")))
+                            .child(div().text_color(theme::rgb(theme::DELETED)).child(format!("−{d}")))
+                            .into_any_element()
+                    }
+                    Row::Binary => base.px(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Binary file").into_any_element(),
+                    Row::HunkHeader(fi, hi) => {
+                        let hunk = &self.files[fi].hunks[hi];
+                        let header = hunk.header.clone();
+                        let line = hunk.new_start.saturating_sub(1);
+                        let path = self.file_path(fi);
+                        let mut row = base
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .bg(theme::rgb(0x1b2230))
+                            .text_color(theme::rgb(0x7f8fa9))
+                            .child(div().flex_1().overflow_hidden().child(header));
+                        if let Some(path) = path.filter(|p| p.is_file()) {
+                            row = row.child(toolbar_button(("open-hunk", ix), "Open").on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(DiffViewEvent::OpenFile { path: path.clone(), line })
+                            })));
+                        }
+                        row.into_any_element()
+                    }
+                    Row::Unified(fi, hi, li) => {
+                        let l = &self.files[fi].hunks[hi].lines[li];
+                        let sign = match l.kind {
+                            DiffLineKind::Added => "+",
+                            DiffLineKind::Removed => "−",
+                            DiffLineKind::Context => " ",
+                        };
+                        let actions = self.block_actions(ix, cx);
+                        code.when_some(line_bg(l.kind), |d, c| d.bg(theme::rgb(c)))
+                            .child(kind_gutter(l.old_no, l.kind))
+                            .child(kind_gutter(l.new_no, l.kind))
+                            .child(div().w(px(24.)).pl(px(8.)).flex_none().text_color(theme::rgb(match l.kind {
+                                DiffLineKind::Added => theme::ADDED,
+                                DiffLineKind::Removed => theme::DELETED,
+                                DiffLineKind::Context => theme::TEXT_FAINT,
+                            })).child(sign))
+                            .child(div().flex_1().min_w_0().text_color(theme::rgb(theme::TEXT)).child(self.render_code(fi, hi, li)))
+                            .children(actions.map(|a| a.h(px(ROW_H)).items_center()))
+                            .into_any_element()
+                    }
+                    Row::Split(fi, hi, left, right) => {
+                        let lines = &self.files[fi].hunks[hi].lines;
+                        let half = |idx: Option<usize>, old: bool| {
+                            let mut d = div().flex().flex_1().min_w_0();
+                            if let Some(i) = idx {
+                                let l = &lines[i];
+                                let kind = l.kind;
+                                d = d
+                                    .when_some(line_bg(kind), |d, c| d.bg(theme::rgb(c)))
+                                    .child(kind_gutter(if old { l.old_no } else { l.new_no }, kind))
+                                    .child(div().flex_1().min_w_0().pr(px(6.)).text_color(theme::rgb(theme::TEXT)).child(self.render_code(fi, hi, i)));
+                            } else {
+                                d = d.bg(theme::rgb(0x18191c));
+                            }
+                            d
+                        };
+                        let actions = self.block_actions(ix, cx);
+                        code.child(half(left, true))
+                            .child(div().w(px(1.)).flex_none().bg(theme::rgb(theme::BORDER)))
+                            .child(half(right, false))
+                            .children(actions.map(|a| a.h(px(ROW_H)).items_center()))
+                            .into_any_element()
+                    }
+                }
     }
 
     fn file_path(&self, fi: usize) -> Option<PathBuf> {
@@ -491,11 +598,10 @@ fn gutter_bg(kind: DiffLineKind) -> Option<u32> {
 fn gutter(n: Option<usize>) -> gpui::Div {
     div()
         .w(px(44.))
-        .h_full()
         .flex_none()
         .pr(px(8.))
         .flex()
-        .items_center()
+        .items_start()
         .justify_end()
         .text_color(theme::rgb(theme::GUTTER_TEXT))
         .child(n.map(|n| n.to_string()).unwrap_or_default())
@@ -583,98 +689,8 @@ impl Render for DiffView {
                 .child("No changes")
                 .into_any_element()
         } else {
-            let list = uniform_list(
-                "diff-rows",
-                count,
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    range
-                        .map(|ix| {
-                            let row = this.rows[ix].clone();
-                            let base = div().id(ix).flex().items_center().h(px(ROW_H)).w_full().text_size(px(12.5)).font_family(theme::MONO_FONT).whitespace_nowrap();
-                            match row {
-                                Row::FileHeader(fi) => {
-                                    let f = &this.files[fi];
-                                    let (a, d) = f.stats();
-                                    let name = f.display_path().to_string();
-                                    let (icon, color) = crate::assets::file_icon(name.rsplit('/').next().unwrap_or(""));
-                                    base.gap(px(8.))
-                                        .px(px(10.))
-                                        .bg(theme::rgb(theme::SIDEBAR_BG))
-                                        .font_family(theme::UI_FONT)
-                                        .child(gpui::svg().path(icon).size(px(13.)).text_color(theme::rgb(color)))
-                                        .child(div().text_color(theme::rgb(theme::TEXT)).child(name))
-                                        .child(div().text_color(theme::rgb(theme::ADDED)).child(format!("+{a}")))
-                                        .child(div().text_color(theme::rgb(theme::DELETED)).child(format!("−{d}")))
-                                        .into_any_element()
-                                }
-                                Row::Binary => base.px(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Binary file").into_any_element(),
-                                Row::HunkHeader(fi, hi) => {
-                                    let hunk = &this.files[fi].hunks[hi];
-                                    let header = hunk.header.clone();
-                                    let line = hunk.new_start.saturating_sub(1);
-                                    let path = this.file_path(fi);
-                                    let mut row = base
-                                        .gap(px(8.))
-                                        .px(px(10.))
-                                        .bg(theme::rgb(0x1b2230))
-                                        .text_color(theme::rgb(0x7f8fa9))
-                                        .child(div().flex_1().overflow_hidden().child(header));
-                                    if let Some(path) = path.filter(|p| p.is_file()) {
-                                        row = row.child(toolbar_button(("open-hunk", ix), "Open").on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                            cx.emit(DiffViewEvent::OpenFile { path: path.clone(), line })
-                                        })));
-                                    }
-                                    row.into_any_element()
-                                }
-                                Row::Unified(fi, hi, li) => {
-                                    let l = &this.files[fi].hunks[hi].lines[li];
-                                    let sign = match l.kind {
-                                        DiffLineKind::Added => "+",
-                                        DiffLineKind::Removed => "−",
-                                        DiffLineKind::Context => " ",
-                                    };
-                                    let actions = this.block_actions(ix, cx);
-                                    base.when_some(line_bg(l.kind), |d, c| d.bg(theme::rgb(c)))
-                                        .child(kind_gutter(l.old_no, l.kind))
-                                        .child(kind_gutter(l.new_no, l.kind))
-                                        .child(div().w(px(24.)).pl(px(8.)).flex_none().text_color(theme::rgb(match l.kind {
-                                            DiffLineKind::Added => theme::ADDED,
-                                            DiffLineKind::Removed => theme::DELETED,
-                                            DiffLineKind::Context => theme::TEXT_FAINT,
-                                        })).child(sign))
-                                        .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme::rgb(theme::TEXT)).child(this.render_code(fi, hi, li)))
-                                        .children(actions)
-                                        .into_any_element()
-                                }
-                                Row::Split(fi, hi, left, right) => {
-                                    let lines = &this.files[fi].hunks[hi].lines;
-                                    let half = |idx: Option<usize>, old: bool| {
-                                        let mut d = div().flex().flex_1().min_w_0().h_full().items_center().overflow_hidden();
-                                        if let Some(i) = idx {
-                                            let l = &lines[i];
-                                            let kind = l.kind;
-                                            d = d
-                                                .when_some(line_bg(kind), |d, c| d.bg(theme::rgb(c)))
-                                                .child(kind_gutter(if old { l.old_no } else { l.new_no }, kind))
-                                                .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme::rgb(theme::TEXT)).child(this.render_code(fi, hi, i)));
-                                        } else {
-                                            d = d.bg(theme::rgb(0x18191c));
-                                        }
-                                        d
-                                    };
-                                    let actions = this.block_actions(ix, cx);
-                                    base.child(half(left, true))
-                                        .child(div().w(px(1.)).h_full().bg(theme::rgb(theme::BORDER)))
-                                        .child(half(right, false))
-                                        .children(actions)
-                                        .into_any_element()
-                                }
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(self.scroll.clone())
+            let weak = cx.entity().downgrade();
+            let list = list(self.scroll.clone(), move |ix, _, cx| weak.update(cx, |this, cx| this.render_row(ix, cx)).unwrap_or_else(|_| div().into_any_element()))
             .size_full()
             .into_any_element();
             let ruler = self.ruler(count, cx).absolute().top_0().right_0().bottom_0().w(px(RULER_WIDTH));

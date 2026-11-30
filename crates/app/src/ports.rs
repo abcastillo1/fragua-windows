@@ -198,12 +198,14 @@ pub struct PortsPanel {
     pub active: bool,
     /// Rendered inline at the end of the Servers panel (no own scroll, top border).
     pub embedded: bool,
+    /// Ports owned by the dev servers listed above (set by the Servers panel); hidden here.
+    pub hide_ports: std::collections::HashSet<u16>,
     _poll: Option<Task<()>>,
 }
 
 impl PortsPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut this = Self { listeners: Vec::new(), error: None, show_system: false, roots: Vec::new(), busy: false, loaded: false, active: true, embedded: false, _poll: None };
+        let mut this = Self { listeners: Vec::new(), error: None, show_system: false, roots: Vec::new(), busy: false, loaded: false, active: true, embedded: false, hide_ports: Default::default(), _poll: None };
         this.refresh(cx);
         // Cheap (two lsof + one ps); only repaints when the list changed.
         this._poll = Some(cx.spawn(async move |this, cx| {
@@ -393,7 +395,9 @@ impl PortsPanel {
     }
 }
 
-fn section(id: &'static str, title: &'static str, subtitle: &'static str, n: usize, first: bool) -> gpui::Stateful<gpui::Div> {
+/// Section header shared by the Servers sidebar: small caps title, optional count and a
+/// faint subtitle; sections after the first get a top divider.
+pub fn section_header(id: impl Into<gpui::ElementId>, title: &'static str, count: Option<usize>, subtitle: &'static str, first: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -401,11 +405,11 @@ fn section(id: &'static str, title: &'static str, subtitle: &'static str, n: usi
         .gap(px(6.))
         .pl(px(14.))
         .pr(px(8.))
-        .h(px(30.))
-        .when(!first, |d| d.mt(px(6.)).border_t_1().border_color(theme::rgb(theme::BORDER)))
+        .h(px(32.))
+        .when(!first, |d| d.mt(px(8.)).border_t_1().border_color(theme::rgb(theme::BORDER)))
         .child(div().flex_none().text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_MUTED)).child(title))
-        .child(div().flex_none().px(px(6.)).rounded_full().bg(theme::rgb(theme::HOVER)).text_size(px(10.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(n.to_string()))
-        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(subtitle))
+        .when_some(count, |d, n| d.child(div().flex_none().px(px(5.)).rounded_full().bg(theme::rgb(theme::HOVER)).text_size(px(10.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(n.to_string())))
+        .when(!subtitle.is_empty(), |d| d.child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(subtitle)))
         .child(div().flex_1())
 }
 
@@ -428,7 +432,8 @@ fn kill_all_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
 impl Render for PortsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let ours: Vec<Listener> = self.listeners.iter().filter(|l| l.ours).cloned().collect();
+        // Listeners already shown as dev servers (with Stop) aren't repeated here.
+        let ours: Vec<Listener> = self.listeners.iter().filter(|l| l.ours && !(!l.ports.is_empty() && l.ports.iter().all(|p| self.hide_ports.contains(&p.0)))).cloned().collect();
         let others: Vec<Listener> = self.listeners.iter().filter(|l| !l.ours && !l.system).cloned().collect();
         let system: Vec<Listener> = self.listeners.iter().filter(|l| !l.ours && l.system).cloned().collect();
         let show_system = self.show_system;
@@ -437,7 +442,7 @@ impl Render for PortsPanel {
         list = if self.embedded { list } else { list.size_full().overflow_y_scroll().pb(px(16.)) };
         let ours_pids: Vec<i32> = ours.iter().map(|l| l.pid).collect();
         list = list.child(
-            section("ports-ours", "FRAGUA", "started from your terminals", ours.len(), !self.embedded)
+            section_header("ports-ours", "OTHER PROCESSES", Some(ours.len()), "from your terminals", !self.embedded)
                 .when(!ours_pids.is_empty(), |d| {
                     d.child(kill_all_button("ports-kill-ours").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         let n = ours_pids.len();
@@ -450,14 +455,14 @@ impl Render for PortsPanel {
             list = list.child(div().mx(px(12.)).my(px(4.)).px(px(8.)).py(px(4.)).rounded(px(4.)).bg(theme::rgb(0x3a1f22)).text_size(px(11.5)).text_color(theme::rgb(0xf0b3b8)).child(e.clone()));
         }
         if ours.is_empty() && self.loaded {
-            list = list.child(div().px(px(16.)).pb(px(6.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("No dev servers running from Fragua."));
+            list = list.child(div().px(px(16.)).pb(px(6.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Nothing else listening from your terminals."));
         }
         for l in &ours {
             list = list.child(self.render_listener(l, &home, cx));
         }
 
         let other_pids: Vec<i32> = others.iter().map(|l| l.pid).collect();
-        list = list.child(section("ports-others", "OTHER APPS", "", others.len(), false).when(!other_pids.is_empty(), |d| {
+        list = list.child(section_header("ports-others", "OTHER APPS", Some(others.len()), "", false).when(!other_pids.is_empty(), |d| {
             d.child(kill_all_button("ports-kill-others").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                 let n = other_pids.len();
                 this.confirm_kill(other_pids.clone(), format!("{n} process(es) from other apps"), w, cx)

@@ -129,6 +129,7 @@ impl ServersPanel {
         self.dev = dev;
         self.dev_running = running;
         self.dev_ports.retain(|k, _| self.dev_running.contains(k));
+        self.sync_hidden_ports(cx);
         if self.dev_running.is_empty() {
             self.dev_poll = None;
         } else if self.dev_poll.is_none() {
@@ -157,6 +158,7 @@ impl ServersPanel {
                         .update(cx, |this, cx| {
                             if found != this.dev_ports {
                                 this.dev_ports = found;
+                                this.sync_hidden_ports(cx);
                                 cx.notify();
                             }
                         })
@@ -173,104 +175,73 @@ impl ServersPanel {
         }
     }
 
+    /// Ports of the dev servers shown here, so the ports list below doesn't repeat them.
+    fn sync_hidden_ports(&self, cx: &mut Context<Self>) {
+        let Some(pp) = self.ports.clone() else { return };
+        let set: HashSet<u16> = self.dev_ports.values().flatten().copied().collect();
+        pp.update(cx, |p, cx| {
+            if p.hide_ports != set {
+                p.hide_ports = set;
+                cx.notify();
+            }
+        });
+    }
+
     fn render_dev(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if self.dev.is_empty() {
             return None;
         }
-        let mut list = div().flex().flex_col().pb(px(6.)).child(
-            div()
-                .flex()
-                .items_center()
-                .pl(px(14.))
-                .pr(px(8.))
-                .h(px(30.))
-                .child(div().text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_MUTED)).child("DEV SERVERS")),
-        );
+        let n_running = self.dev.iter().filter(|d| self.dev_running.contains(&d.dir)).count();
+        let mut list = div().flex().flex_col().pb(px(2.)).child(crate::ports::section_header("dev-header", "DEV SERVERS", Some(n_running).filter(|n| *n > 0), "", true));
         for (ix, d) in self.dev.iter().enumerate() {
             let running = self.dev_running.contains(&d.dir);
             let ports = self.dev_ports.get(&d.dir).cloned().unwrap_or_default();
             let (run_cmd, stop_dir) = (d.clone(), d.dir.clone());
-            let mut row = div()
-                .id(("dev-row", ix))
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .h(px(34.))
-                .pl(px(14.))
-                .pr(px(6.))
-                .mx(px(4.))
-                .rounded(px(5.))
-                .hover(|st| st.bg(theme::rgb(theme::HOVER)))
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(theme::rgb(if running { theme::ADDED } else { 0x3a3d44 })))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).child(d.label.clone()))
-                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("{} · {}", d.command_line(), d.detail))),
-                );
+            let mut right = div().flex().flex_none().items_center().gap(px(4.));
             for p in ports.iter().take(2) {
                 let port = *p;
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("dev-port-{ix}-{port}")))
-                        .flex_none()
-                        .px(px(5.))
-                        .h(px(18.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .bg(theme::rgb(theme::BRAND_TINT))
-                        .hover(|st| st.bg(theme::rgb(theme::BRAND_DEEP)))
-                        .text_size(px(11.))
+                right = right.child(
+                    chip(SharedString::from(format!("dev-port-{ix}-{port}")))
                         .font_family(theme::MONO_FONT)
-                        .text_color(theme::rgb(theme::ACCENT))
-                        .tooltip(|_, cx| cx.new(|_| Tooltip("Open in browser")).into())
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip("Open in browser")).into())
                         .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}")))
                         .child(format!(":{port}")),
                 );
             }
-            row = row.child(if running {
-                div()
-                    .id(("dev-stop", ix))
-                    .flex_none()
-                    .px(px(8.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(theme::rgb(0x3a1f22))
-                    .hover(|st| st.bg(theme::rgb(0x4a2226)))
-                    .text_size(px(11.))
-                    .text_color(theme::rgb(0xf0b3b8))
-                    .child("■ Stop")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::StopDev(stop_dir.clone()))))
-                    .into_any_element()
+            if running && ports.is_empty() {
+                right = right.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("starting…"));
+            }
+            right = right.child(if running {
+                square_btn(("dev-stop", ix), "icons/action-stop.svg", "Stop", theme::TEXT_MUTED, 0x3a1f22, 0xf0b3b8).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::StopDev(stop_dir.clone()))))
             } else {
+                square_btn(("dev-run", ix), "icons/play.svg", "Run", theme::ADDED, 0x1d2b22, 0xa8d8a0).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::RunDev(run_cmd.clone()))))
+            });
+            list = list.child(
                 div()
-                    .id(("dev-run", ix))
-                    .flex_none()
-                    .px(px(8.))
-                    .h(px(22.))
+                    .id(("dev-row", ix))
                     .flex()
                     .items_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .bg(theme::rgb(0x1d2b22))
-                    .hover(|st| st.bg(theme::rgb(0x23402a)))
-                    .text_size(px(11.))
-                    .text_color(theme::rgb(0xa8d8a0))
-                    .child("▶ Run")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::RunDev(run_cmd.clone()))))
-                    .into_any_element()
-            });
-            list = list.child(row);
+                    .gap(px(8.))
+                    .h(px(38.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .mx(px(4.))
+                    .rounded(px(5.))
+                    .hover(|st| st.bg(theme::rgb(theme::HOVER)))
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(theme::rgb(if running { theme::ADDED } else { 0x3a3d44 })))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme::rgb(if running { theme::TEXT } else { theme::TEXT_MUTED })).child(d.label.clone()))
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT_FAINT)).child(d.command_line())),
+                    )
+                    .child(right),
+            );
         }
-        Some(list.border_b_1().border_color(theme::rgb(theme::BORDER)).mb(px(4.)).into_any_element())
+        Some(list.into_any_element())
     }
 
     pub fn set_servers(&mut self, servers: Vec<SshServer>, cx: &mut Context<Self>) {
@@ -897,16 +868,9 @@ impl ServersPanel {
     }
 
     fn render_totp(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut col = div().flex().flex_col().mt(px(6.)).pt(px(2.)).border_t_1().border_color(theme::rgb(theme::BORDER)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .pl(px(14.))
-                .pr(px(8.))
-                .h(px(30.))
-                .child(div().text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_MUTED)).child("2FA CODES"))
-                .child(div().flex_1())
+        let first = self.dev.is_empty() && !crate::plugins::enabled(crate::plugins::SSH);
+        let mut col = div().flex().flex_col().child(
+            crate::ports::section_header("totp-header", "2FA CODES", None, "", first)
                 .child(icon_action("totp-add", "icons/plus.svg", "Add 2FA account (secret key or QR code)").on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_totp_form(w, cx)))),
         );
         if let Some(f) = &self.totp.form {
@@ -992,20 +956,20 @@ impl ServersPanel {
                 last_group = Some(ix);
                 let title = ix.map(|i| self.totp.projects[i].1.clone()).unwrap_or_else(|| "Sin proyecto".into());
                 let icon_el = match ix.and_then(|i| self.totp.projects[i].2.clone()) {
-                    Some(path) => gpui::img(path).size(px(16.)).flex_none().rounded(px(3.)).object_fit(gpui::ObjectFit::Contain).into_any_element(),
-                    None => gpui::svg().path("icons/project-empty.svg").size(px(16.)).flex_none().text_color(theme::rgb(theme::TEXT_FAINT)).into_any_element(),
+                    Some(path) => gpui::img(path).size(px(13.)).flex_none().rounded(px(3.)).object_fit(gpui::ObjectFit::Contain).into_any_element(),
+                    None => gpui::svg().path("icons/project-empty.svg").size(px(13.)).flex_none().text_color(theme::rgb(theme::TEXT_FAINT)).into_any_element(),
                 };
                 col = col.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(6.))
                         .pl(px(14.))
                         .pr(px(8.))
-                        .pt(px(10.))
-                        .pb(px(4.))
+                        .pt(px(8.))
+                        .pb(px(2.))
                         .child(icon_el)
-                        .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_MUTED)).child(title)),
+                        .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child(title)),
                 );
             }
             let id = a.id.clone();
@@ -1021,18 +985,20 @@ impl ServersPanel {
                 format!("{} {}", &c[..mid], &c[mid..])
             });
             let subtitle = if !a.issuer.is_empty() && !a.label.is_empty() && a.label != a.issuer { Some(a.label.clone()) } else { None };
-            let frac = left as f32 / a.period.max(1) as f32;
-            let bar_color = if urgent { 0xe06c75 } else { 0x56b6c2 };
+            // Countdown ring (12 steps), red in the last 5 seconds.
+            let steps = ((left as f32 / a.period.max(1) as f32) * 12.).ceil().clamp(0., 12.) as u32;
+            let ring_color = if urgent { 0xe06c75 } else { 0x56b6c2 };
             col = col.child(
                 div()
                     .id(SharedString::from(format!("totp-row-{id}")))
                     .group(group.clone())
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(40.))
                     .mx(px(4.))
-                    .px(px(10.))
-                    .pt(px(5.))
-                    .pb(px(4.))
+                    .pl(px(10.))
+                    .pr(px(8.))
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(|st| st.bg(theme::rgb(theme::HOVER)))
@@ -1049,39 +1015,36 @@ impl ServersPanel {
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme::rgb(theme::TEXT_MUTED)).child(totp_title(a)))
-                                    .when_some(subtitle, |d, s| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(s)))
-                                    .child(match pretty {
-                                        Some(c) => div().text_size(px(19.)).font_family(theme::MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(if urgent { 0xe06c75 } else { theme::TEXT })).child(c),
-                                        None => div().text_size(px(11.)).text_color(theme::rgb(0xf0b3b8)).child(if self.totp.missing.contains(&id) { "Secret missing from the Keychain" } else { "Loading…" }),
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .invisible()
-                                    .group_hover(group.clone(), |st| st.visible())
-                                    .child(icon_action(SharedString::from(format!("totp-rm-{id}")), "icons/trash.svg", "Remove").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                        cx.stop_propagation();
-                                        this.confirm_remove_totp(i2.clone(), w, cx)
-                                    }))),
-                            )
-                            .child(if copied {
-                                div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::ADDED)).child("Copied ✓")
-                            } else {
-                                div().flex_none().min_w(px(26.)).flex().justify_end().text_size(px(12.)).font_family(theme::MONO_FONT).text_color(theme::rgb(if urgent { 0xe06c75 } else { theme::TEXT_MUTED })).child(format!("{left}s"))
-                            }),
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme::rgb(theme::TEXT)).child(totp_title(a)))
+                            .when_some(subtitle, |d, s| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(s))),
                     )
-                    .child(div().mt(px(3.)).h(px(2.)).w_full().rounded_full().bg(theme::rgb(0x2a2d33)).child(div().h_full().rounded_full().bg(theme::rgb(bar_color)).w(gpui::relative(frac)))),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .invisible()
+                            .group_hover(group.clone(), |st| st.visible())
+                            .child(icon_action(SharedString::from(format!("totp-rm-{id}")), "icons/trash.svg", "Remove").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                this.confirm_remove_totp(i2.clone(), w, cx)
+                            }))),
+                    )
+                    .child(match (copied, pretty) {
+                        (true, _) => div().flex_none().text_size(px(12.)).text_color(theme::rgb(theme::ADDED)).child("Copied ✓"),
+                        (false, Some(c)) => div().flex_none().text_size(px(15.)).font_family(theme::MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(if urgent { 0xe06c75 } else { theme::TEXT })).child(c),
+                        (false, None) => div().flex_none().text_size(px(11.)).text_color(theme::rgb(0xf0b3b8)).child(if self.totp.missing.contains(&id) { "Missing in Keychain" } else { "…" }),
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .size(px(14.))
+                            .child(gpui::svg().absolute().path("icons/ring-track.svg").size(px(14.)).text_color(theme::rgb(0x2e3138)))
+                            .when(steps > 0, |d| d.child(gpui::svg().absolute().path(SharedString::from(format!("icons/ring-{steps}.svg"))).size(px(14.)).text_color(theme::rgb(ring_color)))),
+                    ),
             );
         }
         col.children(self.render_totp_menu(cx)).into_any_element()
@@ -1233,6 +1196,42 @@ impl ServersPanel {
     }
 }
 
+/// Neutral pill button (ports, SSH): muted until hovered.
+fn chip(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .px(px(6.))
+        .h(px(20.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .border_1()
+        .border_color(theme::rgb(theme::BORDER))
+        .text_size(px(11.))
+        .text_color(theme::rgb(theme::TEXT_MUTED))
+        .hover(|s| s.bg(theme::rgb(theme::SELECTED)).text_color(theme::rgb(theme::TEXT)))
+}
+
+/// 22px square icon button that takes its color on hover (Run / Stop).
+fn square_btn(id: impl Into<gpui::ElementId>, icon: &'static str, tip: &'static str, color: u32, hover_bg: u32, hover_fg: u32) -> gpui::Stateful<gpui::Div> {
+    let group: SharedString = format!("sq-{icon}-{tip}").into();
+    div()
+        .id(id)
+        .group(group.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(22.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme::rgb(hover_bg)))
+        .tooltip(move |_, cx| cx.new(|_| Tooltip(tip)).into())
+        .child(gpui::svg().path(icon).size(px(13.)).text_color(theme::rgb(color)).group_hover(group, move |s| s.text_color(theme::rgb(hover_fg))))
+}
+
 fn prompt_row(input: &Entity<TextInput>, depth: usize) -> gpui::AnyElement {
     div()
         .ml(px(16. + depth as f32 * 14.))
@@ -1299,16 +1298,9 @@ impl Render for ServersPanel {
 impl ServersPanel {
     /// "SERVERS" section: the project's SSH servers with their remote file browsers.
     fn render_servers(&self, mut list: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let first = self.dev.is_empty();
         list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .pl(px(14.))
-                .pr(px(8.))
-                .h(px(30.))
-                .child(div().text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_MUTED)).child("SERVERS"))
-                .child(div().flex_1())
+            crate::ports::section_header("srv-header", "SSH SERVERS", None, "", first)
                 .child(icon_action("srv-add", "icons/plus.svg", "Add server").on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_form(None, w, cx)))),
         );
         if let Some(f) = self.render_form(cx) {
@@ -1332,8 +1324,8 @@ impl ServersPanel {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(34.))
-                    .pl(px(10.))
+                    .h(px(38.))
+                    .pl(px(8.))
                     .pr(px(6.))
                     .mx(px(4.))
                     .rounded(px(5.))
@@ -1367,22 +1359,10 @@ impl ServersPanel {
                             }))),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("srv-ssh-{id}")))
-                            .flex_none()
-                            .flex()
-                            .items_center()
+                        chip(SharedString::from(format!("srv-ssh-{id}")))
                             .gap(px(4.))
-                            .px(px(7.))
-                            .h(px(22.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .bg(theme::rgb(theme::BRAND_TINT))
-                            .hover(|st| st.bg(theme::rgb(theme::BRAND_DEEP)))
-                            .text_size(px(11.))
-                            .text_color(theme::rgb(theme::ACCENT))
                             .tooltip(|_, cx| cx.new(|_| Tooltip("Open an SSH terminal")).into())
-                            .child(gpui::svg().path("icons/terminal.svg").size(px(11.)).text_color(theme::rgb(theme::ACCENT)))
+                            .child(gpui::svg().path("icons/terminal.svg").size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)))
                             .child("SSH")
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();

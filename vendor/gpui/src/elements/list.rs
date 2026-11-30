@@ -469,6 +469,15 @@ impl ListState {
         Point::new(px(0.), -offset)
     }
 
+    /// Measured height of the items before `ix` (its top within the content), and the total
+    /// measured content height. Exact once every item is measured (`measure_all`).
+    pub fn item_top_and_content_height(&self, ix: usize) -> (Pixels, Pixels) {
+        let state = self.0.borrow();
+        let mut cursor = state.items.cursor::<ListItemSummary>(());
+        let before: ListItemSummary = cursor.summary(&Count(ix), Bias::Left);
+        (before.height, state.items.summary().height)
+    }
+
     /// Return the bounds of the viewport in pixels.
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().last_layout_bounds.unwrap_or_default()

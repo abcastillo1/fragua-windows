@@ -168,6 +168,10 @@ fn others_key(repo: &Path) -> PathBuf {
     repo.join(":others:")
 }
 
+fn dir_mtime(dir: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(dir).and_then(|m| m.modified()).ok()
+}
+
 /// Config/tooling files that go into the "others" folder.
 fn is_config_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -315,6 +319,8 @@ pub struct Workspace {
     collapsed: HashSet<String>,
     expanded: HashSet<PathBuf>,
     dir_cache: HashMap<PathBuf, Rc<Vec<DirEntry>>>,
+    /// mtime of each cached dir when it was read: a change means entries were added/removed.
+    dir_mtimes: HashMap<PathBuf, Option<std::time::SystemTime>>,
     /// Per repository root: (others, regular) split of its top-level entries.
     others_cache: HashMap<PathBuf, (Rc<Vec<DirEntry>>, Rc<Vec<DirEntry>>)>,
     /// Git-deleted entries by parent dir (from the git panel), refreshed each sidebar render.
@@ -439,6 +445,7 @@ impl Workspace {
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             dir_cache: HashMap::new(),
+            dir_mtimes: HashMap::new(),
             others_cache: HashMap::new(),
             deleted_entries: Default::default(),
             rows: Rc::new(Vec::new()),
@@ -513,6 +520,9 @@ impl Workspace {
                                 e.update(cx, |e, cx| e.check_disk(cx));
                             }
                         }
+                        if this.check_tree_disk() {
+                            cx.notify();
+                        }
                     }
                 });
                 if alive.is_err() {
@@ -579,6 +589,7 @@ impl Workspace {
         if let Some(c) = self.dir_cache.get(dir) {
             return c.clone();
         }
+        self.dir_mtimes.insert(dir.to_path_buf(), dir_mtime(dir));
         let mut entries: Vec<DirEntry> = std::fs::read_dir(dir)
             .map(|rd| {
                 rd.flatten()
@@ -598,6 +609,18 @@ impl Workspace {
         let rc = Rc::new(entries);
         self.dir_cache.insert(dir.to_path_buf(), rc.clone());
         rc
+    }
+
+    /// Files created/deleted by Claude, terminals or other apps while the window stays in
+    /// front: drop the cached listing of every dir whose mtime changed (one stat each).
+    fn check_tree_disk(&mut self) -> bool {
+        let stale: Vec<PathBuf> = self.dir_mtimes.iter().filter(|(d, m)| dir_mtime(d) != **m).map(|(d, _)| d.clone()).collect();
+        for d in &stale {
+            self.dir_mtimes.remove(d);
+            self.dir_cache.remove(d);
+            self.others_cache.remove(d);
+        }
+        !stale.is_empty()
     }
 
     /// `entries` of `dir` plus the files deleted in git that used to be there.
@@ -2826,20 +2849,9 @@ impl Workspace {
         });
     }
 
-    /// settings.toml as the website blocker plugin applies it: lists of the parts that are off
-    /// are left out (project schedules and their `websites` are core, they stay).
+    /// settings.toml plus the website blocker's categories and custom profiles.
     fn blocking_settings(&self) -> Settings {
-        use crate::plugins::{WEBSITE_BLOCKER, setting};
-        let mut s = self.settings.clone();
-        if !setting(WEBSITE_BLOCKER, "system_hosts") {
-            s.blocked_websites.clear();
-        }
-        if !setting(WEBSITE_BLOCKER, "brave") {
-            s.brave_blocked_websites.clear();
-            s.brave_no_video_websites.clear();
-            s.website_schedules.clear();
-        }
-        s
+        crate::plugins::website_blocker::effective_settings(&self.settings)
     }
 
     fn apply_blocked_websites(&mut self, cx: &mut Context<Self>) {

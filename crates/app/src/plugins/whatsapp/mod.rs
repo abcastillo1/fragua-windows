@@ -25,7 +25,7 @@ Tus chats de WhatsApp dentro de Fragua, sin abrir otra app.
 ## Conexión
 La primera vez escaneas un código QR desde WhatsApp › Dispositivos vinculados."#;
 
-use super::{Manifest, builtin, spec};
+use super::{Manifest, builtin, choice, spec};
 
 pub fn manifest() -> Manifest {
     builtin(
@@ -35,6 +35,7 @@ pub fn manifest() -> Manifest {
         "Chats de WhatsApp en la barra lateral, respuestas con Claude y herramientas de WhatsApp para Claude (MCP).",
         vec![
             spec("notifications", "Notificaciones de macOS", "Aviso por cada mensaje nuevo"),
+            choice("notify_chats", "Notificar mensajes de", "Marca un chat como favorito con clic derecho en la lista", &[("all", "Todos los chats"), ("important", "Solo favoritos")], "all"),
             spec("dock_badge", "Sin leer en el Dock", "Suma los chats sin leer al badge del ícono"),
             spec("open_links", "Abrir links de WhatsApp aquí", "Los links wa.me y whatsapp:// (de Brave, de Fragua u otras apps) abren el chat en Fragua; en Brave la pestaña se cierra"),
         ],

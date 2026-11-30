@@ -91,6 +91,7 @@ static ICONS: &[(&str, &[u8])] = &[
     ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
     ("icons/css.svg", include_bytes!("../assets/icons/css.svg")),
     ("icons/doc.svg", include_bytes!("../assets/icons/doc.svg")),
+    ("icons/readme.svg", include_bytes!("../assets/icons/readme.svg")),
     ("icons/edit.svg", include_bytes!("../assets/icons/edit.svg")),
     ("icons/fetch.svg", include_bytes!("../assets/icons/fetch.svg")),
     ("icons/file.svg", include_bytes!("../assets/icons/file.svg")),
@@ -178,7 +179,11 @@ pub fn file_icon(name: &str) -> (&'static str, u32) {
         "cargo.lock" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" | "bun.lockb" => return ("icons/lock.svg", 0x8a8f98),
         ".gitignore" | ".gitattributes" | ".gitmodules" => return ("icons/git.svg", 0xe0714f),
         "dockerfile" | "makefile" | "justfile" => return ("icons/terminal.svg", 0x8a9bb0),
+        "claude.md" | "claude.local.md" | "agents.md" => return ("icons/claude-spark.svg", 0xd97757),
         _ => {}
+    }
+    if lower == "readme" || lower.starts_with("readme.") {
+        return ("icons/readme.svg", 0x98c379);
     }
     if lower.starts_with(".env") {
         return ("icons/key.svg", 0xe5c07b);

@@ -72,7 +72,9 @@ fn listen(cx: &mut App) {
             match u {
                 Update::Chats => refresh_dock(),
                 Update::Notify { chat, title, body } => {
-                    if crate::plugins::setting(crate::plugins::WHATSAPP, "notifications") && !(app_is_active() && crate::chat_view::is_chat_open(&chat)) {
+                    let wanted = crate::plugins::setting(crate::plugins::WHATSAPP, "notifications")
+                        && (crate::plugins::choice_value(crate::plugins::WHATSAPP, "notify_chats") != "important" || WhatsApp::global().store().chat(&chat).is_some_and(|c| c.important));
+                    if wanted && !(app_is_active() && crate::chat_view::is_chat_open(&chat)) {
                         crate::notify::notify(crate::notify::Source::WhatsApp, "WhatsApp", &title, &body);
                     }
                 }

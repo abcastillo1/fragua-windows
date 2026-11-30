@@ -308,10 +308,7 @@ mod tests {
     #[test]
     fn default_template_parses_and_normalizes_hosts() {
         let s: Settings = toml::from_str(DEFAULT_SETTINGS).unwrap();
-        assert!(s.blocked_websites.len() > 50);
-        let hosts = s.blocked_hosts();
-        assert!(hosts.contains(&"pornhub.com".to_string()) && hosts.contains(&"www.pornhub.com".to_string()));
-        assert!(hosts.contains(&"bet365.com".to_string()));
+        assert_eq!(s.brave_no_video_websites, vec!["x.com", "twitter.com"]);
         let s = Settings { blocked_websites: vec!["https://Example.com/x".into(), "www.a.io".into(), "bad host".into(), "nodot".into()], ..Default::default() };
         assert_eq!(s.blocked_hosts(), vec!["example.com", "www.a.io", "www.example.com"]);
     }

@@ -41,7 +41,7 @@ pub fn manifest() -> Manifest {
             choice("notify_minutes", "Aviso antes de las reuniones", "Notificación de macOS", &[("off", "No avisar"), ("1", "1 min"), ("5", "5 min"), ("10", "10 min"), ("15", "15 min")], "5"),
             spec("sidebar_card", "Próxima reunión en la barra lateral", "Cuando falta menos de una hora, con botón para unirse"),
             spec("launcher_results", "Agenda y correo en el launcher", "meet, agenda, mail en ⌘Space"),
-            spec_off("mail_notifications", "Notificar correos nuevos", "Un aviso por cada correo sin leer que llega a la bandeja"),
+            spec_off("mail_notifications", "Notificar correos nuevos", "Solo correos importantes de la bandeja Principal (sin Promociones, Social, Notificaciones ni Foros)"),
         ],
     )
 }

@@ -44,6 +44,9 @@ pub struct Mail {
     pub subject: String,
     pub snippet: String,
     pub at: i64,
+    /// Worth a notification: in the Primary tab and marked important by Gmail
+    /// (Promotions, Social, Updates and Forums are left out).
+    pub notify: bool,
 }
 
 pub struct Google {
@@ -171,7 +174,7 @@ impl Google {
         let ids: HashSet<String> = mails.iter().map(|m| m.id.clone()).collect();
         if let Some(seen) = &self.seen_mail {
             if plugins::setting(GOOGLE, "mail_notifications") {
-                for m in mails.iter().filter(|m| !seen.contains(&m.id)).take(3) {
+                for m in mails.iter().filter(|m| m.notify && !seen.contains(&m.id)).take(3) {
                     crate::notify::notify(crate::notify::Source::Plain, &m.from, &m.subject, &m.snippet);
                 }
             }
@@ -317,9 +320,17 @@ pub fn fetch_mail() -> Result<(u64, Vec<Mail>)> {
             subject: header("Subject"),
             snippet: html_unescape(msg["snippet"].as_str().unwrap_or("")),
             at: msg["internalDate"].as_str().and_then(|s| s.parse::<i64>().ok()).map(|ms| ms / 1000).unwrap_or(0),
+            notify: worth_notifying(msg["labelIds"].as_array().into_iter().flatten().filter_map(|l| l.as_str())),
         });
     }
     Ok((unread, out))
+}
+
+/// Primary tab (or no tab at all, when inbox categories are off) and Gmail's "important" mark.
+fn worth_notifying<'a>(labels: impl IntoIterator<Item = &'a str>) -> bool {
+    let labels: Vec<&str> = labels.into_iter().collect();
+    let primary = labels.contains(&"CATEGORY_PERSONAL") || !labels.iter().any(|l| l.starts_with("CATEGORY_"));
+    primary && labels.contains(&"IMPORTANT")
 }
 
 fn html_unescape(s: &str) -> String {
@@ -342,6 +353,16 @@ pub fn open(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifies_only_important_primary_mail() {
+        assert!(worth_notifying(["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"]));
+        assert!(worth_notifying(["INBOX", "UNREAD", "IMPORTANT"]));
+        assert!(!worth_notifying(["INBOX", "UNREAD", "CATEGORY_PERSONAL"]));
+        assert!(!worth_notifying(["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PROMOTIONS"]));
+        assert!(!worth_notifying(["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_SOCIAL"]));
+        assert!(!worth_notifying(["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_UPDATES"]));
+    }
 
     #[test]
     fn finds_meeting_links() {
