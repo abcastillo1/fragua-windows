@@ -1,4 +1,7 @@
-//! Fragua: native macOS development workspace.
+//! Fragua: native development workspace (macOS, Windows).
+// Windows release builds are GUI apps: no console window behind them when opened from
+// Explorer. The CLI modes (--mcp-servers, --textconv) still work: their callers pipe stdio.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions_panel;
 mod asset_view;

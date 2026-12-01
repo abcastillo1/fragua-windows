@@ -107,6 +107,23 @@ cargo run --release              # run it
 
 State lives in `~/Library/Application Support/juan-terminal/` (the folder keeps its original name).
 
+### Windows 10 / 11 (preview)
+
+Fragua builds and runs on Windows (x64). Requirements: [Rust](https://rustup.rs) with the MSVC toolchain and Visual Studio 2022 Build Tools with **Desktop development with C++**.
+
+```powershell
+cargo run --release -p juan-terminal                                  # run it
+powershell -ExecutionPolicy Bypass -File packaging\build-windows.ps1  # dist\Fragua\fragua.exe + zip
+```
+
+Where a group policy only allows signed scripts, build directly: `cargo build --release -p juan-terminal` (with CMake on `PATH` and `CMAKE_POLICY_VERSION_MINIMUM=3.5`) gives `target\release\fragua.exe`.
+
+State lives in `%APPDATA%\Fragua\`. Shortcuts follow Windows conventions: ⌘ is Ctrl (Ctrl+P, Ctrl+Shift+P…), the launcher is **Alt+Space**, and inside terminals copy / paste are **Ctrl+Shift+C / V** so Ctrl+C still interrupts; Ctrl+Shift+T / W open and close terminal tabs.
+
+Terminals run PowerShell 7 (`pwsh`) when installed, else Windows PowerShell. What works: terminals (ConPTY), editor, git, project search, Claude Code integration, ports panel, launcher with Start-menu apps, notifications, clipboard history (text and files), PDF viewing, 2FA and Google secrets in Credential Manager.
+
+Not yet on Windows: audio / video playback (music plugin, voice notes), PDF annotations and find, the notch clipboard shelf, the Brave browser tools (AppleScript), system-wide website blocking (`hosts`), and the native prompt blocks on Windows 10, whose console host drops the OSC 8 links they use (set `JT_NATIVE_PROMPT=1` where OSC 8 is forwarded, e.g. Windows 11).
+
 ## Shortcuts
 
 | | |
