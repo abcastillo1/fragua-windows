@@ -2,10 +2,12 @@
 
 mod actions_panel;
 mod asset_view;
+#[cfg_attr(not(target_os = "macos"), path = "stub/default_apps.rs")]
 mod default_apps;
 mod folder_icons;
 mod md_export;
 mod office;
+#[cfg_attr(not(target_os = "macos"), path = "stub/pdf_view.rs")]
 mod pdf_view;
 mod pptx_view;
 mod brave;
@@ -20,6 +22,7 @@ mod diff_view;
 mod editor_view;
 mod git_panel;
 mod glass;
+#[cfg_attr(not(target_os = "macos"), path = "stub/hotkey.rs")]
 mod hotkey;
 mod hover_preview;
 mod language_servers;
@@ -35,6 +38,7 @@ use plugins::two_factor::totp;
 use plugins::website_blocker::{brave_guard, website_block};
 use plugins::whatsapp::{chat_view, voice, wa_bridge, wa_gate, wa_mcp, wa_reply, wa_ui, whatsapp_panel};
 mod ports;
+#[cfg_attr(not(target_os = "macos"), path = "stub/power.rs")]
 mod power;
 mod quick_open;
 mod search_panel;
@@ -49,8 +53,10 @@ mod text_input;
 mod theme;
 mod updater;
 mod tools_panel;
+#[cfg_attr(not(target_os = "macos"), path = "stub/video_player.rs")]
 mod video_player;
 mod net;
+#[cfg_attr(not(target_os = "macos"), path = "stub/notify.rs")]
 mod notify;
 mod workspace;
 mod zoom_view;
@@ -135,7 +141,7 @@ fn main() {
         let call = move |name: &str, args: &serde_json::Value| brave::call(name, args).or_else(|| if wa_on { wa_mcp::call(name, args) } else { None });
         let hidden = claude_tools::hidden_builtin_tools();
         let off = claude_tools::disabled();
-        let instructions = format!("{}{}", if off.contains("brave") { "" } else { brave::INSTRUCTIONS }, if off.contains("whatsapp") || !wa_on { "" } else { wa_mcp::INSTRUCTIONS });
+        let instructions = format!("{}{}", if off.contains("brave") || !cfg!(target_os = "macos") { "" } else { brave::INSTRUCTIONS }, if off.contains("whatsapp") || !wa_on { "" } else { wa_mcp::INSTRUCTIONS });
         ssh_remote::mcp::serve_stdio_with(&ssh_remote::mcp::Extra { dev_servers: &dev_servers, tools, call: &call, instructions: &instructions, hidden: &hidden });
         return;
     }

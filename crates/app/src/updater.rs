@@ -55,7 +55,8 @@ fn set_status(s: Status) {
 /// Start the check (in the background, a few seconds after launch so it never competes with
 /// startup) and repaint the windows when its result arrives.
 pub fn init(cx: &mut App) {
-    if cfg!(debug_assertions) {
+    // The updater installs a macOS .dmg / rebuilds with zsh: nothing to do elsewhere yet.
+    if cfg!(debug_assertions) || !cfg!(target_os = "macos") {
         return;
     }
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -179,8 +180,8 @@ fn start(target: Target) {
             Target::Source(d) => cmd.arg("source").arg(d),
             Target::Release { app, dmg_url } => cmd.arg("release").arg(app).arg(dmg_url),
         };
-        use std::os::unix::process::CommandExt;
-        Ok(cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0).spawn()?)
+        platform::new_process_group(&mut cmd);
+        Ok(cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?)
     };
     match run() {
         Ok(mut child) => {

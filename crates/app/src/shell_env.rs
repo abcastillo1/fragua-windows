@@ -2,12 +2,21 @@
 //! Homebrew, ~/.local/bin, nvm…), so git/oxlint/claude/npm wouldn't be found. Like other
 //! editors, import the user's login-shell environment once at startup.
 
+//!
+//! Windows: GUI apps already inherit the user's full environment (PATH included), so there is
+//! nothing to import.
+
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::time::Duration;
 
 /// Parse `env -0` output.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn parse_env0(bytes: &[u8]) -> Vec<(String, String)> {
     bytes
         .split(|b| *b == 0)
@@ -21,11 +30,17 @@ pub fn parse_env0(bytes: &[u8]) -> Vec<(String, String)> {
 
 /// Only needed when not started from a terminal (a terminal already gave us the real env).
 pub fn needs_import() -> bool {
-    std::env::var_os("TERM").is_none()
+    cfg!(unix) && std::env::var_os("TERM").is_none()
 }
 
 /// Run `$SHELL -l -i -c 'env -0'` and adopt its variables. Hard 6 s budget: a slow or
 /// interactive `.zshrc`, or a background job that keeps stdout open, must never stall startup.
+#[cfg(not(unix))]
+pub fn import_login_env() -> &'static str {
+    "not needed on this OS"
+}
+
+#[cfg(unix)]
 pub fn import_login_env() -> &'static str {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     let Ok(mut child) = Command::new(&shell)
@@ -81,6 +96,9 @@ pub fn import_login_env() -> &'static str {
 /// exceeds the time budget): append the usual user tool dirs that exist but are missing
 /// from PATH, so gh/git/node from Homebrew etc. are still found.
 pub fn ensure_common_paths() {
+    if cfg!(windows) {
+        return;
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
         "/opt/homebrew/bin".to_string(),
@@ -110,6 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn import_survives_background_job_holding_stdout() {
         // A background job that keeps stdout open must not block past the budget.
         let t = std::time::Instant::now();

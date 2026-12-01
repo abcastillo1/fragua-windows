@@ -141,6 +141,7 @@ fn cache_icons(apps: &[AppEntry]) {
 }
 
 #[repr(C)]
+#[cfg(target_os = "macos")]
 struct NSRect {
     x: f64,
     y: f64,
@@ -148,6 +149,7 @@ struct NSRect {
     h: f64,
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn app_icon_png(app: &Path, side: f64) -> Option<Vec<u8>> {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -189,6 +191,11 @@ unsafe fn app_icon_png(app: &Path, side: f64) -> Option<Vec<u8>> {
         let _: () = msg_send![pool, drain];
         result
     }
+}
+#[cfg(not(target_os = "macos"))]
+// TODO non-macOS: extract the exe icon (SHGetFileInfo / IShellItemImageFactory).
+unsafe fn app_icon_png(_app: &Path, _side: f64) -> Option<Vec<u8>> {
+    None
 }
 
 /// `example.com`, `https://…`, `localhost:3000`, `192.168.0.1:8080/x` → URL to open.
@@ -1444,6 +1451,7 @@ fn close(cx: &mut App) {
 }
 
 /// Display under the mouse pointer (Spotlight opens where you're working).
+#[cfg(target_os = "macos")]
 fn target_bounds(cx: &App) -> Option<(gpui::DisplayId, Bounds<gpui::Pixels>)> {
     use objc::{class, msg_send, sel, sel_impl};
     #[repr(C)]
@@ -1468,6 +1476,15 @@ fn target_bounds(cx: &App) -> Option<(gpui::DisplayId, Bounds<gpui::Pixels>)> {
         })
         .cloned()
         .or_else(|| cx.primary_display())?;
+    let b = d.bounds();
+    let x = b.origin.x + (b.size.width - px(WIDTH)) / 2.;
+    let y = b.origin.y + b.size.height * 0.22;
+    Some((d.id(), Bounds::new(point(x, y), size(px(WIDTH), px(HEIGHT)))))
+}
+#[cfg(not(target_os = "macos"))]
+/// Primary display (TODO non-macOS: the display under the mouse pointer).
+fn target_bounds(cx: &App) -> Option<(gpui::DisplayId, Bounds<gpui::Pixels>)> {
+    let d = cx.primary_display()?;
     let b = d.bounds();
     let x = b.origin.x + (b.size.width - px(WIDTH)) / 2.;
     let y = b.origin.y + b.size.height * 0.22;
@@ -1681,6 +1698,7 @@ fn run(pick: Pick, cx: &mut App) {
 }
 
 /// The panel is titled (GPUI needs that for a full-size content view): hide its traffic lights.
+#[cfg(target_os = "macos")]
 fn hide_window_buttons() {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -1705,6 +1723,8 @@ fn hide_window_buttons() {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
+fn hide_window_buttons() {}
 
 #[cfg(test)]
 mod tests {

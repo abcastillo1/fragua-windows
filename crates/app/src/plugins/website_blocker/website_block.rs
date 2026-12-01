@@ -121,6 +121,16 @@ pub struct Applied {
 /// Make `/etc/hosts` block `wanted` (plus recently removed sites, see `effective_hosts`).
 /// Blocking (waits for the password dialog): call from a background thread.
 pub fn apply(wanted: &[String], release: &[String]) -> Result<Applied, String> {
+    // Writing the hosts file goes through osascript's admin prompt. TODO Windows:
+    // %SystemRoot%\System32\drivers\etc\hosts via an elevated helper (UAC).
+    if !cfg!(target_os = "macos") {
+        let _ = release;
+        return if wanted.is_empty() {
+            Ok(Applied { changed: false, pending: 0, pending_until: None })
+        } else {
+            Err("system-wide blocking is not available on this OS yet (Brave blocking still applies)".into())
+        };
+    }
     let current = std::fs::read_to_string(HOSTS).map_err(|e| format!("reading {HOSTS}: {e}"))?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let mut pending: BTreeMap<String, i64> = std::fs::read_to_string(pending_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

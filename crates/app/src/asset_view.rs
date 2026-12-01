@@ -1369,6 +1369,9 @@ pub fn parse_csv(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>,
 
 /// AVFoundation formats (WebM/MKV/AVI/Ogg aren't).
 fn plays_natively(path: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false; // no native player yet (see stub/video_player.rs)
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "3gp" | "mp3" | "wav" | "m4a" | "aac" | "flac" | "aiff" | "aif" | "caf")
 }

@@ -81,6 +81,7 @@ pub fn set_dock_count(owner: u64, n: usize) {
 }
 
 #[allow(unexpected_cfgs)] // objc 0.2 macros
+#[cfg(target_os = "macos")]
 fn set_dock_badge(label: String) {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -92,6 +93,8 @@ fn set_dock_badge(label: String) {
         let _: () = msg_send![tile, setBadgeLabel: s];
     }
 }
+#[cfg(not(target_os = "macos"))]
+fn set_dock_badge(_label: String) {}
 
 /// The "fragua-look" Claude Code mod, bundled in the app: compact tool rows (click to
 /// open), prompt bubbles and turn dividers. Written to the state dir once per launch

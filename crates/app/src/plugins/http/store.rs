@@ -832,9 +832,7 @@ pub fn send(p: &Prepared, pid: Arc<AtomicU32>) -> Response {
 pub fn cancel(pid: &AtomicU32) {
     let p = pid.load(Ordering::Relaxed);
     if p > 0 {
-        unsafe {
-            libc::kill(p as i32, libc::SIGTERM);
-        }
+        let _ = platform::terminate(p);
     }
 }
 

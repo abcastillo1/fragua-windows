@@ -168,13 +168,13 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
 }
 
 fn alive(pid: i32) -> bool {
-    unsafe { libc::kill(pid, 0) == 0 }
+    platform::process_alive(pid as u32)
 }
 
 /// SIGTERM, then SIGKILL if it's still alive after ~1.5 s.
 pub fn kill(pid: i32) -> anyhow::Result<()> {
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        anyhow::bail!("kill {pid}: {}", std::io::Error::last_os_error());
+    if let Err(e) = platform::terminate(pid as u32) {
+        anyhow::bail!("kill {pid}: {e}");
     }
     for _ in 0..15 {
         std::thread::sleep(Duration::from_millis(100));
@@ -182,7 +182,7 @@ pub fn kill(pid: i32) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    platform::kill(pid as u32);
     Ok(())
 }
 
@@ -541,6 +541,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "scan() uses lsof; Windows needs netstat -ano / GetExtendedTcpTable")]
     fn scan_finds_a_real_listener_and_kill_works() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();

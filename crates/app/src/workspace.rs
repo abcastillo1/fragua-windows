@@ -112,13 +112,8 @@ actions!(
 
 /// Unix time and the Mac's current UTC offset in seconds (DST included).
 fn clock_now() -> (i64, i64) {
-    // SAFETY: localtime_r only writes into the struct we pass.
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        (t as i64, tm.tm_gmtoff as i64)
-    }
+    let t = platform::now_secs();
+    (t, platform::local_time(t).utc_offset)
 }
 
 const SCRATCH: &str = "";

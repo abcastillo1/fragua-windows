@@ -4,6 +4,7 @@
 
 pub mod history;
 pub mod page;
+#[cfg_attr(not(target_os = "macos"), path = "../../stub/clipboard_shelf.rs")]
 pub mod shelf;
 
 use gpui::{ClickEvent, Context, Render, Window, div, prelude::*, px};

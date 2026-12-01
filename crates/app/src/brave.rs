@@ -8,16 +8,23 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+#[cfg(target_os = "macos")]
 use core_foundation::array::{CFArray, CFArrayRef};
+#[cfg(target_os = "macos")]
 use core_foundation::base::{CFType, TCFType};
+#[cfg(target_os = "macos")]
 use core_foundation::boolean::CFBoolean;
+#[cfg(target_os = "macos")]
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+#[cfg(target_os = "macos")]
 use core_foundation::number::CFNumber;
+#[cfg(target_os = "macos")]
 use core_foundation::string::CFString;
 use serde_json::{Value, json};
 
 const APP: &str = "Brave Browser";
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
@@ -26,6 +33,10 @@ unsafe extern "C" {
 pub const INSTRUCTIONS: &str = " The user's own Brave browser (with their logins) is reachable through brave_tabs, brave_open, brave_screenshot, brave_eval_js and brave_pick_element (the user points at an element): use them when the user asks to look at, check or screenshot something in their browser or a page that needs their session. Prefer the local dev server URL for their own app as said above.";
 
 pub fn tools() -> Vec<Value> {
+    // Driven by AppleScript + screencapture: TODO non-macOS (Chrome DevTools Protocol).
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
     let target = json!({
         "window": {"type": "integer", "description": "Window index from brave_tabs (1 = frontmost). Default 1."},
         "tab": {"type": "integer", "description": "Tab index inside the window (from brave_tabs). Default: the active tab."},
@@ -214,6 +225,7 @@ fn eval_js(args: &Value) -> Result<String, String> {
 }
 
 /// CGWindowID of the Brave window titled `title` (falls back to the frontmost normal Brave window).
+#[cfg(target_os = "macos")]
 fn brave_window_id(title: &str) -> Option<(u32, bool)> {
     let raw = unsafe { CGWindowListCopyWindowInfo(0, 0) };
     if raw.is_null() {
@@ -241,6 +253,10 @@ fn brave_window_id(title: &str) -> Option<(u32, bool)> {
         }
     }
     fallback
+}
+#[cfg(not(target_os = "macos"))]
+fn brave_window_id(_title: &str) -> Option<(u32, bool)> {
+    None
 }
 
 fn screenshot(args: &Value) -> Result<Vec<Value>, String> {

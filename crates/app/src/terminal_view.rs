@@ -2099,6 +2099,7 @@ mod tone_tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "drive-letter paths (C:) are not detected yet")]
     fn finds_paths_including_hard_wrapped_ones() {
         let dir = std::env::temp_dir().join(format!("jt-path-{}", std::process::id()));
         let deep = dir.join("projects/-Users-x-Desktop-repositories-blokay/tool-results");

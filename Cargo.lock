@@ -3508,6 +3508,7 @@ dependencies = [
  "objc",
  "ogg",
  "opus",
+ "platform",
  "project_search",
  "pulldown-cmark",
  "qrcode",

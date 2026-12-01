@@ -392,6 +392,7 @@ fn make_job(m: &Value, default_model: &str, pick: Option<crate::brave::Pick>) ->
 
 /// Is Brave the app in front? (The button only matters, and AppleScript only runs, then.)
 #[allow(unexpected_cfgs)] // objc 0.2 macros
+#[cfg(target_os = "macos")]
 fn brave_frontmost() -> bool {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -411,4 +412,9 @@ fn brave_frontmost() -> bool {
         let c: *const std::os::raw::c_char = msg_send![id, UTF8String];
         !c.is_null() && std::ffi::CStr::from_ptr(c).to_string_lossy().starts_with("com.brave.Browser")
     })
+}
+#[cfg(not(target_os = "macos"))]
+/// AppleScript-driven: TODO non-macOS. Never "in front", so the button stays idle.
+fn brave_frontmost() -> bool {
+    false
 }

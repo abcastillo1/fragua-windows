@@ -5,6 +5,8 @@
 //! password managers mark as concealed or transient are skipped. Favorites are never pruned.
 
 #![allow(unexpected_cfgs)] // objc 0.2 macros
+// Elsewhere the pasteboard reader and the shelf (its main consumer) are stubs for now.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -528,9 +530,12 @@ pub fn paste(text: String, cx: &mut App) {
 
 // ---- macOS -------------------------------------------------------------------------------
 
+#[cfg(target_os = "macos")]
 use objc::runtime::Object;
+#[cfg(target_os = "macos")]
 use objc::{class, msg_send, sel, sel_impl};
 
+#[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -540,15 +545,25 @@ unsafe extern "C" {
     fn CFRelease(cf: *const std::ffi::c_void);
 }
 
+#[cfg(target_os = "macos")]
 pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
+#[cfg(not(target_os = "macos"))]
+// No permission gate for synthetic input on other OSes.
+pub fn accessibility_trusted() -> bool {
+    true
+}
 
 /// System Settings › Privacy & Security › Accessibility.
+#[cfg(target_os = "macos")]
 pub fn open_accessibility_settings() {
     let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
 }
+#[cfg(not(target_os = "macos"))]
+pub fn open_accessibility_settings() {}
 
+#[cfg(target_os = "macos")]
 unsafe fn post_cmd_v() {
     const KVK_V: u16 = 9;
     const CMD: u64 = 1 << 20;
@@ -565,11 +580,16 @@ unsafe fn post_cmd_v() {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
+// TODO non-macOS: SendInput Ctrl+V.
+unsafe fn post_cmd_v() {}
 
+#[cfg(target_os = "macos")]
 unsafe fn general() -> *mut Object {
     unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn change_count() -> i64 {
     unsafe {
         let pb = general();
@@ -579,12 +599,19 @@ unsafe fn change_count() -> i64 {
         msg_send![pb, changeCount]
     }
 }
+#[cfg(not(target_os = "macos"))]
+// TODO non-macOS: GetClipboardSequenceNumber + clipboard reading.
+unsafe fn change_count() -> i64 {
+    0
+}
 
+#[cfg(target_os = "macos")]
 unsafe fn ns_string(s: &str) -> *mut Object {
     let c = std::ffi::CString::new(s).unwrap_or_default();
     unsafe { msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()] }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn rust_string(ns: *mut Object) -> Option<String> {
     if ns.is_null() {
         return None;
@@ -603,6 +630,7 @@ pub enum Copied {
     Files(Vec<String>),
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn ns_data_bytes(data: *mut Object) -> Option<Vec<u8>> {
     if data.is_null() {
         return None;
@@ -616,6 +644,7 @@ unsafe fn ns_data_bytes(data: *mut Object) -> Option<Vec<u8>> {
 
 /// (what was copied, app in front, its bundle path), or None for concealed copies (password
 /// managers) and types we don't keep.
+#[cfg(target_os = "macos")]
 unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
     unsafe {
         let pb = general();
@@ -689,8 +718,13 @@ unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
         Some((copied, app, app_path))
     }
 }
+#[cfg(not(target_os = "macos"))]
+unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
+    None
+}
 
 /// Put file URLs on the pasteboard (pastes the files in Finder, attaches them in mail…).
+#[cfg(target_os = "macos")]
 unsafe fn write_files(files: &[String]) {
     unsafe {
         let pb = general();
@@ -708,8 +742,11 @@ unsafe fn write_files(files: &[String]) {
         let _: objc::runtime::BOOL = msg_send![pb, writeObjects: arr];
     }
 }
+#[cfg(not(target_os = "macos"))]
+unsafe fn write_files(_files: &[String]) {}
 
 /// Pid of the app in front (to paste back into it).
+#[cfg(target_os = "macos")]
 pub fn frontmost_pid() -> Option<i32> {
     unsafe {
         let ws: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
@@ -724,7 +761,12 @@ pub fn frontmost_pid() -> Option<i32> {
         Some(pid)
     }
 }
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_pid() -> Option<i32> {
+    None
+}
 
+#[cfg(target_os = "macos")]
 unsafe fn activate_pid(pid: i32) {
     unsafe {
         let app: *mut Object = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
@@ -734,6 +776,8 @@ unsafe fn activate_pid(pid: i32) {
         }
     }
 }
+#[cfg(not(target_os = "macos"))]
+unsafe fn activate_pid(_pid: i32) {}
 
 /// Reveal in Finder.
 pub fn reveal(path: &Path) {

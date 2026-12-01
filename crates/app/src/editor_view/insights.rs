@@ -499,14 +499,8 @@ fn time_ago(ts: i64) -> String {
 /// "Nov 25, 2026 14:03" in local time.
 fn local_datetime(ts: i64) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    // SAFETY: localtime_r only writes into the struct we pass.
-    let tm = unsafe {
-        let t: libc::time_t = ts as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    format!("{} {}, {} {:02}:{:02}", MONTHS[tm.tm_mon.clamp(0, 11) as usize], tm.tm_mday, tm.tm_year + 1900, tm.tm_hour, tm.tm_min)
+    let tm = platform::local_time(ts);
+    format!("{} {}, {} {:02}:{:02}", MONTHS[(tm.month.clamp(1, 12) - 1) as usize], tm.day, tm.year, tm.hour, tm.minute)
 }
 
 #[cfg(test)]

@@ -189,14 +189,8 @@ fn latest_version(tags: &[Tag]) -> Option<Version> {
 
 /// Local `YYYY-MM-DD` of today.
 fn local_today() -> String {
-    // SAFETY: localtime_r only writes into the struct we pass.
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    let tm = platform::local_time(platform::now_secs());
+    format!("{:04}-{:02}-{:02}", tm.year, tm.month, tm.day)
 }
 
 /// `HH:MM` when the (local) date is today, else `YYYY-MM-DD`.

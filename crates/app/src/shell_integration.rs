@@ -45,7 +45,8 @@ pub fn env_for_shell() -> HashMap<String, String> {
     env
 }
 
-#[cfg(test)]
+// zsh integration: Unix shells only.
+#[cfg(all(test, unix))]
 mod tests {
     use std::time::{Duration, Instant};
     use terminal_engine::{Mark, Palette, SessionConfig, Snapshot, TermDims, TerminalSession, parse_mark_uri};

@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const APP: &str = "Brave Browser";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const BUNDLE_ID: &str = "com.brave.Browser";
 
 #[derive(Clone, Default, PartialEq)]
@@ -113,6 +114,7 @@ fn run() {
 }
 
 /// (Brave is running, Brave is the frontmost app), asked in-process (no subprocess).
+#[cfg(target_os = "macos")]
 fn brave_state() -> (bool, bool) {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -134,6 +136,11 @@ fn brave_state() -> (bool, bool) {
         let is_front: bool = !fid.is_null() && msg_send![fid, isEqualToString: bid];
         (true, is_front)
     })
+}
+#[cfg(not(target_os = "macos"))]
+/// AppleScript-driven: TODO non-macOS. "Not running", so nothing is enforced through Brave.
+fn brave_state() -> (bool, bool) {
+    (false, false)
 }
 
 fn tick(rules: &Rules, handoff: Option<&futures::channel::mpsc::UnboundedSender<String>>, wa: Option<&futures::channel::mpsc::UnboundedSender<String>>) {

@@ -28,6 +28,7 @@ pub fn generation() -> u32 {
 
 /// Native chrome (menus, context menus, file dialogs, scrollers) follows the app theme.
 #[allow(unexpected_cfgs)] // objc 0.2 macros
+#[cfg(target_os = "macos")]
 fn set_native_appearance(light: bool) {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -42,9 +43,19 @@ fn set_native_appearance(light: bool) {
         let _: () = msg_send![app, setAppearance: appearance];
     }
 }
+#[cfg(not(target_os = "macos"))]
+fn set_native_appearance(_light: bool) {}
 
+#[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
+#[cfg(target_os = "macos")]
 pub const UI_FONT: &str = ".SystemUIFont";
+// Shipped with every Windows since Vista / 7. Terminal cells are measured with this font, so it
+// must exist: a missing family falls back to a proportional font and the grid comes out wrong.
+#[cfg(not(target_os = "macos"))]
+pub const MONO_FONT: &str = "Consolas";
+#[cfg(not(target_os = "macos"))]
+pub const UI_FONT: &str = "Segoe UI";
 pub const TERM_LINE_HEIGHT: f32 = 1.3;
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 /// Code editor text renders this much larger than the base font size.

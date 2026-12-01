@@ -94,6 +94,7 @@ pub fn save_branding(root: &Path, b: &Branding) {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_hex(s: &str) -> (f64, f64, f64) {
     let h = s.trim().trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).unwrap_or(0x1F4E99);
@@ -207,6 +208,7 @@ pub fn export(md: &str, source: &Path, out: &Path, b: &Branding) -> Result<(), S
 }
 
 /// Letterhead/footer/watermark drawn on every page of an existing PDF.
+#[cfg(target_os = "macos")]
 mod stamp {
     use super::{Branding, parse_hex};
     use core_foundation::base::TCFType;
@@ -400,6 +402,16 @@ mod stamp {
     fn today() -> String {
         let out = std::process::Command::new("date").arg("+%Y-%m-%d").output().ok();
         out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    }
+}
+#[cfg(not(target_os = "macos"))]
+/// TODO non-macOS: draw the branding (letterhead/footer/watermark). For now the PDF is kept as is.
+mod stamp {
+    use super::Branding;
+    use std::path::Path;
+
+    pub fn stamp(src: &Path, out: &Path, _b: &Branding) -> Result<(), String> {
+        std::fs::copy(src, out).map(|_| ()).map_err(|e| format!("Couldn't write {}: {e}", out.display()))
     }
 }
 

@@ -2855,7 +2855,7 @@ mod tests {
 
     #[test]
     fn slice_runs_splits_by_byte() {
-        let font = gpui::font("Menlo");
+        let font = gpui::font(theme::MONO_FONT);
         let (_, runs, _) = layout_line("abcdef", 0, &[], 4, &font, &[(2..4, theme::rgb(0xff0000))]);
         let mid = slice_runs(&runs, 1, 5);
         assert_eq!(mid.iter().map(|r| r.len).sum::<usize>(), 4);
@@ -2864,7 +2864,7 @@ mod tests {
 
     #[test]
     fn layout_line_expands_tabs_and_maps_columns() {
-        let font = gpui::font("Menlo");
+        let font = gpui::font(theme::MONO_FONT);
         let (display, runs, cols) = layout_line("\tab", 0, &[], 4, &font, &[]);
         assert_eq!(display, "    ab");
         assert_eq!(cols, vec![0, 4, 5, 6]);
@@ -2873,7 +2873,7 @@ mod tests {
 
     #[test]
     fn layout_line_applies_spans_by_byte() {
-        let font = gpui::font("Menlo");
+        let font = gpui::font(theme::MONO_FONT);
         // "let x" with "let" as keyword (kind index of "keyword").
         let kw = HIGHLIGHT_NAMES.iter().position(|n| *n == "keyword").unwrap() as u16;
         let spans = [HighlightSpan { start: 10, end: 13, kind: kw }];

@@ -2343,8 +2343,11 @@ pub fn renew_script() -> PathBuf {
     if std::fs::read_to_string(&path).ok().as_deref() != Some(RENEW_SCRIPT) {
         let _ = std::fs::create_dir_all(music_dir());
         let _ = std::fs::write(&path, RENEW_SCRIPT);
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        }
     }
     path
 }
