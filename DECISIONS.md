@@ -103,6 +103,20 @@ Fragua runs, and Brave tab ids overflow AppleScript integers, so tabs are matche
 as text. Moving a host from /etc/hosts to Brave releases it from the hosts file at once (it stays
 blocked); Brave lists have no 24 h removal delay.
 
+## D16 — SSH terminals survive network changes (tmux + reconnect)
+A dropped connection (Wi-Fi change, sleep, VPN) used to kill the SSH tab and whatever ran in
+it. Now the remote shell runs in a tmux session named after the tab (`fragua-…`, created or
+reattached with `tmux new-session -A`), so builds, servers and `claude` keep running on the
+server. When `ssh` exits with 255 (connection lost) the tab says "Reconnecting…" and runs the
+same command again after 1, 2, 4, 8, 16, then every 30 s, reattaching to the session; "Retry
+now" skips the wait. Keepalives (5 s × 3) notice a dead link in ~15 s. Guards: only after the
+session had been up ≥ 10 s (a wrong password or changed host key also exits 255 and must not
+loop), never for the shell's own exit (`exit`, detaching tmux), and it gives up after 30 min
+down. The retry is a timer that exists only while the tab is down: no polling (D8). Closing the
+tab on purpose ends its tmux session; a tab that ends by itself keeps it. Without tmux on the
+server the tab is a plain shell (with a one-line note) that still reconnects, losing its state.
+No mosh: it would need a second binary on both ends; tmux is usually there already.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

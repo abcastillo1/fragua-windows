@@ -263,6 +263,8 @@ pub struct TerminalSession {
     master_fd: i32,
     child_pid: u32,
     exited: bool,
+    /// What started this session, for spawn_again.
+    config: SessionConfig,
 }
 
 impl TerminalSession {
@@ -271,6 +273,8 @@ impl TerminalSession {
         dims: TermDims,
         palette: Palette,
     ) -> Result<(Self, UnboundedReceiver<Event>)> {
+        // Kept to start the same program again (spawn_again); restored output is one-off.
+        let again = SessionConfig { restore: None, ..config.clone() };
         let mut env = config.env;
         env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
         env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
@@ -340,9 +344,16 @@ impl TerminalSession {
                 master_fd,
                 child_pid,
                 exited: false,
+                config: again,
             },
             rx,
         ))
+    }
+
+    /// Start the same program again in a new session (same command, env, cwd and palette),
+    /// e.g. an `ssh` whose connection dropped.
+    pub fn spawn_again(&self) -> Result<(Self, UnboundedReceiver<Event>)> {
+        Self::spawn(self.config.clone(), self.dims, self.palette.clone())
     }
 
     /// Theme switch: later snapshots and OSC 4/10/11 color queries use the new palette.
@@ -1232,6 +1243,19 @@ mod tests {
         s.snapshot(&mut snap);
         let rows: Vec<String> = (0..4).map(|r| snap.row_text(r)).collect();
         assert_eq!(found, Some(PathBuf::from(r"C:\Users\x y")), "rows {rows:?} marks {:?}", snap.marks);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn spawn_again_runs_the_same_program() {
+        let (mut s, mut rx) = TerminalSession::spawn(cmd("echo again"), TermDims::new(40, 10, 8, 16), Palette::dark()).unwrap();
+        assert_eq!(run_until_exit(&mut s, &mut rx), Some(0));
+        let (mut s2, mut rx2) = s.spawn_again().unwrap();
+        assert_eq!(run_until_exit(&mut s2, &mut rx2), Some(0));
+        let mut snap = Snapshot::default();
+        s2.snapshot(&mut snap);
+        let rows: Vec<String> = (0..10).map(|r| snap.row_text(r)).collect();
+        assert!(rows.iter().any(|r| r.trim() == "again"), "{rows:?}");
     }
 
     #[test]
