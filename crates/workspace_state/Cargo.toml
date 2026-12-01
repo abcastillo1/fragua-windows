@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+platform = { path = "../platform" }
 serde.workspace = true
 toml.workspace = true
 anyhow.workspace = true

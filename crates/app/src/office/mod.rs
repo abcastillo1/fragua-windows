@@ -99,7 +99,7 @@ pub fn to_text(path: &Path) -> Res<String> {
 /// Write the git attributes file that routes Office files through our textconv, keeping the
 /// user's global attributes. Returns its path.
 pub fn install_git_textconv() -> Option<std::path::PathBuf> {
-    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let home = platform::home_dir();
     let dir = home.join("Library/Application Support/juan-terminal");
     std::fs::create_dir_all(&dir).ok()?;
     let user = std::process::Command::new("git").args(["config", "--global", "core.attributesFile"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());

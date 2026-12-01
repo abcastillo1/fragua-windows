@@ -527,7 +527,7 @@ impl TagsPanel {
             let url = if matches!(release, Some(Some(_))) { format!("{web}/releases/tag/{name}") } else { format!("{web}/tree/{name}") };
             actions = actions.child(icon_action(SharedString::from(format!("tag-web-{ix}-{name}")), "icons/external.svg", "Abrir en GitHub").on_click(move |_: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                let _ = Command::new("open").arg(&url).spawn();
+                platform::open(&url);
             }));
         }
         {

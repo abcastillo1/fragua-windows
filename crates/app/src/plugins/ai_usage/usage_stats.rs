@@ -93,7 +93,7 @@ fn cache_path() -> PathBuf {
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    platform::home_dir()
 }
 
 fn codex_dir() -> PathBuf {

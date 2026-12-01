@@ -66,7 +66,7 @@ fn icon_path_for(app: &Path) -> PathBuf {
 
 /// Installed applications (cheap directory listing; run on every open so new installs show).
 fn scan_apps() -> Vec<AppEntry> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = platform::home_dir();
     let dirs = [
         PathBuf::from("/Applications"),
         PathBuf::from("/Applications/Utilities"),
@@ -1639,7 +1639,7 @@ pub fn open_music(cx: &mut App) {
 
 fn run(pick: Pick, cx: &mut App) {
     let open = |arg: &std::ffi::OsStr| {
-        let _ = std::process::Command::new("/usr/bin/open").arg(arg).spawn();
+        platform::open(arg);
     };
     match pick {
         Pick::Open(u) => open(u.as_ref()),

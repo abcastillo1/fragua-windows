@@ -7683,6 +7683,7 @@ dependencies = [
  "futures",
  "image",
  "log",
+ "platform",
  "rusqlite",
  "serde",
  "serde_json",
@@ -8317,6 +8318,7 @@ name = "workspace_state"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "platform",
  "serde",
  "toml 0.8.23",
 ]

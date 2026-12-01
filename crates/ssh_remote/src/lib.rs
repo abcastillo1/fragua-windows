@@ -18,7 +18,7 @@ use workspace_state::SshServer;
 
 /// Where ControlMaster sockets live. Kept short: macOS limits socket paths to 104 bytes.
 pub fn control_dir() -> PathBuf {
-    let d = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".ssh/jt-cm");
+    let d = platform::home_dir().join(".ssh/jt-cm");
     let _ = std::fs::create_dir_all(&d);
     #[cfg(unix)]
     {

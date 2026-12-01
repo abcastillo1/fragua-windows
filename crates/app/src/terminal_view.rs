@@ -1334,7 +1334,7 @@ pub(crate) fn resolve_path(t: &str, cwd: Option<&Path>) -> Option<(PathBuf, Opti
             continue;
         }
         let path = if let Some(rest) = p.strip_prefix("~/") {
-            PathBuf::from(std::env::var_os("HOME")?).join(rest)
+            platform::home_dir().join(rest)
         } else if p.starts_with('/') {
             PathBuf::from(p)
         } else {

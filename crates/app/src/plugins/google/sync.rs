@@ -347,7 +347,7 @@ pub fn mail_url(thread: &str) -> String {
 
 /// Open a URL in the default browser.
 pub fn open(url: &str) {
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    platform::open(url);
 }
 
 #[cfg(test)]

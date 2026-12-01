@@ -734,7 +734,7 @@ impl ActionsPanel {
         };
         actions = actions.child(icon_action(SharedString::from(format!("fjob-web-{jid}")), "icons/external.svg", "Abrir en GitHub").on_click(move |_: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            let _ = Command::new("open").arg(&url).spawn();
+            platform::open(&url);
         }));
         div()
             .id(SharedString::from(format!("fjob-{jid}")))
@@ -811,7 +811,7 @@ impl ActionsPanel {
         }
         actions = actions.child(icon_action(SharedString::from(format!("run-web-{id}")), "icons/external.svg", "Abrir en GitHub").on_click(move |_: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            let _ = Command::new("open").arg(&url).spawn();
+            platform::open(&url);
         }));
         let row = div()
             .id(SharedString::from(format!("run-{id}")))

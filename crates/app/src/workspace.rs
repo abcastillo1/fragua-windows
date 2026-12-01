@@ -804,7 +804,7 @@ impl Workspace {
     /// Claude Code terminal that starts with `prompt_file`, in `project` (already active here)
     /// or in the home folder.
     fn open_brave_ask(&mut self, project: Option<String>, prompt_file: PathBuf, model: String, window: &mut Window, cx: &mut Context<Self>) {
-        let mut cwd = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let mut cwd = platform::home_dir();
         let (mut add_dirs, mut mcp_config, mut project_name) = (Vec::new(), None, None);
         if let Some(p) = project.as_deref().and_then(|id| self.state.project(id)) {
             if let Some(dir) = p.default_cwd() {
@@ -868,7 +868,7 @@ impl Workspace {
     /// `program`: run this instead of the login shell (e.g. `ssh user@host`).
     fn spawn_terminal_with(&mut self, cwd: Option<PathBuf>, repository: Option<String>, program: Option<(String, Vec<String>)>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
         let key = self.active_key();
-        let cwd = cwd.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        let cwd = cwd.or_else(|| Some(platform::home_dir()));
         let mut env = crate::shell_integration::env_for_shell();
         let jt_id = format!("t{}-{}", std::process::id(), self.next_terminal_id);
         self.next_terminal_id += 1;
@@ -2135,7 +2135,7 @@ impl Workspace {
         let dir = self
             .active_project()
             .and_then(|p| p.root.clone().or_else(|| p.repositories.first().map(|r| r.path.clone())))
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents")))
+            .or_else(|| Some(platform::home_dir().join("Documents")))
             .unwrap_or_default();
         let name = match ext {
             "docx" => "Document.docx",
@@ -2284,7 +2284,7 @@ impl Workspace {
         let dir = self
             .active_project()
             .and_then(|p| p.root.clone().or_else(|| p.repositories.first().map(|r| r.path.clone())))
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(|| Some(platform::home_dir()))
             .unwrap_or_else(|| PathBuf::from("/"));
         let rx = cx.prompt_for_new_path(&dir, Some("untitled.txt"));
         cx.spawn_in(window, async move |this, cx| {
@@ -3039,11 +3039,11 @@ impl Workspace {
             let p = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { std::process::Command::new("/usr/bin/trash").arg(&p).output() })
+                .spawn(async move { platform::trash(&p) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(out) if out.status.success() => {
+                    Ok(()) => {
                         // Close editors for trashed files (unsaved changes there are discarded).
                         let doomed: Vec<Entity<EditorView>> = this
                             .editors
@@ -3061,7 +3061,6 @@ impl Workspace {
                             gp.update(cx, |g, cx| g.refresh_all(cx));
                         }
                     }
-                    Ok(out) => this.error = Some(format!("Could not move to Trash: {}", String::from_utf8_lossy(&out.stderr).trim()).into()),
                     Err(e) => this.error = Some(format!("Could not move to Trash: {e}").into()),
                 }
                 cx.notify();
@@ -3303,7 +3302,7 @@ impl Workspace {
         };
         let shown = target
             .to_string_lossy()
-            .replace(&std::env::var("HOME").unwrap_or_default(), "~");
+            .replace(&*platform::home_dir().to_string_lossy(), "~");
         Some(
             div()
                 .id("name-backdrop")
@@ -5244,6 +5243,17 @@ fn scrollback_file(id: &str) -> PathBuf {
 /// otherwise the same executable).
 fn relaunch_app() {
     let Ok(exe) = std::env::current_exe() else { return };
+    #[cfg(windows)]
+    {
+        // Wait ~1 s for this process to exit, then start a new one, without a console window.
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/C ping -n 2 127.0.0.1 >NUL & start \"\" \"");
+        arg.push(exe.as_os_str());
+        arg.push("\"");
+        let _ = std::process::Command::new("cmd.exe").raw_arg(arg).creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        return;
+    }
+    #[allow(unreachable_code)]
     let path = exe.to_string_lossy().to_string();
     let q = |p: &str| format!("'{}'", p.replace('\'', "'\\''"));
     let cmd = match path.find(".app/Contents/MacOS/") {

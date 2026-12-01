@@ -32,7 +32,7 @@ pub struct Group {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    platform::home_dir()
 }
 
 fn state_file() -> PathBuf {

@@ -1487,11 +1487,7 @@ fn save_history(history: &[Track]) {
 }
 
 fn ytdlp() -> Option<PathBuf> {
-    let path = std::env::var("PATH").unwrap_or_default();
-    path.split(':')
-        .map(|d| Path::new(d).join("yt-dlp"))
-        .chain(["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"].map(PathBuf::from))
-        .find(|p| p.is_file())
+    code_quality::which("yt-dlp").or_else(|| ["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"].map(PathBuf::from).into_iter().find(|p| p.is_file()))
 }
 
 fn run_ytdlp(args: &[&str]) -> Result<String, String> {
@@ -2139,7 +2135,7 @@ pub fn brain_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("JUAN_BRAIN_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = platform::home_dir();
     home.join("Desktop/repositories/personal brain")
 }
 

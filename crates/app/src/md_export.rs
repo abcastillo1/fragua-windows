@@ -33,7 +33,7 @@ pub struct Branding {
 }
 
 fn settings_path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = platform::home_dir();
     home.join("Library/Application Support/juan-terminal/pdf-branding.json")
 }
 
@@ -148,7 +148,7 @@ input[type=checkbox] {{ margin-right: 5pt; }}
 }
 
 fn browser() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = platform::home_dir();
     let apps = [
         // Brave's headless print hangs; it's the last resort.
         "Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -400,8 +400,8 @@ mod stamp {
     }
 
     fn today() -> String {
-        let out = std::process::Command::new("date").arg("+%Y-%m-%d").output().ok();
-        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+        let t = platform::local_time(platform::now_secs());
+        format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
     }
 }
 #[cfg(not(target_os = "macos"))]

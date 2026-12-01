@@ -216,7 +216,7 @@ pub fn sidebar_card(_cx: &App) -> Option<gpui::AnyElement> {
             Some((
                 "Ver log",
                 Box::new(|| {
-                    let _ = Command::new("open").arg("-e").arg(log_path()).spawn();
+                    platform::open_text(&log_path());
                 }),
             )),
             false,

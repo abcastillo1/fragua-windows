@@ -16,7 +16,7 @@ fn find_model() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("WHISPER_MODEL").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
-    let home = PathBuf::from(std::env::var("HOME").ok()?);
+    let home = platform::home_dir();
     let dirs = [home.join(".cache/whisper"), home.join(".whisper"), PathBuf::from("/opt/homebrew/share/whisper-cpp/models")];
     // Preference order: good Spanish quality at a few seconds per note.
     let names = ["ggml-small.bin", "ggml-medium.bin", "ggml-large-v3-turbo.bin", "ggml-large-v3.bin", "ggml-base.bin", "ggml-tiny.bin"];

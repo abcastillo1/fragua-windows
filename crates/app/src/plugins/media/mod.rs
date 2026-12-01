@@ -102,7 +102,7 @@ impl Render for MediaConfig {
                     .child(button("media-folder", "icons/finder.svg", "Abrir carpeta").on_click(|_, _, _| {
                         let dir = music::music_dir();
                         let _ = std::fs::create_dir_all(&dir);
-                        let _ = std::process::Command::new("/usr/bin/open").arg(dir).spawn();
+                        platform::open(dir);
                     })),
             )
             .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Borrar descargas conserva lo que está en Ver después."))

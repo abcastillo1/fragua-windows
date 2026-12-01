@@ -11,4 +11,4 @@ description = "OS-specific helpers (processes, file permissions) behind one cros
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time"] }
+windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security_Credentials", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_NetworkManagement_IpHelper"] }

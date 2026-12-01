@@ -135,10 +135,12 @@ impl Workspace {
         // Fragua's look for Claude Code (a mod loaded with --plugin-dir semantics); any
         // folders the user already lists stay.
         if let Some(dir) = claude_mod_dir() {
+            // A path list: `:`-separated on Unix, `;` on Windows (drive letters have colons).
+            let sep = if cfg!(windows) { ';' } else { ':' };
             let mut dirs = std::env::var("CLAUDE_CODE_PLUGIN_DIRS").unwrap_or_default();
-            if !dirs.split(':').any(|d| d == dir) {
+            if !dirs.split(sep).any(|d| d == dir) {
                 if !dirs.is_empty() {
-                    dirs.push(':');
+                    dirs.push(sep);
                 }
                 dirs.push_str(&dir);
             }

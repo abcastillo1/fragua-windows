@@ -21,7 +21,7 @@ pub fn encode_dir(cwd: &Path) -> String {
 pub fn projects_dir() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d).join("projects"),
-        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude/projects"),
+        _ => platform::home_dir().join(".claude/projects"),
     }
 }
 
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn lists_real_sessions_if_present() {
         // Smoke test on this machine's data: must not panic, newest first.
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let home = platform::home_dir();
         let s = list_sessions(&home.join("Desktop/repositories/blokay/blokay"), 5);
         for w in s.windows(2) {
             assert!(w[0].modified >= w[1].modified);

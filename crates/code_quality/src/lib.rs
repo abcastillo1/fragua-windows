@@ -69,11 +69,16 @@ pub fn find_config(tool: Tool, dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")?
-        .to_string_lossy()
-        .split(':')
-        .map(|d| Path::new(d).join(name))
-        .find(|p| p.is_file())
+    // split_paths: `:` on Unix, `;` on Windows (where `C:\…` contains a colon).
+    let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
+    // Windows: `npm i -g` installs `claude.cmd`, binaries are `.exe`.
+    let names: Vec<String> = if cfg!(windows) && Path::new(name).extension().is_none() {
+        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        exts.split(';').filter(|e| !e.is_empty()).map(|e| format!("{name}{}", e.to_ascii_lowercase())).collect()
+    } else {
+        vec![name.to_string()]
+    };
+    dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
 }
 
 fn version(bin: &Path) -> Option<String> {

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::Command;
 use std::time::Duration;
 
@@ -38,12 +39,14 @@ pub fn app_name(exe: &str, fallback: &str) -> String {
         let head = &exe[..i];
         return head.rsplit('/').next().unwrap_or(head).to_string();
     }
-    let base = exe.rsplit('/').next().unwrap_or(exe);
+    let base = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    let base = base.strip_suffix(".exe").unwrap_or(base);
     // Some CLIs (claude) report their version as the process name; prefer the executable.
     if base.is_empty() || base.chars().all(|c| c.is_ascii_digit() || c == '.') { fallback.to_string() } else { base.to_string() }
 }
 
 /// pid → (ppid, exe) for every process.
+#[cfg(not(windows))]
 fn process_table() -> HashMap<i32, (i32, String)> {
     let mut t = HashMap::new();
     if let Ok(o) = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,ppid=,comm="]).output() {
@@ -59,6 +62,17 @@ fn process_table() -> HashMap<i32, (i32, String)> {
         }
     }
     t
+}
+#[cfg(windows)]
+/// pid → (ppid, exe) for every process (exe: full path when readable, else the file name).
+fn process_table() -> HashMap<i32, (i32, String)> {
+    platform::processes()
+        .into_iter()
+        .map(|(pid, ppid, name)| {
+            let exe = platform::process_exe(pid).map(|p| p.to_string_lossy().into_owned()).unwrap_or(name);
+            (pid as i32, (ppid as i32, exe))
+        })
+        .collect()
 }
 
 fn descends_from(pid: i32, ancestor: i32, table: &HashMap<i32, (i32, String)>) -> bool {
@@ -114,6 +128,7 @@ pub fn parse_lsof(out: &str) -> BTreeMap<i32, (String, Vec<(u16, String)>)> {
 
 fn is_system(command: &str) -> bool {
     ["/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/"].iter().any(|p| command.starts_with(p))
+        || command.to_ascii_lowercase().starts_with(r"c:\windows\")
 }
 
 pub fn scan() -> anyhow::Result<Vec<Listener>> {
@@ -121,6 +136,7 @@ pub fn scan() -> anyhow::Result<Vec<Listener>> {
 }
 
 /// `app_pid`: the Fragua process whose descendants count as "ours".
+#[cfg(not(windows))]
 pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
     let out = Command::new("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output()?;
     // lsof exits 1 when nothing matches.
@@ -161,6 +177,37 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
             let first = command.split_whitespace().next().unwrap_or(&name).rsplit('/').next().unwrap_or(&name).to_string();
             let app = app_name(&exe, &first);
             Listener { pid, system: is_system(&exe) || is_system(&command), ours: descends_from(pid, me, &table), app, exe, name, command, cwd: cwds.remove(&pid), ports }
+        })
+        .collect();
+    v.sort_by_key(|l| (!l.ours, l.system, l.ports.first().map(|p| p.0).unwrap_or(0)));
+    Ok(v)
+}
+#[cfg(windows)]
+/// `app_pid`: the Fragua process whose descendants count as "ours". Windows: IP Helper table +
+/// Toolhelp snapshot. No command lines or working folders (reading them needs another
+/// process's PEB), so `command` is the executable path.
+pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
+    let mut map: BTreeMap<i32, Vec<(u16, String)>> = BTreeMap::new();
+    for (pid, port, addr) in platform::tcp_listeners() {
+        let e = map.entry(pid as i32).or_default();
+        if !e.iter().any(|(p, _)| *p == port) {
+            e.push((port, addr));
+        }
+    }
+    if map.is_empty() {
+        return Ok(Vec::new());
+    }
+    let table = process_table();
+    let mut v: Vec<Listener> = map
+        .into_iter()
+        .map(|(pid, mut ports)| {
+            ports.sort();
+            let exe = table.get(&pid).map(|(_, e)| e.clone()).unwrap_or_default();
+            let name = exe.rsplit([92 as char, 47 as char]).next().unwrap_or(&exe).trim_end_matches(".exe").to_string();
+            let app = app_name(&exe, &name);
+            // pid 0/4 (System) and services we can't open have no readable path.
+            let system = pid <= 4 || is_system(&exe) || !exe.contains(92 as char);
+            Listener { pid, system, ours: descends_from(pid, app_pid, &table), app, exe: exe.clone(), name, command: exe, cwd: None, ports }
         })
         .collect();
     v.sort_by_key(|l| (!l.ours, l.system, l.ports.first().map(|p| p.0).unwrap_or(0)));
@@ -431,7 +478,7 @@ fn kill_all_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
 
 impl Render for PortsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = platform::home_dir();
         // Listeners already shown as dev servers (with Stop) aren't repeated here.
         let ours: Vec<Listener> = self.listeners.iter().filter(|l| l.ours && !(!l.ports.is_empty() && l.ports.iter().all(|p| self.hide_ports.contains(&p.0)))).cloned().collect();
         let others: Vec<Listener> = self.listeners.iter().filter(|l| !l.ours && !l.system).cloned().collect();
@@ -540,8 +587,18 @@ mod tests {
         assert_eq!(short_command("/opt/homebrew/bin/node /Users/x/app/node_modules/.bin/vite", Path::new("/Users/x")), "node ~/app/node_modules/.bin/vite");
     }
 
+    /// A child process that listens on a random loopback port for 30 s.
+    fn listener_child() -> std::process::Child {
+        #[cfg(not(windows))]
+        return Command::new("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
+        #[cfg(windows)]
+        return std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "$l=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0);$l.Start();Start-Sleep 30"])
+            .spawn()
+            .unwrap();
+    }
+
     #[test]
-    #[cfg_attr(windows, ignore = "scan() uses lsof; Windows needs netstat -ano / GetExtendedTcpTable")]
     fn scan_finds_a_real_listener_and_kill_works() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -549,9 +606,9 @@ mod tests {
         let me = std::process::id() as i32;
         assert!(found.iter().any(|x| x.pid == me && x.ports.iter().any(|p| p.0 == port)), "port {port} not found");
         // A child of this process counts as "ours".
-        let mut child = Command::new("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
+        let mut child = listener_child();
         let cpid = child.id() as i32;
-        let ok = (0..50).any(|_| {
+        let ok = (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
             scan().unwrap().iter().any(|x| x.pid == cpid && x.ours)
         });
@@ -559,7 +616,7 @@ mod tests {
         kill(child.id() as i32).unwrap();
         let _ = child.wait();
         // Kill a child that listens.
-        let mut child = Command::new("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
+        let mut child = listener_child();
         std::thread::sleep(Duration::from_millis(500));
         kill(child.id() as i32).unwrap();
         assert!(child.wait().is_ok());
@@ -572,7 +629,7 @@ pub fn dev_servers_report(app_pid: i32, roots: &[(String, PathBuf)]) -> String {
         Ok(l) => l,
         Err(e) => return format!("Could not list ports: {e:#}"),
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = platform::home_dir();
     let project_of = |cwd: &Option<PathBuf>| {
         let cwd = cwd.as_ref()?;
         roots.iter().filter(|(_, p)| cwd.starts_with(p)).max_by_key(|(_, p)| p.as_os_str().len()).map(|(n, _)| n.clone())

@@ -276,27 +276,16 @@ pub fn save_accounts(accounts: &[Account]) -> Result<()> {
 }
 
 pub fn store_secret(id: &str, secret: &[u8]) -> Result<()> {
-    let out = Command::new("/usr/bin/security")
-        .args(["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", id, "-l", "Fragua 2FA", "-w", &base32_encode(secret)])
-        .stdin(Stdio::null())
-        .output()
-        .context("Couldn't run security")?;
-    if !out.status.success() {
-        bail!("Keychain: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
+    platform::secret_set(KEYCHAIN_SERVICE, id, "Fragua 2FA", &base32_encode(secret)).map_err(|e| anyhow::anyhow!("Keychain: {e}"))
 }
 
 pub fn load_secret(id: &str) -> Result<Vec<u8>> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id, "-w"]).stdin(Stdio::null()).output().context("Couldn't run security")?;
-    if !out.status.success() {
-        bail!("Secret not found in the Keychain");
-    }
-    base32_decode(String::from_utf8_lossy(&out.stdout).trim())
+    let Some(s) = platform::secret_get(KEYCHAIN_SERVICE, id) else { bail!("Secret not found in the Keychain") };
+    base32_decode(&s)
 }
 
 pub fn delete_secret(id: &str) {
-    let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id]).stdin(Stdio::null()).output();
+    platform::secret_delete(KEYCHAIN_SERVICE, id);
 }
 
 #[cfg(test)]

@@ -215,20 +215,18 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
-/// Windows has no "foreground process group" for a console: the closest equivalent is the
-/// most deeply nested descendant of the shell (`powershell` → `node` → `claude`), newest first
-/// on ties. Console hosts (`conhost`, `OpenConsole`) are skipped. Returns its pid and exe path.
+/// Every process as (pid, parent pid, exe file name), from a Toolhelp snapshot.
 #[cfg(windows)]
-pub fn deepest_descendant(root: u32) -> Option<(u32, std::path::PathBuf)> {
+pub fn processes() -> Vec<(u32, u32, String)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 
-    let mut procs: Vec<(u32, u32, String)> = Vec::new(); // (pid, parent, exe name)
+    let mut procs = Vec::new();
     // SAFETY: snapshot handle checked and closed; entry has dwSize set as the API requires.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return None;
+            return procs;
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
@@ -240,6 +238,62 @@ pub fn deepest_descendant(root: u32) -> Option<(u32, std::path::PathBuf)> {
         }
         CloseHandle(snap);
     }
+    procs
+}
+
+/// TCP sockets in LISTEN state as (owning pid, port, local address), IPv4 and IPv6.
+/// Uses the IP Helper API (netstat's output is localised, so it can't be parsed reliably).
+#[cfg(windows)]
+pub fn tcp_listeners() -> Vec<(u32, u16, String)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID};
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+    const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
+
+    // Returns the raw table (u32 count followed by rows), growing the buffer as asked.
+    fn table(family: u32) -> Option<Vec<u32>> {
+        let mut size = 0u32;
+        for _ in 0..4 {
+            let mut buf = vec![0u32; (size as usize).div_ceil(4).max(1)];
+            // SAFETY: buf holds `size` bytes (rounded up to u32s).
+            let r = unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            match r {
+                0 => return Some(buf),
+                122 => continue, // ERROR_INSUFFICIENT_BUFFER: size now holds what's needed
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    let mut out = Vec::new();
+    if let Some(buf) = table(AF_INET) {
+        let n = buf[0] as usize;
+        // SAFETY: rows follow the count, and the API wrote exactly n of them.
+        let rows = unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1) as *const MIB_TCPROW_OWNER_PID, n) };
+        for r in rows {
+            let addr = std::net::Ipv4Addr::from(r.dwLocalAddr.to_ne_bytes());
+            out.push((r.dwOwningPid, u16::from_be(r.dwLocalPort as u16), addr.to_string()));
+        }
+    }
+    if let Some(buf) = table(AF_INET6) {
+        let n = buf[0] as usize;
+        // SAFETY: as above.
+        let rows = unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1) as *const MIB_TCP6ROW_OWNER_PID, n) };
+        for r in rows {
+            let addr = std::net::Ipv6Addr::from(r.ucLocalAddr);
+            out.push((r.dwOwningPid, u16::from_be(r.dwLocalPort as u16), format!("[{addr}]")));
+        }
+    }
+    out
+}
+
+/// Windows has no "foreground process group" for a console: the closest equivalent is the
+/// most deeply nested descendant of the shell (`powershell` → `node` → `claude`), newest first
+/// on ties. Console hosts (`conhost`, `OpenConsole`) are skipped. Returns its pid and exe path.
+#[cfg(windows)]
+pub fn deepest_descendant(root: u32) -> Option<(u32, std::path::PathBuf)> {
+    let procs = processes(); // (pid, parent, exe name)
     let host = |name: &str| name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe");
     // Breadth-first walk; the last pid reached at the greatest depth wins (pids grow over time
     // only loosely on Windows, so "last seen in the snapshot" is the tie-break).
@@ -282,11 +336,266 @@ pub fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Open a file, folder or URL with its default app (Finder/Explorer for folders, the browser
+/// for links). Fire-and-forget.
+pub fn open(target: impl AsRef<std::ffi::OsStr>) {
+    let target = target.as_ref();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("/usr/bin/open").arg(target).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(target).spawn();
+    #[cfg(windows)]
+    shell_execute("open", target);
+}
+
+/// Open a text file in a plain text editor (TextEdit / Notepad).
+pub fn open_text(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("/usr/bin/open").arg("-e").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(path).spawn();
+    #[cfg(windows)]
+    let _ = Command::new("notepad.exe").arg(path).spawn();
+}
+
+/// Show a file selected in its folder (Finder / Explorer).
+pub fn reveal(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
+    #[cfg(windows)]
+    {
+        // explorer parses its own command line: `/select,"C:\a b\c.txt"` must be one raw arg.
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(path.as_os_str());
+        arg.push("\"");
+        let _ = Command::new("explorer.exe").raw_arg(arg).spawn();
+    }
+}
+
+#[cfg(windows)]
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn shell_execute(verb: &str, target: &std::ffi::OsStr) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let (verb, target) = (wide(verb.as_ref()), wide(target));
+    // SAFETY: NUL-terminated wide strings that outlive the call.
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// Put the file itself on the clipboard (pastes as a file in Finder / Explorer, mail, chats).
+pub fn copy_file_to_clipboard(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let p = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        Command::new("/usr/bin/osascript").args(["-e", &format!("set the clipboard to (POSIX file \"{p}\")")]).status().is_ok_and(|s| s.success())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = path;
+        false
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
+        use windows_sys::Win32::UI::Shell::DROPFILES;
+        const CF_HDROP: u32 = 15;
+        let Ok(abs) = std::path::absolute(path) else { return false };
+        let mut list = wide(abs.as_os_str());
+        list.push(0); // file list ends with an empty string
+        let header = std::mem::size_of::<DROPFILES>();
+        let bytes = header + list.len() * 2;
+        // SAFETY: the global block is sized for header + list; ownership passes to the
+        // clipboard on success, otherwise it is freed here.
+        unsafe {
+            let h = GlobalAlloc(GHND, bytes);
+            if h.is_null() {
+                return false;
+            }
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                GlobalFree(h);
+                return false;
+            }
+            let df = p as *mut DROPFILES;
+            (*df).pFiles = header as u32;
+            (*df).fWide = 1;
+            std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, p.add(header), list.len() * 2);
+            GlobalUnlock(h);
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                GlobalFree(h);
+                return false;
+            }
+            EmptyClipboard();
+            let ok = !SetClipboardData(CF_HDROP, h as _).is_null();
+            CloseClipboard();
+            if !ok {
+                GlobalFree(h);
+            }
+            ok
+        }
+    }
+}
+
+/// Move a file or folder to the Trash / Recycle Bin (recoverable).
+pub fn trash(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = if Path::new("/usr/bin/trash").exists() {
+            Command::new("/usr/bin/trash").arg(path).output()?
+        } else {
+            let p = path.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+            Command::new("/usr/bin/osascript").args(["-e", &format!("tell application \"Finder\" to delete POSIX file \"{p}\"")]).output()?
+        };
+        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = Command::new("gio").arg("trash").arg(path).output()?;
+        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+        if !path.exists() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} not found", path.display())));
+        }
+        // SHFileOperation wants an absolute path, double-NUL terminated.
+        let abs = std::path::absolute(path)?;
+        let mut from = wide(abs.as_os_str());
+        from.push(0);
+        // SAFETY: struct zero-initialised, pFrom valid for the call.
+        let r = unsafe {
+            let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+            op.wFunc = FO_DELETE;
+            op.pFrom = from.as_ptr();
+            op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+            let r = SHFileOperationW(&mut op);
+            if r == 0 && op.fAnyOperationsAborted != 0 { -1 } else { r }
+        };
+        if r == 0 { Ok(()) } else { Err(io::Error::other(format!("Recycle Bin operation failed ({r:#x})"))) }
+    }
+}
+
+/// Store a secret in the OS credential store (macOS Keychain / Windows Credential Manager),
+/// under `service` + `account`. `label` is what the user sees in Keychain Access.
+pub fn secret_set(service: &str, account: &str, label: &str, value: &str) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Stdio;
+        let out = Command::new("/usr/bin/security")
+            .args(["add-generic-password", "-U", "-s", service, "-a", account, "-l", label, "-w", value])
+            .stdin(Stdio::null())
+            .output()?;
+        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Credentials::{CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW};
+        let target = wide(format!("{service}:{account}").as_ref());
+        let user = wide(account.as_ref());
+        let comment = wide(label.as_ref());
+        let blob = value.as_bytes();
+        // SAFETY: every pointer refers to a local buffer alive for the call.
+        let ok = unsafe {
+            let mut c: CREDENTIALW = std::mem::zeroed();
+            c.Type = CRED_TYPE_GENERIC;
+            c.TargetName = target.as_ptr() as *mut u16;
+            c.UserName = user.as_ptr() as *mut u16;
+            c.Comment = comment.as_ptr() as *mut u16;
+            c.CredentialBlobSize = blob.len() as u32;
+            c.CredentialBlob = blob.as_ptr() as *mut u8;
+            // Per user (Credential Manager is per-user), kept across logons, not roamed.
+            c.Persist = CRED_PERSIST_LOCAL_MACHINE;
+            CredWriteW(&c, 0) != 0
+        };
+        if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (service, account, label, value);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no credential store on this OS yet"))
+    }
+}
+
+/// Read a secret stored with [`secret_set`].
+pub fn secret_get(service: &str, account: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Stdio;
+        let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", service, "-a", account, "-w"]).stdin(Stdio::null()).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
+        let target = wide(format!("{service}:{account}").as_ref());
+        // SAFETY: CredReadW allocates the struct; read its blob, then free it.
+        unsafe {
+            let mut c: *mut CREDENTIALW = std::ptr::null_mut();
+            if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut c) == 0 || c.is_null() {
+                return None;
+            }
+            let blob = std::slice::from_raw_parts((*c).CredentialBlob, (*c).CredentialBlobSize as usize);
+            let v = String::from_utf8(blob.to_vec()).ok();
+            CredFree(c as *const std::ffi::c_void);
+            v.filter(|s| !s.is_empty())
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (service, account);
+        None
+    }
+}
+
+/// Delete a secret stored with [`secret_set`] (no error if it isn't there).
+pub fn secret_delete(service: &str, account: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Stdio;
+        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", service, "-a", account]).stdin(Stdio::null()).output();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+        let target = wide(format!("{service}:{account}").as_ref());
+        // SAFETY: NUL-terminated wide string.
+        unsafe {
+            CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = (service, account);
+}
+
 /// The user's home folder (`$HOME` on Unix, the profile folder on Windows, where `HOME` is
 /// usually unset when the app is opened from Explorer).
 pub fn home_dir() -> std::path::PathBuf {
     #[allow(deprecated)] // Correct on every platform since Rust 1.86.
     std::env::home_dir().unwrap_or_default()
+}
+
+/// Per-user application data folder: `~/Library/Application Support` (macOS), `%APPDATA%`
+/// (Windows), `$XDG_DATA_HOME` or `~/.local/share` (other Unix).
+pub fn data_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    return home_dir().join("Library/Application Support");
+    #[cfg(windows)]
+    return std::env::var_os("APPDATA").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home_dir().join("AppData").join("Roaming"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home_dir().join(".local/share"));
 }
 
 /// Fill `buf` from the OS CSPRNG. Fails instead of leaving zeros (tokens must never be guessable).
@@ -412,6 +721,43 @@ mod tests {
         kill(pid);
         let _ = child.wait();
         assert!(!process_alive(pid));
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn secret_roundtrip() {
+        let account = format!("test-{}", std::process::id());
+        let service = "dev.fragua.platform-test";
+        secret_set(service, &account, "Fragua test", "s3cr3t é").unwrap();
+        assert_eq!(secret_get(service, &account).as_deref(), Some("s3cr3t é"));
+        secret_set(service, &account, "Fragua test", "other").unwrap();
+        assert_eq!(secret_get(service, &account).as_deref(), Some("other"));
+        secret_delete(service, &account);
+        assert_eq!(secret_get(service, &account), None);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn finds_own_listener() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let found = tcp_listeners();
+        assert!(found.iter().any(|(pid, p, a)| *pid == std::process::id() && *p == port && a == "127.0.0.1"), "{port} not in {found:?}");
+        let me = processes().into_iter().find(|p| p.0 == std::process::id()).expect("own process listed");
+        assert!(me.2.to_ascii_lowercase().ends_with(".exe"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn trash_moves_file_away() {
+        let dir = std::env::temp_dir().join(format!("platform-trash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("doomed file.txt");
+        std::fs::write(&f, b"x").unwrap();
+        trash(&f).unwrap();
+        assert!(!f.exists());
+        assert!(trash(&f).is_err(), "missing file is an error");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

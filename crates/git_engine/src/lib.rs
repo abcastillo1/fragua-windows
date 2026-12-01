@@ -745,6 +745,8 @@ mod tests {
         let g = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
         g(&["init", "-q", "-b", "main"]);
         g(&["config", "user.email", "t@example.com"]);
+        // A global core.autocrlf=true (common on Windows) would rewrite LF on checkout.
+        g(&["config", "core.autocrlf", "false"]);
         g(&["config", "user.name", "Test"]);
         g(&["config", "commit.gpgsign", "false"]);
         dir

@@ -287,8 +287,8 @@ pub fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("JUAN_TERMINAL_STATE_DIR") {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library/Application Support/juan-terminal")
+    // ~/Library/Application Support/juan-terminal on macOS, %APPDATA%\juan-terminal on Windows.
+    platform::data_dir().join("juan-terminal")
 }
 
 pub struct StateStore {

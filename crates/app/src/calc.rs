@@ -307,7 +307,7 @@ fn now() -> u64 {
 }
 
 fn cache_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = platform::home_dir().to_string_lossy().into_owned();
     PathBuf::from(home).join("Library/Application Support/juan-terminal/fx-rates.json")
 }
 

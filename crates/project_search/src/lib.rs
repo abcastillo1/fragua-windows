@@ -90,6 +90,9 @@ fn walk(root: &Root, dir: &Path, depth: usize, out: &mut Vec<IndexedFile>) {
                 continue;
             }
             let rel = path.strip_prefix(&root.path).unwrap_or(&path).to_string_lossy().into_owned();
+            // Same `/` separator as the git listing on every OS.
+            #[cfg(windows)]
+            let rel = rel.replace('\\', "/");
             out.push(IndexedFile { display: format!("{}/{}", root.label, rel), path });
         }
     }

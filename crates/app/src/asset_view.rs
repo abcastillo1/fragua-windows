@@ -731,8 +731,7 @@ impl AssetView {
         }
         // The file itself (pastes as a file in Finder, Mail, WhatsApp…).
         list = list.child(item("asset-m-copy-file", "Copiar archivo").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            let p = this.path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-            let _ = std::process::Command::new("osascript").args(["-e", &format!("set the clipboard to (POSIX file \"{p}\")")]).spawn();
+            platform::copy_file_to_clipboard(&this.path);
             close(this, cx);
         })));
         list = list.child(item("asset-m-copy-path", "Copiar ruta").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

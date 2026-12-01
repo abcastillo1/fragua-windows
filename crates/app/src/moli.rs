@@ -25,7 +25,7 @@ pub const SKILL_INFO: &[(&str, &str)] = &[
 ];
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    platform::home_dir()
 }
 
 /// Same place the official installer uses, so the skills (which resolve `moli` from `PATH`, then
@@ -51,6 +51,9 @@ pub fn version(bin: &Path) -> Option<String> {
 }
 
 fn release_asset() -> Result<String> {
+    if !cfg!(target_os = "macos") {
+        bail!("installing Moli from Fragua is only available on macOS for now; see https://github.com/{REPO}");
+    }
     let arch = match std::env::consts::ARCH {
         "aarch64" => "aarch64",
         "x86_64" => "x86_64",
@@ -84,6 +87,7 @@ pub fn install() -> Result<PathBuf> {
         let found = find_file(&work, "moli").context("`moli` not found in the release archive")?;
         let dest = dir.join("moli");
         std::fs::rename(&found, &dest)?;
+        #[cfg(unix)]
         Command::new("chmod").arg("+x").arg(&dest).status()?;
         version(&dest).context("installed binary does not run")?;
         Ok(dest)

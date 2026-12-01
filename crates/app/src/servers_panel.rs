@@ -317,7 +317,7 @@ impl ServersPanel {
         };
         let key_s = get(&f.key, cx);
         let identity_file = (!key_s.is_empty()).then(|| {
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = platform::home_dir().to_string_lossy().into_owned();
             PathBuf::from(if let Some(r) = key_s.strip_prefix("~/") { format!("{home}/{r}") } else { key_s.clone() })
         });
         if let Some(k) = &identity_file {

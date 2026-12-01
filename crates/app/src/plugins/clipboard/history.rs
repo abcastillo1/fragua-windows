@@ -781,12 +781,12 @@ unsafe fn activate_pid(_pid: i32) {}
 
 /// Reveal in Finder.
 pub fn reveal(path: &Path) {
-    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+    platform::reveal(path);
 }
 
 /// Open with the default app (files) or browser (links).
 pub fn open(target: &str) {
-    let _ = std::process::Command::new("/usr/bin/open").arg(target).spawn();
+    platform::open(target);
 }
 
 /// "5 min", "2 h", "ayer"… (cards).

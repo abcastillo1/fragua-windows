@@ -98,7 +98,7 @@ pub fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("JUAN_TERMINAL_STATE_DIR") {
         return PathBuf::from(d).join("whatsapp");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let home = platform::home_dir().to_string_lossy().into_owned();
     PathBuf::from(home).join("Library/Application Support/juan-terminal/whatsapp")
 }
 

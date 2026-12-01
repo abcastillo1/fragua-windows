@@ -5,12 +5,11 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 
 const SERVICE: &str = "Fragua Google";
@@ -25,24 +24,15 @@ static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 fn keychain_set(account: &str, value: &str) -> Result<()> {
-    let out = Command::new("/usr/bin/security")
-        .args(["add-generic-password", "-U", "-s", SERVICE, "-a", account, "-l", "Fragua Google", "-w", value])
-        .stdin(Stdio::null())
-        .output()
-        .context("No se pudo ejecutar security")?;
-    if !out.status.success() {
-        bail!("Llavero: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
+    platform::secret_set(SERVICE, account, "Fragua Google", value).map_err(|e| anyhow::anyhow!("Llavero: {e}"))
 }
 
 fn keychain_get(account: &str) -> Option<String> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"]).stdin(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    platform::secret_get(SERVICE, account)
 }
 
 fn keychain_delete(account: &str) {
-    let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", SERVICE, "-a", account]).stdin(Stdio::null()).output();
+    platform::secret_delete(SERVICE, account);
 }
 
 fn state_file() -> std::path::PathBuf {
@@ -161,7 +151,7 @@ pub fn login() -> Result<String> {
         enc(&redirect),
         enc(SCOPES)
     );
-    let _ = Command::new("/usr/bin/open").arg(&url).spawn();
+    platform::open(&url);
     CANCEL.store(false, Ordering::Relaxed);
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(300);

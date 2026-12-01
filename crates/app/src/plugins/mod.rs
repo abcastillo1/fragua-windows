@@ -535,9 +535,7 @@ pub fn update(m: &Manifest) -> anyhow::Result<String> {
 /// Remove an external plugin: its folder goes to the Trash.
 pub fn uninstall(m: &Manifest) -> anyhow::Result<()> {
     let dir = m.dir.clone().ok_or_else(|| anyhow::anyhow!("Los plugins incluidos no se pueden quitar, solo desactivar"))?;
-    let script = format!("tell application \"Finder\" to delete POSIX file \"{}\"", dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
-    let out = std::process::Command::new("osascript").args(["-e", &script]).output()?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    platform::trash(&dir)?;
     let mut s = load();
     s.enabled.remove(&m.id);
     s.settings.remove(&m.id);
