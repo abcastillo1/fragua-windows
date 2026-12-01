@@ -158,3 +158,21 @@ fn saved_contact_name_beats_masked_chat_name() {
     assert!(whatsapp::store::phone_like("+57 300 000 0000"));
     assert!(!whatsapp::store::phone_like("Mi Amor 😍"));
 }
+
+#[test]
+fn mentions_show_names() {
+    let st = Store::open(&tmp()).unwrap();
+    let g = "120363000000000000@g.us";
+    st.set_meta("me_lid", "11111111111111");
+    st.set_meta("me_name", "Jose");
+    st.set_alias("22222222222222@lid", "573000000001@s.whatsapp.net");
+    st.set_contact_name("573000000001@s.whatsapp.net", "Ana");
+    st.set_push_name("33333333333333@lid", "Beto");
+    let text = "@11111111111111 y @22222222222222, mira @33333333333333 @44444444444444 a@55555555 @2pm";
+    st.insert_message(&NewMessage { chat: g.into(), id: "m1".into(), sender: "573000000001@s.whatsapp.net".into(), ts: 10, kind: Some(MsgKind::Text), text: text.into(), ..Default::default() });
+    let m = st.message(g, "m1").unwrap();
+    assert_eq!(m.text, "@Jose y @Ana, mira @Beto @44444444444444 a@55555555 @2pm");
+    let shown: Vec<(&str, bool)> = m.mentions.iter().map(|x| (&m.text[x.range.clone()], x.me)).collect();
+    assert_eq!(shown, vec![("@Jose", true), ("@Ana", false), ("@Beto", false), ("@44444444444444", false)]);
+    assert_eq!(st.chats()[0].last_text, m.text, "chat list shows names too");
+}
