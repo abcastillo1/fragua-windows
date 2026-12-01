@@ -23,6 +23,8 @@ pub enum ServersPanelEvent {
     OpenRemoteFile { server: SshServer, remote: String, local: PathBuf },
     RunDev(crate::ports::DevCommand),
     StopDev(PathBuf),
+    /// Show the (hidden) terminal a dev server runs in.
+    ShowDev(PathBuf),
 }
 
 #[derive(Default)]
@@ -196,7 +198,7 @@ impl ServersPanel {
         for (ix, d) in self.dev.iter().enumerate() {
             let running = self.dev_running.contains(&d.dir);
             let ports = self.dev_ports.get(&d.dir).cloned().unwrap_or_default();
-            let (run_cmd, stop_dir) = (d.clone(), d.dir.clone());
+            let (run_cmd, stop_dir, show_dir) = (d.clone(), d.dir.clone(), d.dir.clone());
             let mut right = div().flex().flex_none().items_center().gap(px(4.));
             for p in ports.iter().take(2) {
                 let port = *p;
@@ -204,7 +206,10 @@ impl ServersPanel {
                     chip(SharedString::from(format!("dev-port-{ix}-{port}")))
                         .font_family(theme::MONO_FONT)
                         .tooltip(move |_, cx| cx.new(|_| Tooltip("Open in browser")).into())
-                        .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}")))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&format!("http://localhost:{port}"))
+                        })
                         .child(format!(":{port}")),
                 );
             }
@@ -212,7 +217,10 @@ impl ServersPanel {
                 right = right.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("starting…"));
             }
             right = right.child(if running {
-                square_btn(("dev-stop", ix), "icons/action-stop.svg", "Stop", theme::TEXT_MUTED, 0x3a1f22, 0xf0b3b8).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::StopDev(stop_dir.clone()))))
+                square_btn(("dev-stop", ix), "icons/action-stop.svg", "Stop", theme::TEXT_MUTED, 0x3a1f22, 0xf0b3b8).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ServersPanelEvent::StopDev(stop_dir.clone()))
+                }))
             } else {
                 square_btn(("dev-run", ix), "icons/play.svg", "Run", theme::ADDED, 0x1d2b22, 0xa8d8a0).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::RunDev(run_cmd.clone()))))
             });
@@ -228,6 +236,11 @@ impl ServersPanel {
                     .mx(px(4.))
                     .rounded(px(5.))
                     .hover(|st| st.bg(theme::rgb(theme::HOVER)))
+                    .when(running, |row| {
+                        row.cursor_pointer()
+                            .tooltip(|_, cx| cx.new(|_| Tooltip("Show output")).into())
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ServersPanelEvent::ShowDev(show_dir.clone()))))
+                    })
                     .child(div().flex_none().size(px(7.)).rounded_full().bg(theme::rgb(if running { theme::ADDED } else { 0x3a3d44 })))
                     .child(
                         div()

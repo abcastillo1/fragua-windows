@@ -175,6 +175,8 @@ pub struct TerminalView {
     pub attention: Option<Attention>,
     /// Set when this tab runs a project dev script (Servers → Dev servers).
     pub dev_dir: Option<PathBuf>,
+    /// Kept running but left out of the tab bar (tab menu → Hide, dev servers).
+    pub hidden: bool,
     pub claude_status: Option<ClaudeStatus>,
     /// What Claude is doing here (hook events), for the sessions board.
     pub activity: crate::claude_board::ClaudeActivity,
@@ -268,6 +270,7 @@ impl TerminalView {
             jt_id,
             attention: None,
             dev_dir: None,
+            hidden: false,
             claude_status: None,
             activity: Default::default(),
             claude_menu: None,

@@ -80,6 +80,16 @@ pub fn import_login_env() -> &'static str {
 /// Safety net when the login-shell import fails (e.g. a cold `.zshrc` right after a reboot
 /// exceeds the time budget): append the usual user tool dirs that exist but are missing
 /// from PATH, so gh/git/node from Homebrew etc. are still found.
+/// Whether the Codex CLI (`codex`) is on PATH. Checked once, after the login env is imported.
+pub fn has_codex() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path).any(|dir| std::fs::metadata(dir.join("codex")).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    })
+}
+
 pub fn ensure_common_paths() {
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
