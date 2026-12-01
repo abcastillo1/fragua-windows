@@ -78,6 +78,7 @@ mod winmedia;
 #[cfg_attr(windows, path = "win/notify.rs")]
 #[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/notify.rs")]
 mod notify;
+mod window_frame;
 mod workspace;
 mod zoom_view;
 

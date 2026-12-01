@@ -117,7 +117,7 @@ fn clock_now() -> (i64, i64) {
 }
 
 const SCRATCH: &str = "";
-const TOP_BAR_HEIGHT: f32 = 38.;
+pub(crate) const TOP_BAR_HEIGHT: f32 = 38.;
 const ROW_HEIGHT: f32 = 28.;
 const MIN_SIDEBAR: f32 = 160.;
 const MAX_SIDEBAR: f32 = 520.;
@@ -4159,7 +4159,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .pl(px(80.))
+                    .pl(px(crate::window_frame::TRAFFIC_LIGHTS_INSET))
                     .pr(px(12.))
                     .overflow_hidden()
                     .on_click(|e: &ClickEvent, window, _| {
@@ -4202,11 +4202,12 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     // Anchored under the switcher (it starts right after the traffic lights).
-                                    this.project_menu = if this.project_menu.is_some() { None } else { Some(gpui::point(px(74.), px(TOP_BAR_HEIGHT))) };
+                                    this.project_menu = if this.project_menu.is_some() { None } else { Some(gpui::point(px(crate::window_frame::TRAFFIC_LIGHTS_INSET - 6.), px(TOP_BAR_HEIGHT))) };
                                     cx.notify();
                                 })),
                         )
-                    }),
+                    })
+                    .child(crate::window_frame::drag_space()),
             )
             .child(
                 div()
@@ -4409,6 +4410,7 @@ impl Workspace {
                 })),
             ),
         );
+        bar = bar.child(crate::window_frame::drag_space()).pr(px(crate::window_frame::CAPTION_WIDTH));
         let content: AnyElement = match self.active_terminal() {
             Some(t) => t.clone().into_any_element(),
             None => self.render_terminal_empty(cx),
@@ -4491,7 +4493,9 @@ impl Workspace {
             .border_b_1()
             .border_color(theme::rgb(theme::BORDER))
             .overflow_x_scroll()
-            .when(!self.sidebar_visible, |d| d.pl(px(78.)))
+            .when(!self.sidebar_visible, |d| d.pl(px(crate::window_frame::TRAFFIC_LIGHTS_INSET - 2.)))
+            // Rightmost bar: room for the caption buttons (Windows).
+            .when(!self.terminal_visible, |d| d.pr(px(crate::window_frame::CAPTION_WIDTH)))
             .on_click(|e: &ClickEvent, window, _| {
                 if e.click_count() == 2 {
                     window.titlebar_double_click();
@@ -4574,6 +4578,7 @@ impl Workspace {
                     }))),
             );
         }
+        bar = bar.child(crate::window_frame::drag_space());
         let content: AnyElement = match (self.diff.as_ref().filter(|_| self.diff_active), self.active_editor()) {
             (Some(d), _) => d.clone().into_any_element(),
             (None, Some(e)) => e.clone().into_any_element(),
@@ -5045,6 +5050,7 @@ impl Render for Workspace {
                 )
             })
             .children(right)
+            .children(crate::window_frame::caption_buttons(window))
             // Offline notice: informative only (no handlers, so it never takes clicks).
             .when(!crate::net::online(), |d| {
                 d.child(
