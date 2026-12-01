@@ -3847,7 +3847,7 @@ impl Workspace {
                 .text_size(px(12.))
                 .text_color(theme::rgb(theme::TEXT_MUTED))
                 .cursor_pointer()
-                .child("No projects yet. Open folder…  ⌘O")
+                .child(crate::keys::label("No projects yet. Open folder…  ⌘O"))
                 .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_project(&OpenProject, w, cx)))
                 .into_any_element(),
             Row::Project { id, name, icon: project_icon, active, expanded } => {
@@ -4563,7 +4563,7 @@ impl Workspace {
         let content: AnyElement = match (self.diff.as_ref().filter(|_| self.diff_active), self.active_editor()) {
             (Some(d), _) => d.clone().into_any_element(),
             (None, Some(e)) => e.clone().into_any_element(),
-            (None, None) => empty_state("No file open", "Pick a file in the sidebar  ·  ⌘P to search files  ·  double-click for a new file")
+            (None, None) => empty_state("No file open", &crate::keys::label("Pick a file in the sidebar  ·  ⌘P to search files  ·  double-click for a new file"))
                 .id("editor-empty")
                 .on_click(cx.listener(|this, e: &ClickEvent, w, cx| {
                     if e.click_count() == 2 {
@@ -4647,7 +4647,8 @@ fn icon(path: &'static str, color: u32) -> gpui::AnyElement {
     gpui::svg().path(path).size(px(16.)).flex_none().text_color(theme::rgb(color)).into_any_element()
 }
 
-fn empty_state(title: &'static str, hint: &'static str) -> gpui::Div {
+fn empty_state(title: &'static str, hint: &str) -> gpui::Div {
+    let hint = hint.to_string();
     div()
         .size_full()
         .flex()

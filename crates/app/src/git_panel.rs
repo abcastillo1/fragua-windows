@@ -130,7 +130,7 @@ impl GitPanel {
                 .into_iter()
                 .enumerate()
                 .map(|(ix, (name, path))| {
-                    let commit_input = cx.new(|cx| TextArea::new("Message  ·  ⌘↵ to commit", 2, 10, cx));
+                    let commit_input = cx.new(|cx| TextArea::new(crate::keys::label("Message  ·  ⌘↵ to commit"), 2, 10, cx));
                     let branch_input = cx.new(|cx| TextInput::new("New branch name (Enter)", cx));
                     let s1 = cx.subscribe_in(&commit_input, window, move |this, _, e, window, cx| {
                         if let TextAreaEvent::Submit = e {

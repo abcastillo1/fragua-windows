@@ -399,9 +399,16 @@ pub fn copy_file_to_clipboard(path: &Path) -> bool {
         let p = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
         Command::new("/usr/bin/osascript").args(["-e", &format!("set the clipboard to (POSIX file \"{p}\")")]).status().is_ok_and(|s| s.success())
     }
+    #[cfg(not(target_os = "macos"))]
+    copy_files_to_clipboard(&[path])
+}
+
+/// Put several files on the clipboard (Windows: one CF_HDROP list).
+#[cfg(not(target_os = "macos"))]
+pub fn copy_files_to_clipboard(paths: &[&Path]) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = path;
+        let _ = paths;
         false
     }
     #[cfg(windows)]
@@ -411,9 +418,16 @@ pub fn copy_file_to_clipboard(path: &Path) -> bool {
         use windows_sys::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
         use windows_sys::Win32::UI::Shell::DROPFILES;
         const CF_HDROP: u32 = 15;
-        let Ok(abs) = std::path::absolute(path) else { return false };
-        let mut list = wide(abs.as_os_str());
-        list.push(0); // file list ends with an empty string
+        // NUL-separated absolute paths, ending with an empty string.
+        let mut list: Vec<u16> = Vec::new();
+        for p in paths {
+            let Ok(abs) = std::path::absolute(p) else { return false };
+            list.extend(wide(abs.as_os_str()));
+        }
+        if list.is_empty() {
+            return false;
+        }
+        list.push(0);
         let header = std::mem::size_of::<DROPFILES>();
         let bytes = header + list.len() * 2;
         // SAFETY: the global block is sized for header + list; ownership passes to the

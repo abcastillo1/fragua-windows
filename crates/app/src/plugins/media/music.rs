@@ -280,7 +280,8 @@ pub fn init(cx: &mut App) {
         (KVK_LEFT, CONTROL_KEY | OPTION_KEY | SHIFT_KEY, Remote::Previous, "⌃⌥⇧←"),
         (KVK_RIGHT, CONTROL_KEY | OPTION_KEY | SHIFT_KEY, Remote::Next, "⌃⌥⇧→"),
     ];
-    for (key, mods, ev, label) in keys {
+    // Off macOS there is no player yet: don't take these keys system-wide.
+    for (key, mods, ev, label) in keys.into_iter().filter(|_| cfg!(target_os = "macos")) {
         match register(key, mods, label) {
             Ok(mut keys_rx) => {
                 let tx = tx.clone();

@@ -23,10 +23,10 @@ actions!(search_panel, [ToggleCaseSensitive, ToggleWholeWord, ToggleRegex, Toggl
 pub fn bind_keys(cx: &mut App) {
     let c = Some("SearchPanel");
     cx.bind_keys([
-        KeyBinding::new("alt-cmd-c", ToggleCaseSensitive, c),
-        KeyBinding::new("alt-cmd-w", ToggleWholeWord, c),
-        KeyBinding::new("alt-cmd-r", ToggleRegex, c),
-        KeyBinding::new("cmd-shift-h", ToggleReplace, c),
+        KeyBinding::new(&crate::keys::k("alt-cmd-c"), ToggleCaseSensitive, c),
+        KeyBinding::new(&crate::keys::k("alt-cmd-w"), ToggleWholeWord, c),
+        KeyBinding::new(&crate::keys::k("alt-cmd-r"), ToggleRegex, c),
+        KeyBinding::new(&crate::keys::k("cmd-shift-h"), ToggleReplace, c),
     ]);
 }
 

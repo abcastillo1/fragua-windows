@@ -38,7 +38,7 @@ enum PickerTab {
 gpui::actions!(chat_view, [SearchInChat, CopySelection]);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([gpui::KeyBinding::new("cmd-f", SearchInChat, Some("ChatView")), gpui::KeyBinding::new("cmd-c", CopySelection, Some("ChatView"))]);
+    cx.bind_keys([gpui::KeyBinding::new(&crate::keys::k("cmd-f"), SearchInChat, Some("ChatView")), gpui::KeyBinding::new(&crate::keys::k("cmd-c"), CopySelection, Some("ChatView"))]);
 }
 
 /// Search inside the open conversation (⌘F): matches newest first, Enter goes to older ones.

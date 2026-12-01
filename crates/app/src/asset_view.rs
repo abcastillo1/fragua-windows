@@ -1119,7 +1119,7 @@ impl AssetView {
         let (shown_rows, shown_cols) = if self.editable { self.real_dims } else { (count, ncols) };
         let footer_note = if self.editable {
             match (&self.status, self.edits.len()) {
-                (_, n) if n > 0 => format!(" · {n} edited cell(s) — ⌘S to save"),
+                (_, n) if n > 0 => format!(" · {n} edited cell(s) — {} to save", crate::keys::label("⌘S")),
                 (Some(s), _) => format!(" · {s}"),
                 _ => " · double-click or type to edit".to_string(),
             }

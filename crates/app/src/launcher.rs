@@ -1564,7 +1564,8 @@ pub fn toggle_with(query: Option<&str>, cx: &mut App) {
 /// when the media plugin and its "global hotkey" setting are on (also when switched on later).
 pub fn ensure_music_hotkey(cx: &mut App) {
     static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !crate::plugins::setting(crate::plugins::MEDIA, "global_hotkey") || REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    // Off macOS there is no player yet (see stub/music_engine.rs): don't take the key.
+    if !cfg!(target_os = "macos") || !crate::plugins::setting(crate::plugins::MEDIA, "global_hotkey") || REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     match crate::hotkey::register(crate::hotkey::KVK_M, crate::hotkey::CMD_KEY | crate::hotkey::SHIFT_KEY, "⌘⇧M") {
@@ -1592,7 +1593,8 @@ pub fn ensure_music_hotkey(cx: &mut App) {
 /// clipboard plugin and its hotkey setting are on.
 pub fn ensure_clipboard_hotkey(cx: &mut App) {
     static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !crate::plugins::setting(crate::plugins::CLIPBOARD, "global_hotkey") || REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    // Off macOS the shelf it opens is a stub (see stub/clipboard_shelf.rs): don't take the key.
+    if !cfg!(target_os = "macos") || !crate::plugins::setting(crate::plugins::CLIPBOARD, "global_hotkey") || REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     match crate::hotkey::register(crate::hotkey::KVK_V, crate::hotkey::CMD_KEY | crate::hotkey::CONTROL_KEY, "⌃⌘V") {

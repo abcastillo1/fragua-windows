@@ -229,7 +229,7 @@ impl Render for CommandPalette {
                                         .hover(|s| s.bg(theme::rgb(theme::HOVER)))
                                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.confirm(ix, cx)))
                                         .child(div().flex_1().text_size(px(13.)).text_color(theme::rgb(theme::TEXT)).child(c.label.clone()))
-                                        .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(c.shortcut)),
+                                        .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(crate::keys::label(c.shortcut))),
                                 )
                             })
                             .collect::<Vec<_>>()

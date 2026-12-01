@@ -608,7 +608,7 @@ impl TerminalView {
                 cx.notify()
             }
             SessionEvent::Title(t) => {
-                self.title = Some(t);
+                self.title = Some(clean_title(t));
                 cx.emit(TerminalViewEvent::TitleChanged);
             }
             SessionEvent::ResetTitle => {
@@ -1288,6 +1288,18 @@ fn hsla(c: Rgb) -> Hsla {
 
 const PATH_STOP: &[char] = &['"', '\'', '`', '(', ')', '<', '>', '[', ']', '{', '}', '|', ',', ';'];
 
+/// ConPTY titles a console with its program's full path
+/// (`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`), and some shells prefix
+/// "Administrator: ": keep just the program name (`powershell`). Other titles pass through.
+fn clean_title(t: String) -> String {
+    let body = t.strip_prefix("Administrator: ").or_else(|| t.strip_prefix("Administrador: ")).unwrap_or(&t);
+    let looks_like_exe = Path::new(body).is_absolute() && body.to_ascii_lowercase().ends_with(".exe");
+    if !looks_like_exe {
+        return t;
+    }
+    Path::new(body).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(t)
+}
+
 /// Token (non-space, non-quote run) around char index `col` of `line`, with its char range.
 pub(crate) fn token_at(line: &[char], col: usize) -> Option<(usize, usize)> {
     let ok = |c: char| !c.is_whitespace() && !PATH_STOP.contains(&c);
@@ -1328,14 +1340,19 @@ fn split_line_col(t: &str) -> (&str, Option<usize>, Option<usize>) {
 pub(crate) fn resolve_path(t: &str, cwd: Option<&Path>) -> Option<(PathBuf, Option<usize>, Option<usize>)> {
     let t = t.strip_prefix("file://").unwrap_or(t);
     // Trailing sentence punctuation is not part of the path ("…/a.png.").
-    for cand in [t, t.trim_end_matches(['.', ':', '!', '?'])] {
+    let trimmed = t.trim_end_matches(['.', ':', '!', '?']);
+    // Windows drops trailing dots when resolving a path ("a.png." opens "a.png"), so the
+    // trimmed form must win there; elsewhere a name may really end with a dot.
+    let cands = if cfg!(windows) { [trimmed, t] } else { [t, trimmed] };
+    for cand in cands {
         let (p, line, col) = split_line_col(cand);
         if p.is_empty() {
             continue;
         }
-        let path = if let Some(rest) = p.strip_prefix("~/") {
+        let path = if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
             platform::home_dir().join(rest)
-        } else if p.starts_with('/') {
+        } else if p.starts_with('/') || Path::new(p).is_absolute() {
+            // `/…` on Unix; `C:\…` / `\\server\…` on Windows.
             PathBuf::from(p)
         } else {
             cwd?.join(p)
@@ -1492,10 +1509,10 @@ pub fn path_at(rows: &[String], wrapped: &[bool], row: usize, col: usize, cwd: O
                 let joined: String = pieces[i..=j].concat();
                 let t = joined.trim_end_matches(['.', ':', '!', '?']);
                 let (p, line, col) = split_line_col(t);
-                if p.starts_with('/') || p.starts_with('~') || p.starts_with("file:") {
+                if p.starts_with('/') || p.starts_with('~') || p.starts_with("file:") || Path::new(p).is_absolute() {
                     continue;
                 }
-                let Some((first, _)) = p.split_once('/') else { continue };
+                let Some((first, _)) = p.split_once(['/', '\\']) else { continue };
                 if first.is_empty() || first == "." || first == ".." {
                     continue;
                 }
@@ -2059,6 +2076,17 @@ mod tone_tests {
     use super::*;
 
     #[test]
+    fn titles_keep_program_name_only_for_exe_paths() {
+        assert_eq!(clean_title("vim notes.md".into()), "vim notes.md");
+        assert_eq!(clean_title("~/code".into()), "~/code");
+        #[cfg(windows)]
+        {
+            assert_eq!(clean_title(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into()), "powershell");
+            assert_eq!(clean_title(r"Administrator: C:\Program Files\PowerShell\7\pwsh.exe".into()), "pwsh");
+        }
+    }
+
+    #[test]
     fn urls_across_hard_wrapped_rows() {
         let rows: Vec<String> = [
             "  - Servo 0.4 — Phoronix",
@@ -2099,7 +2127,6 @@ mod tone_tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "drive-letter paths (C:) are not detected yet")]
     fn finds_paths_including_hard_wrapped_ones() {
         let dir = std::env::temp_dir().join(format!("jt-path-{}", std::process::id()));
         let deep = dir.join("projects/-Users-x-Desktop-repositories-blokay/tool-results");

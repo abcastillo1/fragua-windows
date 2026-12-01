@@ -19,10 +19,10 @@ actions!(quick_open, [SelectNext, SelectPrevious]);
 pub fn bind_keys(cx: &mut App) {
     let c = Some("QuickOpen");
     cx.bind_keys([
-        KeyBinding::new("down", SelectNext, c),
-        KeyBinding::new("up", SelectPrevious, c),
-        KeyBinding::new("ctrl-n", SelectNext, c),
-        KeyBinding::new("ctrl-p", SelectPrevious, c),
+        KeyBinding::new(&crate::keys::k("down"), SelectNext, c),
+        KeyBinding::new(&crate::keys::k("up"), SelectPrevious, c),
+        KeyBinding::new(&crate::keys::k("ctrl-n"), SelectNext, c),
+        KeyBinding::new(&crate::keys::k("ctrl-p"), SelectPrevious, c),
     ]);
 }
 

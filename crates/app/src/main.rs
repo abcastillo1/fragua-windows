@@ -22,9 +22,11 @@ mod diff_view;
 mod editor_view;
 mod git_panel;
 mod glass;
-#[cfg_attr(not(target_os = "macos"), path = "stub/hotkey.rs")]
+#[cfg_attr(windows, path = "win/hotkey.rs")]
+#[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/hotkey.rs")]
 mod hotkey;
 mod hover_preview;
+mod keys;
 mod language_servers;
 mod launcher;
 mod markdown_live;
@@ -38,7 +40,8 @@ use plugins::two_factor::totp;
 use plugins::website_blocker::{brave_guard, website_block};
 use plugins::whatsapp::{chat_view, voice, wa_bridge, wa_gate, wa_mcp, wa_reply, wa_ui, whatsapp_panel};
 mod ports;
-#[cfg_attr(not(target_os = "macos"), path = "stub/power.rs")]
+#[cfg_attr(windows, path = "win/power.rs")]
+#[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/power.rs")]
 mod power;
 mod quick_open;
 mod search_panel;
@@ -56,7 +59,11 @@ mod tools_panel;
 #[cfg_attr(not(target_os = "macos"), path = "stub/video_player.rs")]
 mod video_player;
 mod net;
-#[cfg_attr(not(target_os = "macos"), path = "stub/notify.rs")]
+#[cfg(windows)]
+#[path = "win/clipboard.rs"]
+mod winclip;
+#[cfg_attr(windows, path = "win/notify.rs")]
+#[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/notify.rs")]
 mod notify;
 mod workspace;
 mod zoom_view;
@@ -400,61 +407,70 @@ fn bind_keys(cx: &mut App) {
     use terminal_view as t;
     use workspace as w;
     cx.bind_keys([
-        KeyBinding::new("cmd-q", w::Quit, None),
-        KeyBinding::new("cmd-,", w::OpenSettings, Some("Workspace")),
-        KeyBinding::new("cmd-j", w::ToggleTerminalPanel, Some("Workspace")),
-        KeyBinding::new("cmd-p", w::ToggleQuickOpen, Some("Workspace")),
-        KeyBinding::new("cmd-shift-p", w::ToggleCommandPalette, Some("Workspace")),
-        KeyBinding::new("cmd-alt-t", w::ToggleTheme, Some("Workspace")),
-        KeyBinding::new("cmd-shift-u", w::ShowUsage, Some("Workspace")),
-        KeyBinding::new("cmd-shift-m", w::ToggleMusic, Some("Workspace")),
-        KeyBinding::new("cmd-shift-f", w::SearchInProject, Some("Workspace")),
-        KeyBinding::new("cmd-shift-e", w::ShowFiles, Some("Workspace")),
-        KeyBinding::new("cmd-shift-c", w::OpenClaude, Some("Workspace")),
-        KeyBinding::new("cmd-shift-g", w::ShowGit, Some("Workspace")),
-        KeyBinding::new("cmd-shift-l", w::LintProject, Some("Workspace")),
-        KeyBinding::new("alt-shift-f", w::FormatFile, Some("Workspace")),
-        KeyBinding::new("cmd-w", w::CloseDiff, Some("DiffView")),
-        KeyBinding::new("ctrl-`", w::ToggleTerminalPanel, Some("Workspace")),
-        KeyBinding::new("cmd-alt-s", w::SaveAll, Some("Workspace")),
-        KeyBinding::new("cmd-w", w::CloseEditor, Some("Editor")),
+        KeyBinding::new(&crate::keys::k("cmd-q"), w::Quit, None),
+        KeyBinding::new(&crate::keys::k("cmd-,"), w::OpenSettings, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-j"), w::ToggleTerminalPanel, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-p"), w::ToggleQuickOpen, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-p"), w::ToggleCommandPalette, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-alt-t"), w::ToggleTheme, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-u"), w::ShowUsage, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-m"), w::ToggleMusic, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-f"), w::SearchInProject, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-e"), w::ShowFiles, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-c"), w::OpenClaude, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-g"), w::ShowGit, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-l"), w::LintProject, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("alt-shift-f"), w::FormatFile, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-w"), w::CloseDiff, Some("DiffView")),
+        KeyBinding::new(&crate::keys::k("ctrl-`"), w::ToggleTerminalPanel, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-alt-s"), w::SaveAll, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-w"), w::CloseEditor, Some("Editor")),
         // WhatsApp chat tabs (their focus is in the chat, not an "Editor" context).
-        KeyBinding::new("cmd-w", w::CloseEditor, Some("ChatView")),
-        KeyBinding::new("ctrl-w", w::CloseEditor, Some("ChatView")),
-        KeyBinding::new("ctrl-tab", w::NextEditor, Some("ChatView")),
-        KeyBinding::new("ctrl-shift-tab", w::PreviousEditor, Some("ChatView")),
-        KeyBinding::new("cmd-shift-]", w::NextEditor, Some("ChatView")),
-        KeyBinding::new("cmd-shift-[", w::PreviousEditor, Some("ChatView")),
-        KeyBinding::new("cmd-shift-]", w::NextEditor, Some("Editor")),
-        KeyBinding::new("cmd-shift-[", w::PreviousEditor, Some("Editor")),
-        KeyBinding::new("ctrl-tab", w::NextEditor, Some("Editor")),
-        KeyBinding::new("ctrl-shift-tab", w::PreviousEditor, Some("Editor")),
-        KeyBinding::new("cmd-t", w::NewTerminal, Some("Workspace")),
-        KeyBinding::new("cmd-shift-n", w::NewWindow, Some("Workspace")),
-        KeyBinding::new("cmd-n", w::NewFile, Some("Workspace")),
-        KeyBinding::new("cmd-w", w::CloseTerminal, Some("Workspace")),
-        KeyBinding::new("cmd-shift-]", w::NextTerminal, Some("Workspace")),
-        KeyBinding::new("cmd-shift-[", w::PreviousTerminal, Some("Workspace")),
-        KeyBinding::new("ctrl-tab", w::NextTerminal, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-tab", w::PreviousTerminal, Some("Workspace")),
-        KeyBinding::new("cmd-o", w::OpenProject, Some("Workspace")),
-        KeyBinding::new("cmd-shift-o", w::AddRepository, Some("Workspace")),
-        KeyBinding::new("cmd-b", w::ToggleSidebar, Some("Workspace")),
-        KeyBinding::new("cmd-=", w::IncreaseFontSize, Some("Workspace")),
-        KeyBinding::new("cmd-+", w::IncreaseFontSize, Some("Workspace")),
-        KeyBinding::new("cmd--", w::DecreaseFontSize, Some("Workspace")),
-        KeyBinding::new("cmd-0", w::ResetFontSize, Some("Workspace")),
-        KeyBinding::new("cmd-c", t::Copy, Some("Terminal")),
-        KeyBinding::new("cmd-v", t::Paste, Some("Terminal")),
-        KeyBinding::new("cmd-k", t::Clear, Some("Terminal")),
-        KeyBinding::new("cmd-f", t::Find, Some("Terminal")),
-        KeyBinding::new("cmd-g", t::FindNext, Some("Terminal")),
-        KeyBinding::new("cmd-shift-g", t::FindPrevious, Some("Terminal")),
-        KeyBinding::new("shift-pageup", t::ScrollPageUp, Some("Terminal")),
-        KeyBinding::new("shift-pagedown", t::ScrollPageDown, Some("Terminal")),
-        KeyBinding::new("cmd-home", t::ScrollToTop, Some("Terminal")),
-        KeyBinding::new("cmd-end", t::ScrollToBottom, Some("Terminal")),
+        KeyBinding::new(&crate::keys::k("cmd-w"), w::CloseEditor, Some("ChatView")),
+        KeyBinding::new(&crate::keys::k("ctrl-w"), w::CloseEditor, Some("ChatView")),
+        KeyBinding::new(&crate::keys::k("ctrl-tab"), w::NextEditor, Some("ChatView")),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-tab"), w::PreviousEditor, Some("ChatView")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-]"), w::NextEditor, Some("ChatView")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-["), w::PreviousEditor, Some("ChatView")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-]"), w::NextEditor, Some("Editor")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-["), w::PreviousEditor, Some("Editor")),
+        KeyBinding::new(&crate::keys::k("ctrl-tab"), w::NextEditor, Some("Editor")),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-tab"), w::PreviousEditor, Some("Editor")),
+        KeyBinding::new(&crate::keys::k("cmd-t"), w::NewTerminal, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-n"), w::NewWindow, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-n"), w::NewFile, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-w"), w::CloseTerminal, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-]"), w::NextTerminal, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-["), w::PreviousTerminal, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("ctrl-tab"), w::NextTerminal, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-tab"), w::PreviousTerminal, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-o"), w::OpenProject, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-shift-o"), w::AddRepository, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-b"), w::ToggleSidebar, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-="), w::IncreaseFontSize, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-+"), w::IncreaseFontSize, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd--"), w::DecreaseFontSize, Some("Workspace")),
+        KeyBinding::new(&crate::keys::k("cmd-0"), w::ResetFontSize, Some("Workspace")),
+        KeyBinding::new(&crate::keys::term("cmd-c"), t::Copy, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-v"), t::Paste, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-k"), t::Clear, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-f"), t::Find, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-g"), t::FindNext, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-shift-g"), t::FindPrevious, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("shift-pageup"), t::ScrollPageUp, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("shift-pagedown"), t::ScrollPageDown, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-home"), t::ScrollToTop, Some("Terminal")),
+        KeyBinding::new(&crate::keys::term("cmd-end"), t::ScrollToBottom, Some("Terminal")),
     ]);
+    // Windows: give the shell its Ctrl keys back inside terminals, and keep tab management
+    // reachable there on Ctrl+Shift (like Windows Terminal).
+    if !cfg!(target_os = "macos") {
+        cx.bind_keys(crate::keys::TERMINAL_PASSTHROUGH.iter().map(|k| KeyBinding::new(k, gpui::NoAction, Some("Terminal"))));
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-t", w::NewTerminal, Some("Workspace")),
+            KeyBinding::new("ctrl-shift-w", w::CloseTerminal, Some("Workspace")),
+        ]);
+    }
 }
 
 #[cfg(test)]

@@ -3522,6 +3522,7 @@ dependencies = [
  "terminal_engine",
  "ureq",
  "whatsapp",
+ "windows-sys 0.59.0",
  "workspace_state",
  "zip",
 ]

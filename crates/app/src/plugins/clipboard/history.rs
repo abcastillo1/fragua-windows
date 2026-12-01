@@ -580,8 +580,11 @@ unsafe fn post_cmd_v() {
         }
     }
 }
-#[cfg(not(target_os = "macos"))]
-// TODO non-macOS: SendInput Ctrl+V.
+#[cfg(windows)]
+unsafe fn post_cmd_v() {
+    crate::winclip::send_ctrl_v();
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 unsafe fn post_cmd_v() {}
 
 #[cfg(target_os = "macos")]
@@ -599,8 +602,11 @@ unsafe fn change_count() -> i64 {
         msg_send![pb, changeCount]
     }
 }
-#[cfg(not(target_os = "macos"))]
-// TODO non-macOS: GetClipboardSequenceNumber + clipboard reading.
+#[cfg(windows)]
+unsafe fn change_count() -> i64 {
+    crate::winclip::sequence()
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 unsafe fn change_count() -> i64 {
     0
 }
@@ -718,7 +724,17 @@ unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
         Some((copied, app, app_path))
     }
 }
-#[cfg(not(target_os = "macos"))]
+/// Text and Explorer files (images: TODO), plus the app in front.
+#[cfg(windows)]
+unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
+    let copied = match crate::winclip::read()? {
+        crate::winclip::Content::Text(t) => Copied::Text(t),
+        crate::winclip::Content::Files(f) => Copied::Files(f),
+    };
+    let (_, app, path) = crate::winclip::foreground_app().unwrap_or_default();
+    Some((copied, app, path))
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
     None
 }
@@ -742,7 +758,11 @@ unsafe fn write_files(files: &[String]) {
         let _: objc::runtime::BOOL = msg_send![pb, writeObjects: arr];
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+unsafe fn write_files(files: &[String]) {
+    crate::winclip::write_files(files);
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 unsafe fn write_files(_files: &[String]) {}
 
 /// Pid of the app in front (to paste back into it).
@@ -761,7 +781,11 @@ pub fn frontmost_pid() -> Option<i32> {
         Some(pid)
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn frontmost_pid() -> Option<i32> {
+    crate::winclip::foreground_app().map(|a| a.0)
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn frontmost_pid() -> Option<i32> {
     None
 }
@@ -776,7 +800,11 @@ unsafe fn activate_pid(pid: i32) {
         }
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+unsafe fn activate_pid(pid: i32) {
+    crate::winclip::activate(pid);
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 unsafe fn activate_pid(_pid: i32) {}
 
 /// Reveal in Finder.

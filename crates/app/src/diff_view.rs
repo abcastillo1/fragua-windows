@@ -22,13 +22,13 @@ actions!(diff_view, [NextHunk, PreviousHunk, ToggleSideBySide, AcceptProposal, R
 pub fn bind_keys(cx: &mut App) {
     let c = Some("DiffView");
     cx.bind_keys([
-        KeyBinding::new("alt-down", NextHunk, c),
-        KeyBinding::new("alt-up", PreviousHunk, c),
-        KeyBinding::new("n", NextHunk, c),
-        KeyBinding::new("p", PreviousHunk, c),
-        KeyBinding::new("s", ToggleSideBySide, c),
-        KeyBinding::new("cmd-enter", AcceptProposal, c),
-        KeyBinding::new("cmd-backspace", RejectProposal, c),
+        KeyBinding::new(&crate::keys::k("alt-down"), NextHunk, c),
+        KeyBinding::new(&crate::keys::k("alt-up"), PreviousHunk, c),
+        KeyBinding::new(&crate::keys::k("n"), NextHunk, c),
+        KeyBinding::new(&crate::keys::k("p"), PreviousHunk, c),
+        KeyBinding::new(&crate::keys::k("s"), ToggleSideBySide, c),
+        KeyBinding::new(&crate::keys::k("cmd-enter"), AcceptProposal, c),
+        KeyBinding::new(&crate::keys::k("cmd-backspace"), RejectProposal, c),
     ]);
 }
 
@@ -649,7 +649,7 @@ impl Render for DiffView {
                             .bg(theme::rgb(theme::HOVER))
                             .text_color(theme::rgb(0xf0b3b8))
                             .hover(|s| s.bg(theme::rgb(0x3a1f22)))
-                            .child("Reject  ⌘⌫")
+                            .child(crate::keys::label("Reject  ⌘⌫"))
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DiffViewEvent::Resolve(false)))),
                     )
                     .child(
@@ -664,7 +664,7 @@ impl Render for DiffView {
                             .bg(theme::rgb(theme::BRAND_DEEP))
                             .text_color(theme::rgb(theme::TEXT))
                             .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP_HOVER)))
-                            .child("Accept  ⌘↵")
+                            .child(crate::keys::label("Accept  ⌘↵"))
                             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(DiffViewEvent::Resolve(true)))),
                     )
             })
