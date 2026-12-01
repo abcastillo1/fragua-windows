@@ -7,7 +7,8 @@ mod default_apps;
 mod folder_icons;
 mod md_export;
 mod office;
-#[cfg_attr(not(target_os = "macos"), path = "stub/pdf_view.rs")]
+#[cfg_attr(windows, path = "win/pdf_view.rs")]
+#[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/pdf_view.rs")]
 mod pdf_view;
 mod pptx_view;
 mod brave;
@@ -65,6 +66,9 @@ mod winclip;
 #[cfg(windows)]
 #[path = "win/icon.rs"]
 mod winicon;
+#[cfg(windows)]
+#[path = "win/pdf.rs"]
+mod winpdf;
 #[cfg_attr(windows, path = "win/notify.rs")]
 #[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/notify.rs")]
 mod notify;
@@ -169,6 +173,13 @@ fn main() {
     let app = Application::new().with_assets(assets::Assets);
     // Files opened from Finder ("Open With", dropped on the Dock icon, `open -a`).
     let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    // Windows: "Open with" / double-click passes the files as arguments.
+    if cfg!(windows) {
+        let files: Vec<String> = args.iter().skip(1).filter(|a| !a.starts_with("--") && std::path::Path::new(a).exists()).map(|a| format!("file://{}", a.replace('%', "%25"))).collect();
+        if !files.is_empty() {
+            let _ = open_tx.unbounded_send(files);
+        }
+    }
     app.on_open_urls(move |urls| {
         let _ = open_tx.unbounded_send(urls);
     });
@@ -364,6 +375,12 @@ fn file_url_to_path(url: &str) -> Option<std::path::PathBuf> {
     }
     let path = String::from_utf8(out).ok()?;
     let path = path.strip_suffix('/').filter(|p| !p.is_empty()).unwrap_or(&path);
+    // file:///C:/x → C:/x on Windows.
+    #[cfg(windows)]
+    let path = match path.as_bytes() {
+        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    };
     Some(std::path::PathBuf::from(path))
 }
 
