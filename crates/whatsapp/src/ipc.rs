@@ -4,7 +4,9 @@
 //! Request:  {"op":"send","chat":"…","text":"…","files":["/abs/path"],"quote":"msg id"}
 //! Response: {"ok":true,"message":"…"} / {"ok":false,"error":"…"}
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,6 +43,13 @@ pub fn socket_path(dir: &Path) -> PathBuf {
     dir.join("whatsapp.sock")
 }
 
+/// TODO(windows): needs an authenticated transport (named pipe, or loopback TCP + token file).
+#[cfg(not(unix))]
+fn roundtrip(_dir: &Path, _body: serde_json::Value, _timeout: Duration) -> Result<String, String> {
+    Err("WhatsApp desde Claude todavía no está disponible en Windows.".to_string())
+}
+
+#[cfg(unix)]
 fn roundtrip(dir: &Path, body: serde_json::Value, timeout: Duration) -> Result<String, String> {
     let mut stream = UnixStream::connect(socket_path(dir))
         .map_err(|_| "Fragua no está abierto o WhatsApp no está conectado en la app.".to_string())?;

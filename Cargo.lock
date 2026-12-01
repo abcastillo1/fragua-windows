@@ -1068,6 +1068,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "futures",
+ "platform",
  "serde_json",
  "sha1_smol",
 ]
@@ -3713,6 +3714,7 @@ dependencies = [
  "anyhow",
  "futures",
  "libc",
+ "platform",
  "serde_json",
 ]
 
@@ -4588,6 +4590,14 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "platform"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "png"
@@ -5986,7 +5996,7 @@ name = "ssh_remote"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libc",
+ "platform",
  "serde_json",
  "workspace_state",
 ]

@@ -90,12 +90,10 @@ pub fn exec(server: &SshServer, cmd: &str, timeout: Duration) -> Result<ExecOutp
 }
 
 fn run_with_timeout(cmd: &mut Command, stdin: Option<&[u8]>, timeout: Duration) -> Result<ExecOutput> {
-    use std::os::unix::process::CommandExt;
-    let mut child = cmd
+    let mut child = platform::new_process_group(cmd)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .spawn()
         .context("failed to run ssh (is OpenSSH installed?)")?;
     if let (Some(data), Some(mut si)) = (stdin, child.stdin.take()) {
@@ -121,8 +119,7 @@ fn run_with_timeout(cmd: &mut Command, stdin: Option<&[u8]>, timeout: Duration) 
             break st.code();
         }
         if start.elapsed() > timeout {
-            // SAFETY: kill(2) on the process group we created.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            platform::kill_tree(child.id());
             let _ = child.wait();
             break None;
         }
@@ -343,6 +340,7 @@ lrwxrwxrwx    1 deploy   deploy         11 Mar  1 08:00 /srv/app/current -> rele
     }
 
     #[test]
+    #[cfg(unix)] // Uses /bin/sh and /bin/cat.
     fn timeout_kills_and_output_is_captured() {
         let out = run_with_timeout(Command::new("/bin/sh").args(["-c", "echo hi; echo err >&2; exit 3"]), None, Duration::from_secs(5)).unwrap();
         assert_eq!((out.stdout.as_str(), out.stderr.as_str(), out.code), ("hi\n", "err\n", Some(3)));

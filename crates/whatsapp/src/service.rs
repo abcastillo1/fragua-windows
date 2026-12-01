@@ -19,6 +19,7 @@ use whatsapp_rust::wacore::download::Downloadable;
 use whatsapp_rust::wacore::types::presence::{ChatPresence, ReceiptType};
 
 use crate::convert::{self, Parsed};
+#[cfg_attr(not(unix), allow(unused_imports))] // Only the Unix IPC server uses them (see start_ipc).
 use crate::ipc::{self, SendRequest};
 use crate::model::{GroupMember, MsgKind, MsgStatus, Status, Update};
 use crate::store::{ChatMeta, NewMessage, Store, hidden_chat, now};
@@ -26,6 +27,7 @@ use crate::store::{ChatMeta, NewMessage, Store, hidden_chat, now};
 /// Sender id stored for our own messages.
 pub const ME: &str = "me";
 /// Minimum gap between two sends requested by Claude.
+#[cfg_attr(not(unix), allow(dead_code))]
 const CLAUDE_SEND_GAP: Duration = Duration::from_secs(3);
 
 /// What the app did with a send Claude requested.
@@ -37,6 +39,7 @@ pub enum SendAnswer {
     Drafted,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // next_id / last_claude_send: Unix IPC only for now.
 struct Shared {
     store: Arc<Store>,
     dir: PathBuf,
@@ -664,6 +667,11 @@ impl WhatsApp {
         }
     }
 
+    /// TODO(windows): see `ipc::roundtrip`; until then the MCP side gets a clear error.
+    #[cfg(not(unix))]
+    fn start_ipc(&self) {}
+
+    #[cfg(unix)]
     fn start_ipc(&self) {
         let path = ipc::socket_path(&self.shared.dir);
         let _ = std::fs::remove_file(&path);
@@ -682,6 +690,7 @@ impl WhatsApp {
     }
 }
 
+#[cfg(unix)]
 fn serve_ipc(stream: std::os::unix::net::UnixStream, shared: &Arc<Shared>, handle: &tokio::runtime::Handle) {
     use std::io::{BufRead, BufReader, Write};
     let mut reader = BufReader::new(match stream.try_clone() {

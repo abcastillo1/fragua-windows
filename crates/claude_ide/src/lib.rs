@@ -109,20 +109,20 @@ pub struct IdeServer {
     inner: Arc<Inner>,
 }
 
-fn random_token() -> String {
+/// Fails rather than returning a predictable token (the old code silently kept zeros when
+/// `/dev/urandom` couldn't be read, which is always the case on Windows).
+fn random_token() -> std::io::Result<String> {
     let mut b = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut b);
-    }
+    platform::random_bytes(&mut b)?;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+    Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
 }
 
 /// `~/.claude/ide` (or `$CLAUDE_CONFIG_DIR/ide`), where Claude Code looks for lockfiles.
 pub fn lock_dir() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d).join("ide"),
-        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude/ide"),
+        _ => platform::home_dir().join(".claude").join("ide"),
     }
 }
 
@@ -143,7 +143,7 @@ impl IdeServer {
         let (tx, rx) = unbounded();
         let inner = Arc::new(Inner {
             port,
-            token: random_token(),
+            token: random_token()?,
             lockfile: lock_dir.join(format!("{port}.lock")),
             state: Mutex::new(State::default()),
             clients: Mutex::new(Vec::new()),
@@ -237,17 +237,11 @@ fn remove_stale_lockfiles(dir: &Path) {
         if v.get("ideName").and_then(|n| n.as_str()) != Some(IDE_NAME) {
             continue; // never touch other IDEs' files
         }
-        let pid = v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-        // kill(pid, 0) fails with ESRCH when the process is gone.
-        let alive = pid > 0 && (unsafe { kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1));
-        if !alive {
+        let pid = v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        if !platform::process_alive(pid) {
             let _ = std::fs::remove_file(&p);
         }
     }
-}
-
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 fn write_lockfile(inner: &Inner) -> anyhow::Result<()> {
@@ -257,15 +251,14 @@ fn write_lockfile(inner: &Inner) -> anyhow::Result<()> {
         "workspaceFolders": folders,
         "ideName": IDE_NAME,
         "transport": "ws",
-        "runningInWindows": false,
+        "runningInWindows": cfg!(windows),
         "authToken": inner.token,
     });
     let dir = inner.lockfile.parent().expect("lockfile has a parent");
     std::fs::create_dir_all(dir)?;
     let tmp = inner.lockfile.with_extension("lock.tmp");
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = platform::create_private_file(&tmp)?;
         f.write_all(body.to_string().as_bytes())?;
     }
     std::fs::rename(tmp, &inner.lockfile)?;

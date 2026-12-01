@@ -84,8 +84,13 @@ fn lockfile_matches_what_claude_reads() {
     assert_eq!(v["ideName"], IDE_NAME);
     assert_eq!(v["authToken"], srv.token());
     assert_eq!(v["workspaceFolders"], json!(["/tmp/proj"]));
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(v["runningInWindows"], json!(cfg!(windows)));
+    assert_ne!(srv.token(), "00000000-0000-0000-0000-000000000000", "token must be random");
     drop(srv);
     assert!(!lock.exists(), "lockfile removed on drop");
 }

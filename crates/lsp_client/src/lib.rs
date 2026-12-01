@@ -117,11 +117,10 @@ impl LspServer {
     }
 
     pub fn start_with_timeout(name: &str, program: &Path, args: &[&str], root: &Path, init_timeout: Duration) -> Result<Arc<Self>> {
-        use std::os::unix::process::CommandExt;
-        let mut child = Command::new(program)
+        let mut cmd = Command::new(program);
+        // Own process group: wrappers (node → native binary) are all stopped on drop.
+        let mut child = platform::new_process_group(&mut cmd)
             .args(args)
-            // Own process group: wrappers (node → native binary) are all stopped on drop.
-            .process_group(0)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -381,16 +380,11 @@ impl Drop for LspServer {
         let _ = self.send(&json!({"jsonrpc": "2.0", "id": 0, "method": "shutdown"}));
         let _ = self.send(&json!({"jsonrpc": "2.0", "method": "exit"}));
         if let Ok(mut c) = self.child.lock() {
-            let pid = c.id() as i32;
-            // SAFETY: signalling the process group we created for this server.
-            unsafe {
-                libc::killpg(pid, libc::SIGTERM);
-            }
+            let pid = c.id();
+            platform::terminate_tree(pid);
             let _ = c.kill();
             let _ = c.wait();
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
+            platform::kill_tree(pid);
         }
     }
 }
@@ -424,6 +418,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // The fake server is a shell script.
     fn drop_kills_whole_process_group() {
         // A fake "server" that spawns a grandchild and never answers initialize.
         let dir = std::env::temp_dir().join(format!("jt-lsp-pg-{}", std::process::id()));
