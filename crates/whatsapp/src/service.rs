@@ -93,13 +93,9 @@ pub struct WhatsApp {
 
 static GLOBAL: OnceLock<WhatsApp> = OnceLock::new();
 
-/// `~/Library/Application Support/juan-terminal/whatsapp`.
+/// `<state dir>/whatsapp` (`~/Library/Application Support/juan-terminal/whatsapp` on macOS).
 pub fn data_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("JUAN_TERMINAL_STATE_DIR") {
-        return PathBuf::from(d).join("whatsapp");
-    }
-    let home = platform::home_dir().to_string_lossy().into_owned();
-    PathBuf::from(home).join("Library/Application Support/juan-terminal/whatsapp")
+    workspace_state::state_dir().join("whatsapp")
 }
 
 fn safe(s: &str) -> String {

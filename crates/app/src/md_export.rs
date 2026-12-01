@@ -33,8 +33,7 @@ pub struct Branding {
 }
 
 fn settings_path() -> PathBuf {
-    let home = platform::home_dir();
-    home.join("Library/Application Support/juan-terminal/pdf-branding.json")
+    workspace_state::state_dir().join("pdf-branding.json")
 }
 
 /// Git root (or the file's folder): branding is remembered per project.

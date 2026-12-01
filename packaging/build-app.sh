@@ -19,7 +19,8 @@ FRAGUA_VERSION="$VERSION" /usr/sbin/taskpolicy -c utility cargo build --profile 
 
 rm -rf "$WORK"
 mkdir -p "$WORK/Contents/MacOS" "$WORK/Contents/Resources"
-cp "target/$PROFILE/juan-terminal" "$WORK/Contents/MacOS/juan-terminal"
+# The bundle keeps its executable name (bundle id, pgrep in update.sh).
+cp "target/$PROFILE/fragua" "$WORK/Contents/MacOS/juan-terminal"
 
 # Icon: 1024 PNG (rounded photo) -> iconset -> icns.
 ICONSET=target/bundle/AppIcon.iconset

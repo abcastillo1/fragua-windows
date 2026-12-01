@@ -7,7 +7,7 @@ GPUI. One process, no Electron, no embedded browser, no background services.
 
 ```
 crates/
-  app/              binary `juan-terminal`: GPUI window, menus, keymap, views
+  app/              binary `fragua` (package `juan-terminal`): GPUI window, menus, keymap, views
     main.rs           entry point, menus, key bindings, window creation
     workspace.rs      root view: project sidebar, terminal tabs, persistence glue
     terminal_view.rs  terminal grid element, keyboard/IME/mouse/scroll handling

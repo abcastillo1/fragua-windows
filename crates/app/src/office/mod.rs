@@ -100,7 +100,7 @@ pub fn to_text(path: &Path) -> Res<String> {
 /// user's global attributes. Returns its path.
 pub fn install_git_textconv() -> Option<std::path::PathBuf> {
     let home = platform::home_dir();
-    let dir = home.join("Library/Application Support/juan-terminal");
+    let dir = workspace_state::state_dir();
     std::fs::create_dir_all(&dir).ok()?;
     let user = std::process::Command::new("git").args(["config", "--global", "core.attributesFile"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
     let user = user.map(|u| if let Some(r) = u.strip_prefix("~/") { home.join(r) } else { u.into() }).unwrap_or_else(|| home.join(".config/git/attributes"));

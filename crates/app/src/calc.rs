@@ -307,8 +307,7 @@ fn now() -> u64 {
 }
 
 fn cache_path() -> PathBuf {
-    let home = platform::home_dir().to_string_lossy().into_owned();
-    PathBuf::from(home).join("Library/Application Support/juan-terminal/fx-rates.json")
+    workspace_state::state_dir().join("fx-rates.json")
 }
 
 fn parse_rates(body: &str, fetched: u64) -> Option<Rates> {

@@ -3186,6 +3186,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ico"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d75e94d66081e4d8dcd098bd8dc5254800fea14a26389b298410158d834de167"
+dependencies = [
+ "byteorder",
+ "png 0.18.1",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3498,9 +3508,11 @@ dependencies = [
  "code_quality",
  "core-foundation 0.10.0",
  "editor",
+ "embed-resource",
  "futures",
  "git_engine",
  "gpui",
+ "ico",
  "image",
  "imagesize",
  "libc",
@@ -3522,6 +3534,8 @@ dependencies = [
  "terminal_engine",
  "ureq",
  "whatsapp",
+ "windows 0.61.3",
+ "windows-future",
  "windows-sys 0.59.0",
  "workspace_state",
  "zip",
@@ -7691,6 +7705,7 @@ dependencies = [
  "tokio",
  "ureq",
  "whatsapp-rust",
+ "workspace_state",
 ]
 
 [[package]]

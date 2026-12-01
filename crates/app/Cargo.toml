@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "juan-terminal"
+name = "fragua"
 path = "src/main.rs"
 
 [dependencies]
@@ -55,3 +55,9 @@ windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_Syst
 # WinRT: PDF rendering (Windows.Data.Pdf). Same version gpui already pulls in.
 windows = { version = "=0.61.3", features = ["Foundation", "Data_Pdf", "Storage", "Storage_Streams", "Win32_System_WinRT"] }
 windows-future = "=0.2.1"
+
+# Windows resources (icon, version info) compiled by build.rs.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "=3.0.12"
+ico = "=0.6.0"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }

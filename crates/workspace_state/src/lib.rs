@@ -287,8 +287,9 @@ pub fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("JUAN_TERMINAL_STATE_DIR") {
         return PathBuf::from(dir);
     }
-    // ~/Library/Application Support/juan-terminal on macOS, %APPDATA%\juan-terminal on Windows.
-    platform::data_dir().join("juan-terminal")
+    // ~/Library/Application Support/juan-terminal on macOS (the folder kept its original name);
+    // %APPDATA%\Fragua on Windows.
+    platform::data_dir().join(if cfg!(windows) { "Fragua" } else { "juan-terminal" })
 }
 
 pub struct StateStore {

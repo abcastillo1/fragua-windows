@@ -83,7 +83,9 @@ fn tray() -> Option<&'static Tray> {
                     }
                     let mut d = icon_data(hwnd);
                     d.uFlags = NIF_ICON | NIF_TIP;
-                    d.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+                    // The app icon (resource 1, see build.rs), else the generic one.
+                    let own = LoadIconW(inst, 1 as _);
+                    d.hIcon = if own.is_null() { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) } else { own };
                     fill(&mut d.szTip, "Fragua");
                     Shell_NotifyIconW(NIM_ADD, &d);
                     let _ = ready_tx.send(hwnd as usize);

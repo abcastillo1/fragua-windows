@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 platform = { path = "../platform" }
+workspace_state = { path = "../workspace_state" }
 whatsapp-rust = { version = "=0.7.0", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 anyhow.workspace = true
