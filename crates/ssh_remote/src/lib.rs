@@ -30,13 +30,14 @@ pub fn control_dir() -> PathBuf {
 
 /// Common `-o` options. `batch`: never prompt (background work).
 pub fn base_options(server: &SshServer, batch: bool) -> Vec<String> {
-    let mut v: Vec<String> = vec![
-        "-o".into(),
-        "ControlMaster=auto".into(),
-        "-o".into(),
-        format!("ControlPath={}/%C", control_dir().display()),
-        "-o".into(),
-        "ControlPersist=300".into(),
+    let mut v: Vec<String> = Vec::new();
+    // Windows' OpenSSH has no connection multiplexing (ControlMaster needs Unix sockets):
+    // every operation opens its own connection there, so background work needs a key or
+    // ssh-agent (BatchMode can't answer a password).
+    if cfg!(unix) {
+        v.extend(["-o".into(), "ControlMaster=auto".into(), "-o".into(), format!("ControlPath={}/%C", control_dir().display()), "-o".into(), "ControlPersist=300".into()]);
+    }
+    v.extend([
         "-o".into(),
         "ServerAliveInterval=30".into(),
         "-o".into(),
@@ -44,7 +45,7 @@ pub fn base_options(server: &SshServer, batch: bool) -> Vec<String> {
         // First connection to a new host trusts its key (TOFU); a *changed* key still fails.
         "-o".into(),
         "StrictHostKeyChecking=accept-new".into(),
-    ];
+    ]);
     if batch {
         v.extend(["-o".into(), "BatchMode=yes".into()]);
     }

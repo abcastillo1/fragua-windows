@@ -2,7 +2,8 @@
 //! downloads, the sidebar "now playing" card, the theater view and the global media keys.
 
 pub mod music;
-#[cfg_attr(not(target_os = "macos"), path = "../../stub/music_engine.rs")]
+#[cfg_attr(windows, path = "../../win/music_engine.rs")]
+#[cfg_attr(all(not(windows), not(target_os = "macos")), path = "../../stub/music_engine.rs")]
 pub mod music_engine;
 pub mod music_proxy;
 pub mod music_ui;

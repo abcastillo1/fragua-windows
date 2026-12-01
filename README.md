@@ -120,9 +120,9 @@ Where a group policy only allows signed scripts, build directly: `cargo build --
 
 State lives in `%APPDATA%\Fragua\`. Shortcuts follow Windows conventions: ⌘ is Ctrl (Ctrl+P, Ctrl+Shift+P…), the launcher is **Alt+Space**, and inside terminals copy / paste are **Ctrl+Shift+C / V** so Ctrl+C still interrupts; Ctrl+Shift+T / W open and close terminal tabs.
 
-Terminals run PowerShell 7 (`pwsh`) when installed, else Windows PowerShell. What works: terminals (ConPTY), editor, git, project search, Claude Code integration, ports panel, launcher with Start-menu apps, notifications, clipboard history (text and files), PDF viewing, 2FA and Google secrets in Credential Manager.
+Terminals run PowerShell 7 (`pwsh`) when installed, else Windows PowerShell. What works: terminals (ConPTY), editor, git, project search, Claude Code integration, ports panel, launcher with Start-menu apps, notifications, clipboard history (text and files), PDF viewing, audio (music plugin, voice notes), SSH servers (with a key or ssh-agent: Windows' OpenSSH has no connection sharing, so background SFTP can't reuse a password login), 2FA and Google secrets in Credential Manager.
 
-Not yet on Windows: audio / video playback (music plugin, voice notes), PDF annotations and find, the notch clipboard shelf, the Brave browser tools (AppleScript), system-wide website blocking (`hosts`), and the native prompt blocks on Windows 10, whose console host drops the OSC 8 links they use (set `JT_NATIVE_PROMPT=1` where OSC 8 is forwarded, e.g. Windows 11).
+Not yet on Windows: video playback, recording voice notes, PDF annotations and find, the notch clipboard shelf, the Brave browser tools (AppleScript), system-wide website blocking (`hosts`), and the native prompt blocks on Windows 10, whose console host drops the OSC 8 links they use (set `JT_NATIVE_PROMPT=1` where OSC 8 is forwarded, e.g. Windows 11).
 
 ## Shortcuts
 

@@ -72,6 +72,9 @@ mod winicon;
 #[cfg(windows)]
 #[path = "win/pdf.rs"]
 mod winpdf;
+#[cfg(windows)]
+#[path = "win/media.rs"]
+mod winmedia;
 #[cfg_attr(windows, path = "win/notify.rs")]
 #[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/notify.rs")]
 mod notify;

@@ -10,7 +10,7 @@ use windows::core::{HSTRING, Interface};
 use windows_future::IAsyncOperation;
 
 /// WinRT needs an apartment on the calling thread (idempotent; MTA works for these APIs).
-fn init_apartment() {
+pub fn init_apartment() {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
     // SAFETY: plain call; "already initialized" results are fine.
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };

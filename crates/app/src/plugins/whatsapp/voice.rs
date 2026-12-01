@@ -203,8 +203,39 @@ pub fn waveform_of(wav: &Path, n: usize) -> Vec<u8> {
 pub struct Player {
     obj: Id,
 }
-#[cfg(not(target_os = "macos"))]
-/// TODO non-macOS: play the cached WAV (e.g. Media Foundation). Never opens for now.
+/// Windows: WinRT MediaPlayer (see win/media.rs) on the cached WAV.
+#[cfg(windows)]
+pub struct Player {
+    p: crate::winmedia::Player,
+}
+#[cfg(windows)]
+impl Player {
+    pub fn open(path: &Path) -> Option<Self> {
+        let p = crate::winmedia::Player::new(false).ok()?;
+        p.load_file(path);
+        p.failure().is_none().then_some(Self { p })
+    }
+    pub fn play(&self) {
+        self.p.play();
+    }
+    pub fn pause(&self) {
+        self.p.pause();
+    }
+    pub fn is_playing(&self) -> bool {
+        self.p.is_playing()
+    }
+    pub fn current(&self) -> f64 {
+        self.p.time()
+    }
+    pub fn duration(&self) -> f64 {
+        self.p.duration().unwrap_or(0.)
+    }
+    pub fn set_rate(&self, rate: f32) {
+        self.p.set_rate(rate);
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub struct Player {
     never: std::convert::Infallible,
 }
@@ -251,7 +282,7 @@ impl Player {
         }
     }
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 impl Player {
     pub fn open(_path: &Path) -> Option<Self> {
         None
