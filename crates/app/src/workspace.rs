@@ -759,10 +759,15 @@ impl Workspace {
     /// Claude Code tab; with `resume`, it continues that session (`claude --resume <id>`).
     fn open_claude_resume(&mut self, cwd: Option<PathBuf>, repository: Option<String>, resume: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.spawn_terminal(cwd, repository, window, cx) {
-            let line = match resume.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+            let mut line = match resume.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
                 Some(id) => format!("claude --resume {id}\r"),
                 None => "claude\r".to_string(),
             };
+            // Windows: the app has the user's full PATH, so a miss is real. Say how to get it
+            // instead of PowerShell's "not recognized" error.
+            if cfg!(windows) && code_quality::which("claude").is_none() {
+                line = "Write-Host \"Claude Code isn't installed (or not on PATH). Install it with: npm install -g @anthropic-ai/claude-code\" -ForegroundColor Yellow\r".into();
+            }
             view.update(cx, |t, cx| {
                 t.label = Some("Claude".into());
                 // Typed ahead: the shell reads it once its startup files are loaded.
@@ -873,6 +878,13 @@ impl Workspace {
         let jt_id = format!("t{}-{}", std::process::id(), self.next_terminal_id);
         self.next_terminal_id += 1;
         env.extend(self.claude_terminal_env(&jt_id));
+        if cfg!(windows) {
+            let f = crate::shell_integration::cwd_file(&jt_id);
+            if let Some(d) = f.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            env.insert("JT_CWD_FILE".into(), f.to_string_lossy().into_owned());
+        }
         if let Some(p) = self.active_project() {
             env.insert("JT_PROJECT_ID".into(), p.id.clone());
             if let Some(cfg) = crate::servers_mcp_config(p) {
@@ -880,6 +892,8 @@ impl Workspace {
             }
             env.extend(p.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        // Windows: PowerShell with Fragua's prompt integration (block markers, cwd).
+        let program = program.or_else(|| cfg!(windows).then(crate::shell_integration::windows_shell));
         let config = SessionConfig { cwd: cwd.clone(), env, program, restore: self.pending_restore.take(), ..SessionConfig::default() };
         let (session, rx) = match TerminalSession::spawn(config, TermDims::new(80, 24, 8, 16), theme::terminal_palette()) {
             Ok(s) => s,

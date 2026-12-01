@@ -762,11 +762,34 @@ impl TerminalSession {
         (n > 0).then(|| PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned()))
     }
 
-    /// Working directory of the foreground process in this terminal (macOS `proc_pidinfo`).
-    /// Windows: not available yet (another process's cwd lives in its PEB); callers fall back
-    /// to the terminal's initial directory. TODO(windows): OSC 7 from the shell prompt.
+    /// Working directory of the shell in this terminal. Windows can't read another process's
+    /// cwd (it lives in its PEB), so this is the `path` of the newest `jt://prompt` marker the
+    /// shell integration printed (bottom-up over the screen and recent scrollback). `None`
+    /// without the integration; callers fall back to the terminal's initial directory.
     #[cfg(windows)]
     pub fn foreground_cwd(&self) -> Option<PathBuf> {
+        use alacritty_terminal::index::{Column, Line};
+        if self.exited {
+            return None;
+        }
+        let term = self.term.lock();
+        let grid = term.grid();
+        let bottom = grid.screen_lines() as i32 - 1;
+        let top = (-(grid.history_size() as i32)).max(bottom - 5000);
+        let cols = grid.columns();
+        for line in (top..=bottom).rev() {
+            let row = &grid[Line(line)];
+            // The prompt marker starts its row: only the first link of a row matters.
+            if let Some(link) = (0..cols).find_map(|c| row[Column(c)].hyperlink()) {
+                if let Some((name, q)) = parse_mark_uri(link.uri()) {
+                    if name == "prompt" {
+                        if let Some(p) = q.get("path").filter(|p| !p.is_empty()) {
+                            return Some(PathBuf::from(p));
+                        }
+                    }
+                }
+            }
+        }
         None
     }
 
@@ -1181,6 +1204,34 @@ mod tests {
         s.snapshot(&mut snap);
         let rows: Vec<String> = (0..10).map(|r| snap.row_text(r)).collect();
         assert!(rows.iter().any(|r| r.trim() == "hello"), "{rows:?}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Windows 10's inbox ConPTY drops OSC 8; passes on Windows 11 or with a bundled conpty.dll"]
+    fn conpty_passes_prompt_marker_and_cwd() {
+        // ConPTY must forward OSC 8 links: the PowerShell integration's prompt marker carries
+        // the shell's folder, which is the only cwd Windows gives us.
+        let script = r"[Console]::Write([char]27 + ']8;;jt://prompt?cwd=~&path=C:%5CUsers%5Cx%20y' + [char]27 + '\~' + [char]27 + ']8;;' + [char]27 + '\' + [char]10); Start-Sleep -Seconds 8";
+        let config = SessionConfig { program: Some(("powershell.exe".into(), vec!["-NoProfile".into(), "-Command".into(), script.into()])), ..Default::default() };
+        let (mut s, mut rx) = TerminalSession::spawn(config, TermDims::new(80, 10, 8, 16), Palette::dark()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            if let Some(p) = s.foreground_cwd() {
+                break Some(p);
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            while let Ok(ev) = rx.try_recv() {
+                s.process_event(ev);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut snap = Snapshot::default();
+        s.snapshot(&mut snap);
+        let rows: Vec<String> = (0..4).map(|r| snap.row_text(r)).collect();
+        assert_eq!(found, Some(PathBuf::from(r"C:\Users\x y")), "rows {rows:?} marks {:?}", snap.marks);
     }
 
     #[test]

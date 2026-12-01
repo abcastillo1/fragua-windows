@@ -580,7 +580,7 @@ impl TerminalView {
     }
 
     pub fn current_cwd(&self) -> Option<PathBuf> {
-        self.session.foreground_cwd().or_else(|| self.initial_cwd.clone())
+        self.session.foreground_cwd().or_else(|| crate::shell_integration::reported_cwd(&self.jt_id)).or_else(|| self.initial_cwd.clone())
     }
 
     pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
