@@ -46,6 +46,10 @@ pub fn caption_buttons(window: &Window) -> Option<AnyElement> {
     };
     Some(
         div()
+            .id("caption-buttons")
+            // GPUI offers the press to the app before acting on the caption button; the tab
+            // bar underneath must not get it, or the button never fires.
+            .occlude()
             .absolute()
             .top_0()
             .right_0()
