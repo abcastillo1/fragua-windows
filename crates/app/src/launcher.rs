@@ -64,7 +64,24 @@ fn icon_path_for(app: &Path) -> PathBuf {
     icon_dir().join(format!("{safe}.png"))
 }
 
+/// Installed applications: Start-menu shortcuts (opened with their default handler).
+#[cfg(windows)]
+fn scan_apps() -> Vec<AppEntry> {
+    let mut out: Vec<AppEntry> = Vec::new();
+    for p in crate::winicon::start_menu_apps() {
+        let Some(name) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+        if out.iter().any(|a| a.name == name) {
+            continue;
+        }
+        let icon = icon_path_for(&p);
+        out.push(AppEntry { name, path: p, icon });
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
 /// Installed applications (cheap directory listing; run on every open so new installs show).
+#[cfg(not(windows))]
 fn scan_apps() -> Vec<AppEntry> {
     let home = platform::home_dir();
     let dirs = [
@@ -192,8 +209,11 @@ unsafe fn app_icon_png(app: &Path, side: f64) -> Option<Vec<u8>> {
         result
     }
 }
-#[cfg(not(target_os = "macos"))]
-// TODO non-macOS: extract the exe icon (SHGetFileInfo / IShellItemImageFactory).
+#[cfg(windows)]
+unsafe fn app_icon_png(app: &Path, _side: f64) -> Option<Vec<u8>> {
+    crate::winicon::icon_png(app)
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
 unsafe fn app_icon_png(_app: &Path, _side: f64) -> Option<Vec<u8>> {
     None
 }

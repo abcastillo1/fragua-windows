@@ -88,6 +88,7 @@ fn descends_from(pid: i32, ancestor: i32, table: &HashMap<i32, (i32, String)>) -
 }
 
 /// Parse `lsof -nP -iTCP -sTCP:LISTEN -F pcn` output into pid → (name, [(port, addr)]).
+#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_lsof(out: &str) -> BTreeMap<i32, (String, Vec<(u16, String)>)> {
     let mut map: BTreeMap<i32, (String, Vec<(u16, String)>)> = BTreeMap::new();
     let mut pid = None;
