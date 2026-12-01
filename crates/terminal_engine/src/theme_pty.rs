@@ -5,8 +5,12 @@
 //! - After `CSI ? 2031 h`, every theme switch sends that report unprompted (Claude Code's "auto"
 //!   theme, neovim, … repaint in place). `CSI ? 2031 l` turns it off.
 
+use std::io;
+#[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,11 +34,13 @@ impl ThemeState {
 }
 
 /// `Pty` whose reader watches the output for the sequences above.
+#[cfg(unix)]
 pub struct ThemedPty {
     inner: Pty,
     reader: ScanReader,
 }
 
+#[cfg(unix)]
 impl ThemedPty {
     pub fn new(mut inner: Pty, state: Arc<ThemeState>) -> io::Result<Self> {
         let fd = inner.reader().as_raw_fd();
@@ -54,6 +60,7 @@ impl ThemedPty {
     }
 }
 
+#[cfg(unix)]
 pub struct ScanReader {
     file: File,
     reply: File,
@@ -61,6 +68,7 @@ pub struct ScanReader {
     state: Arc<ThemeState>,
 }
 
+#[cfg(unix)]
 impl Read for ScanReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.file.read(buf)?;
@@ -77,6 +85,7 @@ impl Read for ScanReader {
     }
 }
 
+#[cfg(unix)]
 impl EventedReadWrite for ThemedPty {
     type Reader = ScanReader;
     type Writer = File;
@@ -102,6 +111,47 @@ impl EventedReadWrite for ThemedPty {
     }
 }
 
+/// Windows: ConPTY's pipes can't be duplicated like a Unix fd, so the output isn't scanned yet
+/// and the theme reports above aren't sent. TODO(windows): wrap the ReadPipe in a scanning
+/// reader and reply through the WritePipe.
+#[cfg(windows)]
+pub struct ThemedPty {
+    inner: Pty,
+}
+
+#[cfg(windows)]
+impl ThemedPty {
+    pub fn new(inner: Pty, _state: Arc<ThemeState>) -> io::Result<Self> {
+        Ok(Self { inner })
+    }
+}
+
+#[cfg(windows)]
+impl EventedReadWrite for ThemedPty {
+    type Reader = <Pty as EventedReadWrite>::Reader;
+    type Writer = <Pty as EventedReadWrite>::Writer;
+
+    unsafe fn register(&mut self, poll: &Arc<Poller>, interest: Event, mode: PollMode) -> io::Result<()> {
+        unsafe { self.inner.register(poll, interest, mode) }
+    }
+
+    fn reregister(&mut self, poll: &Arc<Poller>, interest: Event, mode: PollMode) -> io::Result<()> {
+        self.inner.reregister(poll, interest, mode)
+    }
+
+    fn deregister(&mut self, poll: &Arc<Poller>) -> io::Result<()> {
+        self.inner.deregister(poll)
+    }
+
+    fn reader(&mut self) -> &mut Self::Reader {
+        self.inner.reader()
+    }
+
+    fn writer(&mut self) -> &mut Self::Writer {
+        self.inner.writer()
+    }
+}
+
 impl EventedPty for ThemedPty {
     fn next_child_event(&mut self) -> Option<ChildEvent> {
         self.inner.next_child_event()
@@ -115,6 +165,7 @@ impl OnResize for ThemedPty {
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg_attr(windows, allow(dead_code))] // Scanner is only wired into the Unix PTY for now.
 enum Found {
     Query,
     Notify(bool),
@@ -122,12 +173,14 @@ enum Found {
 
 /// Minimal CSI recognizer for `ESC [ ? params final`; survives sequences split across reads.
 #[derive(Default)]
+#[cfg_attr(windows, allow(dead_code))]
 struct Scanner {
     state: u8, // 0 ground, 1 after ESC, 2 after ESC [, 3 in private params
     params: Vec<u16>,
     cur: Option<u16>,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 impl Scanner {
     fn feed(&mut self, b: u8) -> Option<Found> {
         match (self.state, b) {

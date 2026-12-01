@@ -6404,6 +6404,7 @@ dependencies = [
  "futures",
  "libc",
  "log",
+ "platform",
  "polling",
 ]
 

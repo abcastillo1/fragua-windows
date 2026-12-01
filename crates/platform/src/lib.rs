@@ -92,6 +92,73 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// Windows has no "foreground process group" for a console: the closest equivalent is the
+/// most deeply nested descendant of the shell (`powershell` → `node` → `claude`), newest first
+/// on ties. Console hosts (`conhost`, `OpenConsole`) are skipped. Returns its pid and exe path.
+#[cfg(windows)]
+pub fn deepest_descendant(root: u32) -> Option<(u32, std::path::PathBuf)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+
+    let mut procs: Vec<(u32, u32, String)> = Vec::new(); // (pid, parent, exe name)
+    // SAFETY: snapshot handle checked and closed; entry has dwSize set as the API requires.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            procs.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..len])));
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    let host = |name: &str| name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe");
+    // Breadth-first walk; the last pid reached at the greatest depth wins (pids grow over time
+    // only loosely on Windows, so "last seen in the snapshot" is the tie-break).
+    let mut best: Option<(usize, u32)> = None;
+    let mut level = vec![root];
+    let mut depth = 0;
+    while !level.is_empty() && depth < 32 {
+        let mut next = Vec::new();
+        for &(pid, parent, ref name) in &procs {
+            // Parent pids are reused on Windows: a child must not be its own ancestor.
+            if pid != root && level.contains(&parent) && !host(name) {
+                next.push(pid);
+                best = Some((depth + 1, pid));
+            }
+        }
+        level = next;
+        depth += 1;
+    }
+    let pid = best.map(|(_, p)| p)?;
+    process_exe(pid).map(|exe| (pid, exe))
+}
+
+/// Full path of a process's executable.
+#[cfg(windows)]
+pub fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    // SAFETY: handle checked and closed; buffer length passed in characters.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        ok.then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
+    }
+}
+
 /// The user's home folder (`$HOME` on Unix, the profile folder on Windows, where `HOME` is
 /// usually unset when the app is opened from Explorer).
 pub fn home_dir() -> std::path::PathBuf {
@@ -170,6 +237,30 @@ mod tests {
         kill_tree(pid);
         let _ = child.wait();
         assert!(!process_alive(pid));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn finds_deepest_descendant() {
+        // cmd → ping: ping is the deepest descendant of cmd.
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+        let mut child = new_process_group(&mut cmd).spawn().unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let found = loop {
+            if let Some((_, exe)) = deepest_descendant(pid) {
+                break Some(exe);
+            }
+            if std::time::Instant::now() > deadline {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        kill_tree(pid);
+        let _ = child.wait();
+        let exe = found.expect("no descendant found");
+        assert!(exe.to_string_lossy().to_ascii_lowercase().ends_with("ping.exe"), "{}", exe.display());
     }
 
     #[test]

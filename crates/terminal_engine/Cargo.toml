@@ -9,5 +9,8 @@ alacritty_terminal.workspace = true
 anyhow.workspace = true
 log.workspace = true
 futures.workspace = true
-libc.workspace = true
+platform = { path = "../platform" }
 polling = "=3.11.0"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -235,6 +236,21 @@ fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// Login shell used when the session doesn't name a program.
+#[cfg(unix)]
+fn default_shell() -> tty::Shell {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    tty::Shell::new(shell, vec!["-l".into()])
+}
+
+/// Windows: PowerShell 7 (`pwsh`) when it's on PATH, else the built-in Windows PowerShell.
+#[cfg(windows)]
+fn default_shell() -> tty::Shell {
+    let on_path = |exe: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()));
+    let shell = if on_path("pwsh.exe") { "pwsh.exe" } else { "powershell.exe" };
+    tty::Shell::new(shell.into(), vec!["-NoLogo".into()])
+}
+
 pub struct TerminalSession {
     term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
@@ -242,6 +258,8 @@ pub struct TerminalSession {
     palette: Palette,
     theme: Arc<ThemeState>,
     dims: TermDims,
+    /// PTY master, for `tcgetpgrp` (the foreground job). ConPTY has no equivalent.
+    #[cfg(unix)]
     master_fd: i32,
     child_pid: u32,
     exited: bool,
@@ -267,10 +285,7 @@ impl TerminalSession {
 
         let shell = match config.program {
             Some((program, args)) => tty::Shell::new(program, args),
-            None => {
-                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-                tty::Shell::new(shell, vec!["-l".into()])
-            }
+            None => default_shell(),
         };
 
         let cwd = config.cwd.filter(|p| p.is_dir());
@@ -279,11 +294,18 @@ impl TerminalSession {
             working_directory: cwd,
             drain_on_exit: true,
             env,
+            // Quote args with spaces when building the Windows command line.
+            #[cfg(windows)]
+            escape_args: true,
         };
 
         let pty = tty::new(&options, dims.window_size(), 0).context("failed to open PTY")?;
+        #[cfg(unix)]
         let master_fd = pty.file().as_raw_fd();
+        #[cfg(unix)]
         let child_pid = pty.child().id();
+        #[cfg(windows)]
+        let child_pid = pty.child_watcher().pid().map_or(0, |p| p.get());
 
         let (tx, rx) = unbounded();
         let redraw_pending = Arc::new(AtomicBool::new(false));
@@ -314,6 +336,7 @@ impl TerminalSession {
                 palette,
                 theme,
                 dims,
+                #[cfg(unix)]
                 master_fd,
                 child_pid,
                 exited: false,
@@ -713,6 +736,17 @@ impl TerminalSession {
     }
 
     /// Executable path of the foreground process (e.g. to know `claude` is running).
+    /// Windows: the shell's most deeply nested descendant (see `platform::deepest_descendant`).
+    #[cfg(windows)]
+    pub fn foreground_exe(&self) -> Option<PathBuf> {
+        if self.exited {
+            return None;
+        }
+        platform::deepest_descendant(self.child_pid).map(|(_, exe)| exe)
+    }
+
+    /// Executable path of the foreground process (e.g. to know `claude` is running).
+    #[cfg(unix)]
     pub fn foreground_exe(&self) -> Option<PathBuf> {
         if self.exited {
             return None;
@@ -729,6 +763,15 @@ impl TerminalSession {
     }
 
     /// Working directory of the foreground process in this terminal (macOS `proc_pidinfo`).
+    /// Windows: not available yet (another process's cwd lives in its PEB); callers fall back
+    /// to the terminal's initial directory. TODO(windows): OSC 7 from the shell prompt.
+    #[cfg(windows)]
+    pub fn foreground_cwd(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Working directory of the foreground process in this terminal (macOS `proc_pidinfo`).
+    #[cfg(unix)]
     pub fn foreground_cwd(&self) -> Option<PathBuf> {
         if self.exited {
             return None;
@@ -741,6 +784,25 @@ impl TerminalSession {
     }
 }
 
+#[cfg(windows)]
+impl Drop for TerminalSession {
+    /// Kill the shell's whole process tree (dev servers, claude…), then close the ConPTY.
+    /// Done in that order so children don't outlive the console as orphans.
+    fn drop(&mut self) {
+        let (pid, sender) = (self.child_pid, self.sender.clone());
+        std::thread::Builder::new()
+            .name("pty-teardown".into())
+            .spawn(move || {
+                if pid != 0 {
+                    platform::kill_tree(pid);
+                }
+                let _ = sender.send(Msg::Shutdown);
+            })
+            .ok();
+    }
+}
+
+#[cfg(unix)]
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         // Order matters. If the reader stops first, programs that print on exit (claude, vim…)
@@ -776,6 +838,7 @@ impl Drop for TerminalSession {
     }
 }
 
+#[cfg(unix)]
 fn signal_groups(groups: &[i32], sig: i32) {
     for g in groups {
         // SAFETY: plain kill(2) on a process group we created (setsid in the PTY child).
@@ -783,9 +846,11 @@ fn signal_groups(groups: &[i32], sig: i32) {
     }
 }
 
+#[cfg(unix)]
 /// `<libproc.h>`: list only the members of a process group.
 const PROC_PGRP_ONLY: u32 = 2;
 
+#[cfg(unix)]
 /// True while any member of process group `pgid` is alive and not a zombie.
 fn group_alive(pgid: i32) -> bool {
     // Count members via proc_listpids(PROC_PGRP_ONLY) and skip zombies.
@@ -799,6 +864,7 @@ fn group_alive(pgid: i32) -> bool {
     pids.into_iter().filter(|p| *p > 0).any(|p| !is_zombie(p))
 }
 
+#[cfg(unix)]
 fn is_zombie(pid: i32) -> bool {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -808,6 +874,7 @@ fn is_zombie(pid: i32) -> bool {
     r != size || info.pbi_status == 5
 }
 
+#[cfg(unix)]
 fn pid_cwd(pid: i32) -> Option<PathBuf> {
     use std::ffi::CStr;
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
@@ -896,6 +963,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn sh(script: &str) -> SessionConfig {
         SessionConfig {
             program: Some(("/bin/sh".into(), vec!["-c".into(), script.into()])),
@@ -916,6 +984,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn search_finds_history_and_wrapped_matches() {
         // 30 lines on an 8-row screen (most go to history), plus one wrapped across rows.
         let (mut s, mut rx) = TerminalSession::spawn(
@@ -941,6 +1010,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn osc8_jt_links_become_marks() {
         let (mut s, mut rx) = TerminalSession::spawn(
             sh("printf '\\033]8;;jt://prompt?cwd=%%7E\\033\\\\~\\033]8;;\\033\\\\\\n\\033]8;;jt://cmd\\033\\\\ls\\033]8;;\\033\\\\\\nout\\n\\033]8;;jt://end?code=1&ms=5\\033\\\\ \\033]8;;\\033\\\\\\n'"),
@@ -959,6 +1029,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn closing_kills_processes_that_print_on_exit() {
         // Prints a lot when hung up: with the old teardown it blocked forever in tty drain.
         let (s, _rx) = TerminalSession::spawn(
@@ -979,6 +1050,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn runs_command_and_renders_output() {
         let (mut s, mut rx) =
             TerminalSession::spawn(sh("printf 'hello\\n\\033[31mred\\033[0m\\n'"), TermDims::new(40, 10, 8, 16), Palette::dark())
@@ -993,6 +1065,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn passes_env_and_cwd() {
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let mut cfg = sh("printf \"$JT_TEST_VAR:$TERM:\"; pwd");
@@ -1006,6 +1079,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn input_reaches_child_and_exit_code_propagates() {
         let (mut s, mut rx) =
             TerminalSession::spawn(sh("read x; echo got:$x; exit 3"), TermDims::new(40, 5, 8, 16), Palette::dark()).unwrap();
@@ -1017,6 +1091,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn theme_query_and_mode_2031_notifications() {
         let script = "stty -echo -icanon min 9 time 30; printf '\\033[?2031h\\033[?996n'; \
                       r1=$(dd bs=9 count=1 2>/dev/null); r2=$(dd bs=9 count=1 2>/dev/null); \
@@ -1032,6 +1107,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn scrollback_is_bounded() {
         let mut cfg = sh("i=0; while [ $i -lt 300 ]; do echo line$i; i=$((i+1)); done");
         cfg.scrollback = 100;
@@ -1046,6 +1122,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn resize_updates_grid() {
         let (mut s, mut rx) =
             TerminalSession::spawn(sh("sleep 0.2; stty size"), TermDims::new(40, 10, 8, 16), Palette::dark()).unwrap();
@@ -1058,6 +1135,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn foreground_cwd_reports_directory() {
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let mut cfg = sh("sleep 2");
@@ -1068,6 +1146,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Real PTY + /bin/sh.
     fn scrollback_dump_round_trips() {
         let (mut s, mut rx) = TerminalSession::spawn(
             sh("i=0; while [ $i -lt 30 ]; do echo line$i; i=$((i+1)); done; printf '\\033[1;31mred\\033[0m plain\\n'; printf 'xxxxxxxxxxxxxxxxWrapped\\n'"),
@@ -1086,4 +1165,44 @@ mod tests {
         assert_eq!(s.dump_ansi(5).unwrap().matches("\r\n").count(), 4, "capped to the last lines");
     }
 
+
+    #[cfg(windows)]
+    fn cmd(script: &str) -> SessionConfig {
+        SessionConfig { program: Some(("cmd.exe".into(), vec!["/c".into(), script.into()])), ..Default::default() }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn conpty_runs_command_and_renders_output() {
+        let (mut s, mut rx) = TerminalSession::spawn(cmd("echo hello"), TermDims::new(40, 10, 8, 16), Palette::dark()).unwrap();
+        let code = run_until_exit(&mut s, &mut rx);
+        assert_eq!(code, Some(0));
+        let mut snap = Snapshot::default();
+        s.snapshot(&mut snap);
+        let rows: Vec<String> = (0..10).map(|r| snap.row_text(r)).collect();
+        assert!(rows.iter().any(|r| r.trim() == "hello"), "{rows:?}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn conpty_foreground_exe_and_close_kills_tree() {
+        let (s, _rx) = TerminalSession::spawn(cmd("ping -n 100 127.0.0.1"), TermDims::new(80, 24, 8, 16), Palette::dark()).unwrap();
+        assert_ne!(s.child_pid(), 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (ping, exe) = loop {
+            if let Some(found) = platform::deepest_descendant(s.child_pid()) {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "ping never started");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(exe.to_string_lossy().to_ascii_lowercase().ends_with("ping.exe"), "{}", exe.display());
+        assert_eq!(s.foreground_exe(), Some(exe));
+        drop(s);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while platform::process_alive(ping) {
+            assert!(Instant::now() < deadline, "ping {ping} still alive after close");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
