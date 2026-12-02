@@ -1153,6 +1153,7 @@ name = "code_quality"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "platform",
  "serde",
  "serde_json",
 ]
@@ -1901,6 +1902,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "platform",
  "ropey",
  "tree-sitter",
  "tree-sitter-bash",
@@ -2557,6 +2559,7 @@ name = "git_engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "platform",
 ]
 
 [[package]]
@@ -4803,6 +4806,7 @@ name = "project_search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "platform",
  "regex",
 ]
 

@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, Focusable, PromptLevel, Render, SharedString, Subscription, Window, div, prelude::*, px};
 use serde_json::Value;
@@ -114,7 +113,7 @@ pub struct TagsPanel {
 impl EventEmitter<TagsPanelEvent> for TagsPanel {}
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("git: {e}"))?;
+    let out = platform::command("git").args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -124,7 +123,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn gh(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh").args(args).current_dir(dir).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| format!("gh: {e} (¿está instalado GitHub CLI?)"))?;
+    let out = platform::command("gh").args(args).current_dir(dir).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| format!("gh: {e} (¿está instalado GitHub CLI?)"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {

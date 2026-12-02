@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 const HOSTS: &str = "/etc/hosts";
 const BEGIN: &str = "# >>> juan-terminal blocked websites (managed by juan-terminal, edit settings.toml) >>>";
@@ -159,7 +158,7 @@ fn copy_as_root(src: &Path) -> Result<(), String> {
         "do shell script \"{}\" with prompt \"Fragua needs your password to update the blocked websites in /etc/hosts.\" with administrator privileges",
         script.replace('\\', "\\\\").replace('"', "\\\"")
     );
-    let out = Command::new("/usr/bin/osascript").arg("-e").arg(apple).output().map_err(|e| format!("osascript: {e}"))?;
+    let out = platform::command("/usr/bin/osascript").arg("-e").arg(apple).output().map_err(|e| format!("osascript: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

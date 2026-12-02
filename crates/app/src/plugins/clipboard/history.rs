@@ -279,7 +279,7 @@ pub fn make_thumb(src: &Path, w: u32, h: u32) -> Option<PathBuf> {
     let (tw, th) = (((iw * k).ceil() as u32).max(1), ((ih * k).ceil() as u32).max(1));
     std::fs::create_dir_all(out.parent()?).ok()?;
     let tmp = out.with_extension("tmp.png");
-    let ok = std::process::Command::new("/usr/bin/sips")
+    let ok = platform::command("/usr/bin/sips")
         .args(["-s", "format", "png", "-z", &th.to_string(), &tw.to_string()])
         .arg(src)
         .arg("--out")
@@ -558,7 +558,7 @@ pub fn accessibility_trusted() -> bool {
 /// System Settings › Privacy & Security › Accessibility.
 #[cfg(target_os = "macos")]
 pub fn open_accessibility_settings() {
-    let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
+    let _ = platform::command("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
 }
 #[cfg(not(target_os = "macos"))]
 pub fn open_accessibility_settings() {}

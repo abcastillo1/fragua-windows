@@ -1267,7 +1267,7 @@ fn totp_title(a: &crate::totp::Account) -> String {
 fn download_dir(s: &SshServer, remote: &str, dest_dir: &std::path::Path) -> anyhow::Result<()> {
     let mut args = ssh_remote::base_options(s, true);
     args.extend(["-r".into(), "-P".into(), s.port_or_default().to_string(), format!("{}:{}", s.destination(), remote), dest_dir.display().to_string()]);
-    let st = std::process::Command::new("scp").args(&args).stdin(std::process::Stdio::null()).output()?;
+    let st = platform::command("scp").args(&args).stdin(std::process::Stdio::null()).output()?;
     if !st.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&st.stderr).trim());
     }

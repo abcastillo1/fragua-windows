@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, PathPromptOptions, Render, Window, div, prelude::*, px};
@@ -177,7 +176,7 @@ pub fn export(md: &str, source: &Path, out: &Path, b: &Branding) -> Result<(), S
         let html = tmp.join("doc.html");
         std::fs::write(&html, to_html(md, base, &b.accent)).map_err(|e| e.to_string())?;
         let raw = tmp.join("raw.pdf");
-        let mut child = Command::new(&bin)
+        let mut child = platform::command(&bin)
             .args(["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--no-pdf-header-footer", "--hide-scrollbars"])
             .arg(format!("--user-data-dir={}", tmp.join("profile").display()))
             .arg(format!("--print-to-pdf={}", raw.display()))

@@ -43,7 +43,7 @@ pub fn import_login_env() -> &'static str {
 #[cfg(unix)]
 pub fn import_login_env() -> &'static str {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let Ok(mut child) = Command::new(&shell)
+    let Ok(mut child) = platform::command(&shell)
         .args(["-l", "-i", "-c", "/usr/bin/env -0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -133,7 +133,7 @@ mod tests {
         // A background job that keeps stdout open must not block past the budget.
         let t = std::time::Instant::now();
         // Direct check of the reader logic with the same shape as import_login_env.
-        let mut child = Command::new("/bin/zsh").args(["-c", "sleep 30 & /usr/bin/env -0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
+        let mut child = platform::command("/bin/zsh").args(["-c", "sleep 30 & /usr/bin/env -0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
         let pgid = child.id() as i32;
         let mut so = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();

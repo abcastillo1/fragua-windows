@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use gpui::{ClickEvent, Context, EventEmitter, Render, SharedString, Task, Window, div, prelude::*, px};
@@ -105,7 +104,7 @@ fn has_workflows(repo: &Path) -> bool {
 }
 
 fn gh(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh").args(args).current_dir(dir).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| format!("gh: {e} (¿está instalado GitHub CLI?)"))?;
+    let out = platform::command("gh").args(args).current_dir(dir).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| format!("gh: {e} (¿está instalado GitHub CLI?)"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -123,7 +122,7 @@ fn n(v: &Value, k: &str) -> u64 {
 
 /// Checked-out branch of `dir`, or None on detached HEAD / not a git repo.
 fn current_branch(dir: &Path) -> Option<String> {
-    let out = Command::new("git").args(["rev-parse", "--abbrev-ref", "HEAD"]).current_dir(dir).output().ok()?;
+    let out = platform::command("git").args(["rev-parse", "--abbrev-ref", "HEAD"]).current_dir(dir).output().ok()?;
     let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !b.is_empty() && b != "HEAD").then_some(b)
 }

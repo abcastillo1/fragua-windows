@@ -4,7 +4,6 @@
 //! needs Fragua to have the Screen Recording permission.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -105,7 +104,7 @@ fn text(s: impl Into<String>) -> Value {
 
 /// Runs an AppleScript; `argv` reaches the script as `item n of argv` (no quoting needed).
 fn osascript(script: &str, argv: &[&str]) -> Result<String, String> {
-    let out = Command::new("osascript").arg("-e").arg(script).args(argv).output().map_err(|e| format!("osascript: {e}"))?;
+    let out = platform::command("osascript").arg("-e").arg(script).args(argv).output().map_err(|e| format!("osascript: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
     } else {
@@ -273,7 +272,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let path: PathBuf = dir.join(format!("brave-{ts}.png"));
-    let out = Command::new("screencapture").args(["-x", "-o", &format!("-l{id}")]).arg(&path).output().map_err(|e| format!("screencapture: {e}"))?;
+    let out = platform::command("screencapture").args(["-x", "-o", &format!("-l{id}")]).arg(&path).output().map_err(|e| format!("screencapture: {e}"))?;
     if !out.status.success() || !path.exists() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!(
@@ -281,7 +280,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
         ));
     }
     // Retina captures are huge; Claude downsizes anyway, so shrink to a long edge of 1600 px.
-    let _ = Command::new("sips").args(["-Z", "1600"]).arg(&path).output();
+    let _ = platform::command("sips").args(["-Z", "1600"]).arg(&path).output();
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     Ok(vec![
         text(format!("Brave window {window}: {title} — {url}\nSaved: {}", path.display())),
@@ -427,7 +426,7 @@ pub(crate) fn js_in(target: &str, code: &str) -> Result<String, String> {
 
 /// Bring Fragua back to the front (works from the MCP helper process too).
 pub fn activate_self() {
-    let _ = Command::new("osascript").args(["-e", "tell application id \"dev.juan-terminal.app\" to activate"]).output();
+    let _ = platform::command("osascript").args(["-e", "tell application id \"dev.juan-terminal.app\" to activate"]).output();
 }
 
 /// Let the user pick an element in the active Brave tab (blocks until click, Esc, cancel or
@@ -473,9 +472,9 @@ pub fn pick_element(timeout: Duration) -> Result<Option<Pick>, String> {
         let path = dir.join(format!("pick-{ts}.png"));
         // The overlay is gone already; give the page a frame to repaint.
         std::thread::sleep(Duration::from_millis(120));
-        let ok = Command::new("screencapture").args(["-x", &format!("-R{x},{y},{w},{h}")]).arg(&path).status().is_ok_and(|s| s.success());
+        let ok = platform::command("screencapture").args(["-x", &format!("-R{x},{y},{w},{h}")]).arg(&path).status().is_ok_and(|s| s.success());
         (ok && path.exists()).then(|| {
-            let _ = Command::new("sips").args(["-Z", "1600"]).arg(&path).output();
+            let _ = platform::command("sips").args(["-Z", "1600"]).arg(&path).output();
             path
         })
     });
@@ -528,5 +527,5 @@ fn pick_summary(v: &Value, shot: Option<&std::path::Path>) -> String {
 /// Put a PNG on the clipboard (Claude Code reads it on Ctrl-V).
 pub fn png_to_clipboard(path: &std::path::Path) -> bool {
     let script = "on run argv\n set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)\nend run";
-    Command::new("osascript").arg("-e").arg(script).arg(path).status().is_ok_and(|s| s.success())
+    platform::command("osascript").arg("-e").arg(script).arg(path).status().is_ok_and(|s| s.success())
 }

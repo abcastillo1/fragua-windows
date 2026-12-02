@@ -188,7 +188,7 @@ mod pwsh_tests {
         let script = format!("{}\n$p = prompt; [Console]::Out.Write($p)", super::PWSH_INTEGRATION);
         let n = args.len();
         args[n - 1] = super::encoded_command(&script);
-        let out = std::process::Command::new(exe).args(&args).envs(env.iter().copied()).current_dir(std::env::temp_dir()).output().unwrap();
+        let out = platform::command(exe).args(&args).envs(env.iter().copied()).current_dir(std::env::temp_dir()).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }

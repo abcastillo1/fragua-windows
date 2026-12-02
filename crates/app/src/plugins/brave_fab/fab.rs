@@ -330,7 +330,7 @@ fn icon_data_uri(path: &std::path::Path) -> Option<String> {
         std::fs::read(path).ok().filter(|b| b.len() < 200_000).map(|b| format!("data:image/svg+xml;base64,{}", b64(&b)))
     } else {
         let tmp = std::env::temp_dir().join(format!("fragua-fab-icon-{}.png", std::process::id()));
-        let ok = std::process::Command::new("sips").args(["-Z", "48", "-s", "format", "png"]).arg(path).arg("--out").arg(&tmp).output().is_ok_and(|o| o.status.success());
+        let ok = platform::command("sips").args(["-Z", "48", "-s", "format", "png"]).arg(path).arg("--out").arg(&tmp).output().is_ok_and(|o| o.status.success());
         let bytes = ok.then(|| std::fs::read(&tmp).ok()).flatten();
         let _ = std::fs::remove_file(&tmp);
         bytes.map(|b| format!("data:image/png;base64,{}", b64(&b)))

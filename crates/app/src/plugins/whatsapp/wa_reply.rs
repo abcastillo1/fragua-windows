@@ -8,7 +8,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use whatsapp::{MsgKind, WhatsApp};
 
@@ -180,7 +180,7 @@ pub fn suggest(jid: &str, instruction: &str) -> Result<String, String> {
     let projects = linked_projects(jid);
     let prompt = prompt(jid, instruction, &projects);
     let folders = project_folders(&projects);
-    let mut cmd = Command::new(claude);
+    let mut cmd = platform::command(claude);
     cmd.args(["-p", "--output-format", "text"]);
     if projects.is_empty() {
         cmd.args(["--allowedTools", READ_TOOLS]);

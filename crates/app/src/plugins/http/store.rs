@@ -6,7 +6,7 @@
 //! `<state>/http/state.json` (active environment).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
@@ -778,7 +778,7 @@ pub fn send(p: &Prepared, pid: Arc<AtomicU32>) -> Response {
     let _ = std::fs::create_dir_all(&tmp);
     let (hfile, bfile) = (tmp.join("headers"), tmp.join("body"));
     let timeout = plugins::choice_number(HTTP, "timeout").unwrap_or(60);
-    let mut cmd = Command::new("/usr/bin/curl");
+    let mut cmd = platform::command("/usr/bin/curl");
     cmd.args(["-sS", "--compressed", "-D"]).arg(&hfile).arg("-o").arg(&bfile).args(["-w", "%{http_code} %{size_download}", "--max-time", &timeout.to_string()]);
     cmd.args(curl_args(p, false));
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

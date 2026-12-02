@@ -30,7 +30,7 @@ fn git_diff(repo: &Path) -> Command {
 }
 
 fn git(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = platform::command("git");
     cmd.arg("-C").arg(repo);
     // Never block on an interactive prompt (credentials, editors).
     cmd.env("GIT_TERMINAL_PROMPT", "0");
@@ -252,7 +252,7 @@ pub fn diff_contents(name: &str, old: &str, new: &str) -> Result<String> {
     std::fs::create_dir_all(dir.join("new"))?;
     std::fs::write(dir.join("old").join(&base), old)?;
     std::fs::write(dir.join("new").join(&base), new)?;
-    let out = Command::new("git")
+    let out = platform::command("git")
         .current_dir(&dir)
         .args(["diff", "--no-color", "--no-ext-diff", FULL_CONTEXT, "--no-index", "--"])
         .arg(format!("old/{base}"))
@@ -742,7 +742,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jt-git-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let g = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        let g = |args: &[&str]| assert!(platform::command("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
         g(&["init", "-q", "-b", "main"]);
         g(&["config", "user.email", "t@example.com"]);
         // A global core.autocrlf=true (common on Windows) would rewrite LF on checkout.

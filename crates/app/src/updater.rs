@@ -12,7 +12,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -101,7 +101,7 @@ fn check() -> anyhow::Result<Option<Status>> {
     git(&dir, &["fetch", "--quiet", REPO_URL, "main"])?;
     // Up to date when main is already contained in the commit this build came from (also
     // when the clone has local commits on top of it).
-    let ancestor = Command::new("git").arg("-C").arg(&dir).args(["merge-base", "--is-ancestor", "FETCH_HEAD", built]).stdin(Stdio::null()).status()?;
+    let ancestor = platform::command("git").arg("-C").arg(&dir).args(["merge-base", "--is-ancestor", "FETCH_HEAD", built]).stdin(Stdio::null()).status()?;
     match ancestor.code() {
         Some(0) => return Ok(None),
         Some(1) => {}
@@ -118,7 +118,7 @@ fn check() -> anyhow::Result<Option<Status>> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).output()?;
+    let out = platform::command("git").arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).output()?;
     anyhow::ensure!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -174,7 +174,7 @@ fn start(target: Target) {
         let script = dir.join("update.sh");
         std::fs::write(&script, SCRIPT)?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path())?;
-        let mut cmd = Command::new("/bin/zsh");
+        let mut cmd = platform::command("/bin/zsh");
         cmd.arg(&script);
         match &target {
             Target::Source(d) => cmd.arg("source").arg(d),

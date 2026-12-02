@@ -62,7 +62,7 @@ pub fn transcribe(media: &Path, work_dir: &Path) -> Result<String, String> {
 /// `cmd` at background QoS (`taskpolicy -b`): low priority, efficiency cores, so transcribing
 /// never makes the app or the rest of the Mac feel slow.
 fn background(cmd: &Path) -> Command {
-    let mut c = Command::new("/usr/sbin/taskpolicy");
+    let mut c = platform::command("/usr/sbin/taskpolicy");
     c.arg("-b").arg(cmd);
     c
 }

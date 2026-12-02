@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -117,7 +117,7 @@ impl LspServer {
     }
 
     pub fn start_with_timeout(name: &str, program: &Path, args: &[&str], root: &Path, init_timeout: Duration) -> Result<Arc<Self>> {
-        let mut cmd = Command::new(program);
+        let mut cmd = platform::command(program);
         // Own process group: wrappers (node → native binary) are all stopped on drop.
         let mut child = platform::new_process_group(&mut cmd)
             .args(args)
@@ -426,7 +426,7 @@ mod tests {
         let script = dir.join("srv.sh");
         let marker = dir.join("child.pid");
         std::fs::write(&script, format!("#!/bin/sh\nsleep 300 &\necho $! > {}\nwait\n", marker.display())).unwrap();
-        std::process::Command::new("chmod").arg("+x").arg(&script).status().unwrap();
+        platform::command("chmod").arg("+x").arg(&script).status().unwrap();
         // start() fails on initialize timeout, which drops the server → group must die.
         let started = std::thread::spawn({
             let script = script.clone();

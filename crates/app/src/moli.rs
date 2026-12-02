@@ -7,7 +7,7 @@
 //! Also cleans up the previous Obscura integration (user-scope MCP server + downloaded binaries).
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 
@@ -44,7 +44,7 @@ pub fn locate() -> Option<PathBuf> {
 
 /// `moli 1.1.27` → `1.1.27`.
 pub fn version(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let out = platform::command(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let v = v.strip_prefix("moli ").unwrap_or(&v).trim().to_string();
     (!v.is_empty()).then_some(v)
@@ -76,11 +76,11 @@ pub fn install() -> Result<PathBuf> {
     std::fs::create_dir_all(&work)?;
     let result = (|| {
         let archive = work.join("moli.tar.gz");
-        let status = Command::new("curl").args(["-fsSL", "-o"]).arg(&archive).arg(&url).status().context("curl failed")?;
+        let status = platform::command("curl").args(["-fsSL", "-o"]).arg(&archive).arg(&url).status().context("curl failed")?;
         if !status.success() {
             bail!("Download failed ({url})");
         }
-        let status = Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(&work).status()?;
+        let status = platform::command("tar").arg("xzf").arg(&archive).arg("-C").arg(&work).status()?;
         if !status.success() {
             bail!("Could not extract the archive");
         }
@@ -88,7 +88,7 @@ pub fn install() -> Result<PathBuf> {
         let dest = dir.join("moli");
         std::fs::rename(&found, &dest)?;
         #[cfg(unix)]
-        Command::new("chmod").arg("+x").arg(&dest).status()?;
+        platform::command("chmod").arg("+x").arg(&dest).status()?;
         version(&dest).context("installed binary does not run")?;
         Ok(dest)
     })();
@@ -133,7 +133,7 @@ pub fn ref_for(version: Option<&str>) -> String {
 }
 
 fn curl(url: &str) -> Result<Vec<u8>> {
-    let out = Command::new("curl").args(["-fsSL", "-H", "Accept: application/vnd.github+json", url]).stdin(Stdio::null()).output().context("curl failed")?;
+    let out = platform::command("curl").args(["-fsSL", "-H", "Accept: application/vnd.github+json", url]).stdin(Stdio::null()).output().context("curl failed")?;
     if !out.status.success() {
         bail!("GET {url} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -218,14 +218,14 @@ pub fn obscura_leftovers() -> bool {
     if bin.join("obscura").exists() || bin.join("obscura-worker").exists() {
         return true;
     }
-    claude_bin().is_some_and(|c| Command::new(c).args(["mcp", "get", OBSCURA_MCP]).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success()))
+    claude_bin().is_some_and(|c| platform::command(c).args(["mcp", "get", OBSCURA_MCP]).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success()))
 }
 
 /// `claude mcp remove -s user obscura` + delete the binaries this app downloaded.
 pub fn remove_obscura() -> Result<String> {
     let mut done = Vec::new();
     if let Some(claude) = claude_bin() {
-        let out = Command::new(claude).args(["mcp", "remove", "-s", "user", OBSCURA_MCP]).stdin(Stdio::null()).output()?;
+        let out = platform::command(claude).args(["mcp", "remove", "-s", "user", OBSCURA_MCP]).stdin(Stdio::null()).output()?;
         if out.status.success() {
             done.push("MCP server removed");
         }

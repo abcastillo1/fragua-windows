@@ -49,7 +49,7 @@ pub fn app_name(exe: &str, fallback: &str) -> String {
 #[cfg(not(windows))]
 fn process_table() -> HashMap<i32, (i32, String)> {
     let mut t = HashMap::new();
-    if let Ok(o) = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,ppid=,comm="]).output() {
+    if let Ok(o) = platform::command("/bin/ps").args(["-A", "-ww", "-o", "pid=,ppid=,comm="]).output() {
         for line in String::from_utf8_lossy(&o.stdout).lines() {
             let mut it = line.trim_start().splitn(2, char::is_whitespace);
             let (Some(pid), Some(rest)) = (it.next(), it.next()) else { continue };
@@ -139,7 +139,7 @@ pub fn scan() -> anyhow::Result<Vec<Listener>> {
 /// `app_pid`: the Fragua process whose descendants count as "ours".
 #[cfg(not(windows))]
 pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
-    let out = Command::new("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output()?;
+    let out = platform::command("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output()?;
     // lsof exits 1 when nothing matches.
     let map = parse_lsof(&String::from_utf8_lossy(&out.stdout));
     if map.is_empty() {
@@ -147,7 +147,7 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
     }
     let pids: Vec<String> = map.keys().map(|p| p.to_string()).collect();
     let mut commands: HashMap<i32, String> = HashMap::new();
-    if let Ok(ps) = Command::new("/bin/ps").args(["-ww", "-o", "pid=,args=", "-p", &pids.join(",")]).output() {
+    if let Ok(ps) = platform::command("/bin/ps").args(["-ww", "-o", "pid=,args=", "-p", &pids.join(",")]).output() {
         for line in String::from_utf8_lossy(&ps.stdout).lines() {
             let line = line.trim_start();
             if let Some((pid, args)) = line.split_once(' ') {
@@ -158,7 +158,7 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
         }
     }
     let mut cwds: HashMap<i32, PathBuf> = HashMap::new();
-    if let Ok(o) = Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-F", "pn", "-p", &pids.join(",")]).output() {
+    if let Ok(o) = platform::command("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-F", "pn", "-p", &pids.join(",")]).output() {
         let mut pid = None;
         for line in String::from_utf8_lossy(&o.stdout).lines() {
             if let Some(p) = line.strip_prefix('p') {
@@ -591,9 +591,9 @@ mod tests {
     /// A child process that listens on a random loopback port for 30 s.
     fn listener_child() -> std::process::Child {
         #[cfg(not(windows))]
-        return Command::new("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
+        return platform::command("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
         #[cfg(windows)]
-        return std::process::Command::new("powershell.exe")
+        return platform::command("powershell.exe")
             .args(["-NoProfile", "-Command", "$l=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0);$l.Start();Start-Sleep 30"])
             .spawn()
             .unwrap();
