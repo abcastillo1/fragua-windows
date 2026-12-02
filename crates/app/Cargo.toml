@@ -20,6 +20,7 @@ git_engine = { path = "../git_engine" }
 code_quality = { path = "../code_quality" }
 lsp_client = { path = "../lsp_client" }
 claude_ide = { path = "../claude_ide" }
+claude_accounts = { path = "../claude_accounts" }
 ssh_remote = { path = "../ssh_remote" }
 whatsapp = { path = "../whatsapp" }
 opus = "=0.4.0"
