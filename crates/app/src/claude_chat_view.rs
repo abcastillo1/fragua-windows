@@ -128,6 +128,8 @@ pub struct ClaudeChat {
     /// Answers given to earlier questions, by request id (shown in the conversation).
     answered: std::collections::HashMap<String, String>,
     focus: FocusHandle,
+    /// The conversation view (cached; see [`ChatLog`]).
+    log: Option<Entity<ChatLog>>,
     _listen: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -207,6 +209,7 @@ impl ClaudeChat {
             picked: Vec::new(),
             answered: std::collections::HashMap::new(),
             focus: cx.focus_handle(),
+            log: None,
             _listen: None,
             _subs: vec![sub],
         };
@@ -523,6 +526,7 @@ impl ClaudeChat {
 
     /// Typing `/...` opens the command list (like the VS Code extension); anything else closes it.
     fn composing(&mut self, cx: &mut Context<Self>) {
+        // Plain typing touches nothing here: only the composer re-renders.
         if slash_query(&self.composer.read(cx).content).is_some() {
             self.slash_sel = 0;
             self.menu_scroll.scroll_to_item(0);
@@ -574,7 +578,9 @@ impl ClaudeChat {
     fn set_menu(&mut self, m: Option<Menu>, cx: &mut Context<Self>) {
         self.menu = m;
         let popup = m == Some(Menu::Slash);
-        self.composer.update(cx, |c, _| c.popup = popup);
+        if self.composer.read(cx).popup != popup {
+            self.composer.update(cx, |c, _| c.popup = popup);
+        }
         cx.notify();
     }
 
@@ -1251,8 +1257,23 @@ fn image_of(path: &Path) -> Option<Image> {
     Some(Image { media_type: media_type.into(), base64: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
-impl Render for ClaudeChat {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// The conversation, as its own view so GPUI can reuse its last frame: typing in the composer
+/// re-renders the chat page but not every answer's markdown (that made typing lag in long
+/// chats). It re-renders when the chat notifies (new output, a tool unfolded, scrolling).
+pub struct ChatLog {
+    chat: gpui::WeakEntity<ClaudeChat>,
+    _observe: Subscription,
+}
+
+impl Render for ChatLog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let log = self.chat.upgrade().map(|chat| chat.update(cx, |chat, cx| chat.render_log(cx)));
+        log.unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+impl ClaudeChat {
+    fn render_log(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let items: Vec<Item> = self.transcript.items.clone();
         let waiting = self.transcript.busy && !matches!(items.last(), Some(Item::Assistant { .. }));
         let pending = self.transcript.pending_permission().is_some();
@@ -1288,7 +1309,7 @@ impl Render for ClaudeChat {
         }
         // The question being answered stays at the top while its answer scrolls by (VS Code).
         let pinned = if items.is_empty() { None } else { pinned_question(&items, self.scroll.logical_scroll_top()) };
-        let mut area = div().relative().flex_1().min_h_0().child(list);
+        let mut area = div().relative().size_full().child(list);
         if let Some(ix) = pinned
             && let Item::User { text, images } = &items[ix]
         {
@@ -1310,9 +1331,33 @@ impl Render for ClaudeChat {
                 ),
             );
         }
+        area.into_any_element()
+    }
+}
+
+impl Render for ClaudeChat {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let log = match &self.log {
+            Some(l) => l.clone(),
+            None => {
+                let chat = cx.entity();
+                let weak = chat.downgrade();
+                let l = cx.new(|cx| ChatLog { chat: weak, _observe: cx.observe(&chat, |_, _, cx| cx.notify()) });
+                self.log = Some(l.clone());
+                l
+            }
+        };
         div()
             .id("claude-chat")
             .track_focus(&self.focus)
+            // Files dragged in from Explorer / Finder become attachments (not tabs).
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                cx.stop_propagation();
+                if !paths.paths().is_empty() {
+                    this.attach(paths.paths().to_vec(), cx);
+                    window.focus(&this.composer.focus_handle(cx));
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1324,7 +1369,7 @@ impl Render for ClaudeChat {
                 // The pinned question depends on the scroll position.
                 cx.notify();
             }))
-            .child(area)
+            .child(div().flex_1().min_h_0().child(gpui::AnyView::from(log).cached(gpui::StyleRefinement::default().size_full())))
             .child(self.render_composer(cx))
     }
 }
