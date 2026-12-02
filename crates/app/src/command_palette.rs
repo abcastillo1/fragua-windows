@@ -49,6 +49,7 @@ fn builtin_commands() -> Vec<Command> {
         c("File: Go to File…", "⌘P", Box::new(w::ToggleQuickOpen)),
         c("File: Open Project Folder…", "⌘O", Box::new(w::OpenProject)),
         c("Remote: Conectar a host SSH…", "", Box::new(w::ConnectRemote)),
+        c("Ventana: Nueva ventana", "⌘⇧N", Box::new(w::NewWindow)),
         c("File: Add Repository…", "⌘⇧O", Box::new(w::AddRepository)),
         c("File: New Word Document (.docx)…", "", Box::new(w::NewWordDocument)),
         c("File: New Excel Workbook (.xlsx)…", "", Box::new(w::NewSpreadsheet)),

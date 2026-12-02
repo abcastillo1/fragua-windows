@@ -72,6 +72,12 @@ mod net;
 #[path = "win/clipboard.rs"]
 mod winclip;
 #[cfg(windows)]
+#[path = "win/instance.rs"]
+mod winstance;
+#[cfg(windows)]
+#[path = "win/jumplist.rs"]
+mod winjumplist;
+#[cfg(windows)]
 #[path = "win/icon.rs"]
 mod winicon;
 #[cfg(windows)]
@@ -175,6 +181,14 @@ fn main() {
         ssh_remote::mcp::serve_stdio_with(&ssh_remote::mcp::Extra { dev_servers: &dev_servers, tools, call: &call, instructions: &instructions, hidden: &hidden });
         return;
     }
+    // Windows: a Fragua is already running? Give it the request (new window / files) and exit.
+    #[cfg(windows)]
+    {
+        let files: Vec<std::path::PathBuf> = args.iter().skip(1).filter(|a| !a.starts_with("--") && std::path::Path::new(a).exists()).map(std::path::PathBuf::from).collect();
+        if winstance::forward(&files) {
+            return;
+        }
+    }
     let started = Instant::now();
     let env_result = if shell_env::needs_import() { shell_env::import_login_env() } else { "skipped (terminal)" };
     startup_log(&format!("env import: {env_result} in {:?}", started.elapsed()));
@@ -200,6 +214,28 @@ fn main() {
         let _ = open_tx.unbounded_send(urls);
     });
     app.run(move |cx: &mut App| {
+        // Later launches (shortcut, taskbar "Nueva ventana", "Open with") come here.
+        #[cfg(windows)]
+        {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<winstance::Request>();
+            winstance::serve(tx);
+            std::thread::spawn(winjumplist::set_tasks);
+            cx.spawn(async move |cx| {
+                use futures::StreamExt;
+                while let Some(req) = rx.next().await {
+                    let done = cx.update(|cx| match req {
+                        winstance::Request::NewWindow => workspace::new_window_from_outside(cx),
+                        winstance::Request::Open(paths) => open_paths_in_front_window(paths, cx),
+                    });
+                    if done.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_os = "macos")]
+        cx.set_dock_menu(vec![MenuItem::action("Nueva ventana", workspace::NewWindow)]);
         // Office documents and PDFs open here by default (once; Finder's choice wins after).
         std::thread::spawn(default_apps::claim_once);
         // Diffs of .docx/.xlsx/.pptx as text (git textconv through this binary).

@@ -2852,20 +2852,20 @@ impl Workspace {
         let mut detail = String::new();
         if terminals > 0 {
             detail.push_str(&format!(
-                "{terminals} terminal(s) in “{old_name}” will be closed and their running processes stopped. They reopen in the same folders when you come back."
+                "{terminals} terminal(es) de “{old_name}” se cerrarán y se detendrán sus procesos. Se vuelven a abrir en las mismas carpetas al regresar. Con «Ventana nueva» siguen corriendo."
             ));
         }
         if !dirty.is_empty() {
             if !detail.is_empty() {
                 detail.push_str("\n\n");
             }
-            detail.push_str(&format!("{} unsaved file(s) will be saved.", dirty.len()));
+            detail.push_str(&format!("{} archivo(s) sin guardar se guardarán.", dirty.len()));
         }
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Switch to “{new_name}”?"),
+            &format!("¿Cambiar a “{new_name}”?"),
             (!detail.is_empty()).then_some(detail.as_str()),
-            &["Switch", "New Window", "Cancel"],
+            &["Cambiar", "Ventana nueva", "Cancelar"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -3068,6 +3068,15 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// A project in a window of its own (the one already showing it, if any).
+    fn open_in_new_window(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_menu = None;
+        if self.state.active_project.as_deref() == Some(id.as_str()) || self.focus_project_window(&id, window, cx) {
+            return;
+        }
+        self.open_project_window(Some(id), window, cx);
     }
 
     fn click_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3411,15 +3420,57 @@ impl Workspace {
                     })
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
                     .when(current, |d| d.child(gpui::svg().path("icons/check.svg").size(px(12.)).flex_none().text_color(theme::rgb(theme::ACCENT))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    .when(!current, |d| {
+                        let id_win = id.clone();
+                        d.child(
+                            div()
+                                .id(("project-menu-window", ix))
+                                .flex_none()
+                                .p(px(3.))
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                                .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Abrir en ventana nueva")).into())
+                                .child(gpui::svg().path("icons/external.svg").size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.open_in_new_window(id_win.clone(), w, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         this.project_menu = None;
                         cx.notify();
-                        if !current {
+                        if e.modifiers().secondary() {
+                            this.open_in_new_window(id.clone(), w, cx);
+                        } else if !current {
                             this.switch_or_new_window(id.clone(), true, w, cx);
                         }
                     })),
             );
         }
+        list = list.child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER))).child(
+            div()
+                .id("project-menu-new-window")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(theme::rgb(theme::TEXT))
+                .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)))
+                .child(gpui::svg().path("icons/external.svg").size(px(14.)).flex_none().text_color(theme::rgb(theme::TEXT_MUTED)))
+                .child(div().flex_1().child("Nueva ventana"))
+                .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(crate::keys::label("⌘⇧N")))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.project_menu = None;
+                    this.open_project_window(None, w, cx);
+                    cx.notify();
+                })),
+        );
         Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }
 
@@ -4195,7 +4246,14 @@ impl Workspace {
                     .px(px(6.))
                     .when(active, |d| d.bg(theme::rgb(theme::SELECTED)))
                     .when(!active, |d| d.hover(|s| s.bg(theme::rgb(theme::HOVER))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.click_project(&id_click, w, cx)))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                        if e.modifiers().secondary() {
+                            this.open_in_new_window(id_click.clone(), w, cx);
+                        } else {
+                            this.click_project(&id_click, w, cx);
+                        }
+                    }))
+                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip(if cfg!(target_os = "macos") { "⌘+clic: abrir en ventana nueva" } else { "Ctrl+clic: abrir en ventana nueva" })).into())
                     .when_some(self.state.project(&id).and_then(|p| p.root.clone()).filter(|_| active), |d, root| {
                         d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| this.open_context_menu(e.position, root.clone(), true, true, cx)))
                     })
@@ -5523,6 +5581,15 @@ mod tests {
 }
 
 /// Workspace windows that are still open.
+/// "Nueva ventana" from outside a window (taskbar task, launching Fragua again).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn new_window_from_outside(cx: &mut App) {
+    let target = cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| workspace_windows(cx).into_iter().next());
+    if let Some(t) = target {
+        let _ = t.update(cx, |ws, window, cx| ws.open_project_window(None, window, cx));
+    }
+}
+
 pub(crate) fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
     cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).filter(|w| w.read(cx).is_ok()).collect()
 }
