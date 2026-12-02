@@ -45,6 +45,35 @@ const MODES: &[(&str, &str, &str)] = &[
     ("Plan", "plan", "solo investiga y propone un plan"),
 ];
 
+/// The free-text choice of a question: its answer is what the user typed in the composer.
+const OTHER: &str = "Otro…";
+
+/// One question of an AskUserQuestion call.
+#[derive(Clone, Debug, PartialEq)]
+struct Question {
+    header: String,
+    question: String,
+    options: Vec<(String, String)>,
+    multi: bool,
+}
+
+fn questions_of(input: &serde_json::Value) -> Vec<Question> {
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    input["questions"]
+        .as_array()
+        .map(|qs| {
+            qs.iter()
+                .map(|q| Question {
+                    header: s(q, "header"),
+                    question: s(q, "question"),
+                    options: q["options"].as_array().map(|o| o.iter().map(|o| (s(o, "label"), s(o, "description"))).collect()).unwrap_or_default(),
+                    multi: q["multiSelect"] == true,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A file added to the next message.
 #[derive(Clone)]
 struct Attachment {
@@ -64,6 +93,8 @@ enum Menu {
 pub enum ChatEvent {
     /// The session started or its first message was sent: the tab title may follow.
     Titled,
+    /// A link to a file in an answer was clicked: open it in a tab.
+    OpenPath(PathBuf),
 }
 
 pub struct ClaudeChat {
@@ -84,6 +115,13 @@ pub struct ClaudeChat {
     /// Follow new output while the user is at the bottom.
     stick: bool,
     error: Option<SharedString>,
+    /// Links in answers (files under the chat folder, URLs).
+    links: crate::claude_chat_md::Links,
+    on_open: crate::claude_chat_md::OnOpen,
+    /// Choices for the pending AskUserQuestion, per question index.
+    picked: Vec<Vec<String>>,
+    /// Answers given to earlier questions, by request id (shown in the conversation).
+    answered: std::collections::HashMap<String, String>,
     focus: FocusHandle,
     _listen: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -124,6 +162,17 @@ impl ClaudeChat {
             }
             transcript.session_id = id.clone();
         }
+        let base = match &target {
+            Target::Local { cwd } => Some(cwd.clone()),
+            Target::Remote { .. } => None,
+        };
+        let weak = cx.weak_entity();
+        let on_open: crate::claude_chat_md::OnOpen = std::rc::Rc::new(move |t, _, cx| match t {
+            crate::claude_chat_md::Target::File(p) => {
+                let _ = weak.update(cx, |_, cx| cx.emit(ChatEvent::OpenPath(p)));
+            }
+            crate::claude_chat_md::Target::Url(u) => cx.open_url(&u),
+        });
         let mut this = ClaudeChat {
             target,
             account: crate::claude_account::active(),
@@ -139,6 +188,10 @@ impl ClaudeChat {
             scroll: ScrollHandle::new(),
             stick: true,
             error: None,
+            links: crate::claude_chat_md::Links::new(base),
+            on_open,
+            picked: Vec::new(),
+            answered: std::collections::HashMap::new(),
             focus: cx.focus_handle(),
             _listen: None,
             _subs: vec![sub],
@@ -349,6 +402,63 @@ impl ClaudeChat {
         cx.notify();
     }
 
+    /// Claude's pending AskUserQuestion: its request id, input and questions.
+    fn pending_question(&self) -> Option<(String, serde_json::Value, Vec<Question>)> {
+        self.transcript.items.iter().rev().find_map(|i| match i {
+            Item::Permission { request_id, tool, input, answer: None, .. } if tool == "AskUserQuestion" => Some((request_id.clone(), input.clone(), questions_of(input))),
+            _ => None,
+        })
+    }
+
+    fn toggle_choice(&mut self, q: usize, label: String, multi: bool, cx: &mut Context<Self>) {
+        if self.picked.len() <= q {
+            self.picked.resize(q + 1, Vec::new());
+        }
+        let p = &mut self.picked[q];
+        match (multi, p.iter().position(|l| *l == label)) {
+            (_, Some(i)) => {
+                p.remove(i);
+            }
+            (true, None) => p.push(label),
+            (false, None) => *p = vec![label],
+        }
+        cx.notify();
+    }
+
+    /// Answer the pending question with the picked options ("Otro" takes the composer's text).
+    fn submit_answers(&mut self, cx: &mut Context<Self>) {
+        let Some((request_id, input, questions)) = self.pending_question() else { return };
+        let other = self.composer.read(cx).content.trim().to_string();
+        let mut answers = serde_json::Map::new();
+        let mut summary = Vec::new();
+        for (i, q) in questions.iter().enumerate() {
+            let chosen: Vec<String> = self.picked.get(i).cloned().unwrap_or_default().into_iter().map(|l| if l == OTHER { other.clone() } else { l }).filter(|l| !l.is_empty()).collect();
+            if chosen.is_empty() {
+                self.error = Some(format!("Falta responder: {}", q.question).into());
+                cx.notify();
+                return;
+            }
+            let joined = chosen.join(", ");
+            summary.push(joined.clone());
+            answers.insert(q.question.clone(), serde_json::Value::String(joined));
+        }
+        let used_other = self.picked.iter().flatten().any(|l| l == OTHER);
+        let mut updated = input;
+        updated["answers"] = serde_json::Value::Object(answers);
+        if let Some(s) = &self.session {
+            if s.answer_permission(&request_id, true, &updated).is_ok() {
+                self.transcript.answer_permission(&request_id, true);
+                self.answered.insert(request_id, summary.join(" · "));
+                self.picked.clear();
+                self.error = None;
+                if used_other {
+                    self.composer.update(cx, |c, cx| c.set_text("", cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn pick_model(&mut self, model: &str, cx: &mut Context<Self>) {
         self.model = Some(model.to_string());
         self.menu = None;
@@ -411,6 +521,7 @@ impl ClaudeChat {
                 .child(
                     div()
                         .max_w(px(640.))
+                        .min_w_0()
                         .px(px(12.))
                         .py(px(8.))
                         .rounded(px(10.))
@@ -422,7 +533,7 @@ impl ClaudeChat {
                         .children(text.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.to_string() }))),
                 )
                 .into_any_element(),
-            Item::Assistant { text } => div().flex().flex_col().gap(px(8.)).children(crate::plugins::detail::markdown(text)).into_any_element(),
+            Item::Assistant { text } => div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(crate::claude_chat_md::render(text, &self.links, ix, &self.on_open)).into_any_element(),
             Item::Tool { name, summary, input, result, is_error, .. } => {
                 let open = self.open_tools.contains(&ix);
                 let dot = if result.is_none() { theme::INFO } else if *is_error { 0xe06c75 } else { 0x98c379 };
@@ -452,6 +563,26 @@ impl ClaudeChat {
                     }
                 }
                 row.into_any_element()
+            }
+            Item::Permission { request_id, tool, input, answer, .. } if tool == "AskUserQuestion" => {
+                let qs = questions_of(input);
+                let asked = qs.iter().map(|q| q.question.clone()).collect::<Vec<_>>().join(" · ");
+                let status = match (answer, self.answered.get(request_id)) {
+                    (None, _) => "Responde abajo, sobre la caja de texto.".to_string(),
+                    (Some(true), Some(a)) => format!("Respondiste: {a}"),
+                    (Some(true), None) => "Respondida".to_string(),
+                    (Some(false), _) => "Omitida".to_string(),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pl(px(10.))
+                    .border_l_2()
+                    .border_color(theme::rgb(theme::ACCENT))
+                    .child(div().text_size(px(13.)).text_color(theme::rgb(theme::TEXT)).child(format!("Claude pregunta: {asked}")))
+                    .child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(status))
+                    .into_any_element()
             }
             Item::Permission { request_id, tool, summary, input, answer } => {
                 let card = div()
@@ -542,9 +673,81 @@ impl ClaudeChat {
         p.into_any_element()
     }
 
+    /// Claude's question, above the text box like the VS Code extension: each question with its
+    /// options (one or several), "Otro…" to answer with the typed text, Responder / Omitir.
+    fn render_question(&self, request_id: String, questions: Vec<Question>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut panel = div().flex().flex_col().gap(px(10.)).pb(px(4.));
+        for (qi, q) in questions.iter().enumerate() {
+            let picked = self.picked.get(qi).cloned().unwrap_or_default();
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(!q.header.is_empty(), |d| d.child(div().px(px(6.)).h(px(18.)).flex().items_center().rounded(px(4.)).bg(theme::rgb(theme::BRAND_TINT)).text_size(px(10.5)).text_color(theme::rgb(theme::ACCENT)).child(q.header.clone())))
+                        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(q.question.clone()))
+                        .when(q.multi, |d| d.child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("varias"))),
+                );
+            let options = q.options.iter().cloned().chain(std::iter::once((OTHER.to_string(), "escribe tu respuesta en la caja".to_string())));
+            for (oi, (label, desc)) in options.enumerate() {
+                let on = picked.contains(&label);
+                let (l2, multi) = (label.clone(), q.multi);
+                block = block.child(
+                    div()
+                        .id(SharedString::from(format!("chat-q-{qi}-{oi}")))
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(theme::rgb(if on { theme::ACCENT } else { theme::BORDER }))
+                        .when(on, |d| d.bg(theme::rgb(theme::BRAND_TINT)))
+                        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                        .child(div().flex_none().pt(px(1.)).text_size(px(12.)).text_color(theme::rgb(theme::ACCENT)).child(match (multi, on) {
+                            (true, true) => "☑",
+                            (true, false) => "☐",
+                            (false, true) => "●",
+                            (false, false) => "○",
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT)).child(label))
+                                .when(!desc.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(desc))),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_choice(qi, l2.clone(), multi, cx))),
+                );
+            }
+            panel = panel.child(block);
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(text_button(("chat-q-send", 0), "Responder", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit_answers(cx))))
+                    .child(text_button(("chat-q-skip", 0), "Omitir", false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.picked.clear();
+                        this.answer(request_id.clone(), false, cx)
+                    }))),
+            )
+            .into_any_element()
+    }
+
     fn render_composer(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let busy = self.transcript.busy;
-        let pending = self.transcript.pending_permission().is_some();
+        let question = self.pending_question();
+        let pending = self.transcript.pending_permission().is_some() && question.is_none();
         let mut chips = div().flex().flex_wrap().gap(px(6.));
         for (i, a) in self.attachments.iter().enumerate() {
             let name = a.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -626,6 +829,7 @@ impl ClaudeChat {
             .bg(theme::rgb(theme::SIDEBAR_BG))
             .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(e)))
             .when(pending, |d| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::ACCENT)).child("Claude espera tu permiso arriba.")))
+            .when_some(question, |d, (id, _, qs)| d.child(self.render_question(id, qs, cx)))
             .when(!self.attachments.is_empty(), |d| d.child(chips))
             .child(self.composer.clone())
             .child(toolbar);
@@ -873,6 +1077,20 @@ mod tests {
         assert_eq!(model_label(None, "claude-sonnet-5-5[1m]"), "Sonnet 5.5");
         assert_eq!(model_label(Some("haiku"), "claude-opus-5-5"), "Haiku");
         assert_eq!(model_label(None, ""), "Modelo");
+    }
+
+    #[test]
+    fn ask_user_question_input() {
+        let input = serde_json::json!({"questions": [
+            {"question": "¿Dónde?", "header": "Lugar", "multiSelect": false, "options": [{"label": "Aquí", "description": "en esta rama"}, {"label": "Allá", "description": ""}]},
+            {"question": "¿Qué?", "header": "Partes", "multiSelect": true, "options": [{"label": "A", "description": "a"}]}
+        ]});
+        let qs = questions_of(&input);
+        assert_eq!(qs.len(), 2);
+        assert_eq!((qs[0].header.as_str(), qs[0].question.as_str(), qs[0].multi), ("Lugar", "¿Dónde?", false));
+        assert_eq!(qs[0].options[0], ("Aquí".to_string(), "en esta rama".to_string()));
+        assert!(qs[1].multi);
+        assert!(questions_of(&serde_json::json!({})).is_empty());
     }
 
     #[test]

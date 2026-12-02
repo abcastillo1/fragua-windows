@@ -820,8 +820,16 @@ impl Workspace {
             None => format!("claude-chat:new-{}", crate::claude_chat_view::next_chat_number()),
         };
         let k = key.clone();
-        self.open_page_in_slot(&k, None, window, cx, move |_, cx| {
+        self.open_page_in_slot(&k, None, window, cx, move |window, cx| {
             let chat = cx.new(|cx| crate::claude_chat_view::ClaudeChat::new(target, resume, cx));
+            // A file link in an answer opens the file in a tab next to the chat.
+            cx.subscribe_in(&chat, window, |this, _, e: &crate::claude_chat_view::ChatEvent, window, cx| {
+                if let crate::claude_chat_view::ChatEvent::OpenPath(p) = e {
+                    this.open_file(p, true, window, cx);
+                    this.persist(cx);
+                }
+            })
+            .detach();
             let (title, focus) = chat.read_with(cx, |c, cx| (c.title(), c.composer_focus(cx)));
             crate::editor_view::Page { key, title: title.into(), icon: "icons/claude.svg", color: theme::ACCENT, view: chat.into(), focus: Some(focus) }
         });
