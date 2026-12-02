@@ -1491,7 +1491,15 @@ fn ytdlp() -> Option<PathBuf> {
 }
 
 fn run_ytdlp(args: &[&str]) -> Result<String, String> {
-    let bin = ytdlp().ok_or("yt-dlp no está instalado (brew install yt-dlp)")?;
+    // The install command of each platform's usual package manager.
+    let missing = if cfg!(target_os = "macos") {
+        "yt-dlp no está instalado (brew install yt-dlp)"
+    } else if cfg!(windows) {
+        "yt-dlp no está instalado (winget install yt-dlp)"
+    } else {
+        "yt-dlp no está instalado (pipx install yt-dlp)"
+    };
+    let bin = ytdlp().ok_or(missing)?;
     let out = platform::command(bin)
         .args(["--no-update", "--no-warnings", "--ignore-config", "--socket-timeout", "15"])
         .args(args)

@@ -107,6 +107,8 @@ fn selected_glass<E: Styled>(d: E) -> E {
 }
 
 fn tip(label: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    // The global ⌃⌥ shortcuts are only registered on macOS (music.rs): don't show them elsewhere.
+    let label = if cfg!(target_os = "macos") { label } else { label.split(" (⌃⌥").next().unwrap_or(label) };
     move |_, cx| cx.new(|_| crate::git_panel::Tooltip(label)).into()
 }
 
