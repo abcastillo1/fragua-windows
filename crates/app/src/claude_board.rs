@@ -272,6 +272,28 @@ impl Workspace {
     /// Account & usage (D16): the active account with its last seen usage; the others fold
     /// out under it.
     fn render_claude_accounts(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Remote project: the Claude login of the server (its own ~/.claude), read-only here.
+        if let Some((_, root)) = self.active_remote() {
+            let me = match (&self.claude_remote_email, self.claude_history_task.is_some()) {
+                (Some(e), _) => e.clone(),
+                (None, true) => "Cargando…".into(),
+                (None, false) => "Claude no ha iniciado sesión en el servidor".into(),
+            };
+            let usage = crate::claude_account::usage(&remote_account_key(&root.server)).unwrap_or_default();
+            return div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(8.))
+                .px(px(14.))
+                .pt(px(6.))
+                .pb(px(14.))
+                .child(div().flex().gap(px(6.)).child(section_title("CUENTA Y USO")).child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("· ssh {}", root.server.name))))
+                .child(div().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(me))
+                .child(usage_row("Sesión (5h)", usage.five_hour))
+                .child(usage_row("Semanal (7 días)", usage.seven_day))
+                .into_any_element();
+        }
         let active = crate::claude_account::active();
         let list = crate::claude_account::list();
         let label = |a: &claude_accounts::Account| a.email.clone().unwrap_or_else(|| a.name.clone());
@@ -327,6 +349,21 @@ impl Workspace {
     /// Saved sessions of every project, newest first; a click resumes one in a new terminal.
     fn render_claude_history(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut col = div().flex().flex_col().flex_none().px(px(14.)).pt(px(10.)).pb(px(16.)).child(div().pb(px(6.)).child(section_title("HISTORIAL")));
+        // Remote project: sessions saved on the server; a click resumes one there.
+        if let Some((_, root)) = self.active_remote() {
+            if self.claude_remote_history.is_empty() {
+                col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if self.claude_history_task.is_some() { "Cargando…" } else { "Sin sesiones guardadas en el servidor." }));
+            }
+            for (i, s) in self.claude_remote_history.iter().enumerate() {
+                let (id, dir, server) = (s.info.id.clone(), s.cwd.clone().unwrap_or_else(|| root.path.clone()), root.server.clone());
+                col = col.child(
+                    history_row(("claude-rhist", i), s.info.title.clone(), crate::claude_sessions::ago(s.info.modified)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_claude_chat(crate::claude_chat_view::Target::Remote { server: server.clone(), dir: dir.clone() }, Some(id.clone()), window, cx);
+                    })),
+                );
+            }
+            return col.into_any_element();
+        }
         if self.claude_history.is_empty() {
             col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if self.claude_history_task.is_some() { "Cargando…" } else { "Sin sesiones guardadas." }));
         }
@@ -354,6 +391,26 @@ impl Workspace {
 
     /// Re-read the history in the background (on opening the board, not on a timer).
     pub(crate) fn reload_claude_history(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, root)) = self.active_remote() {
+            let server = root.server.clone();
+            let task = cx.background_executor().spawn(async move {
+                let conn = crate::remote_project::conn(&server)?;
+                let list = conn.run(crate::claude_sessions::REMOTE_LISTING).map(|r| crate::claude_sessions::parse_remote_listing(&r.stdout, 30)).unwrap_or_default();
+                let email = conn.run(REMOTE_EMAIL).ok().map(|r| r.stdout.trim().to_string()).filter(|e| e.contains('@'));
+                Ok::<_, String>((list, email))
+            });
+            self.claude_history_task = Some(cx.spawn(async move |this, cx| {
+                let res = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    let (list, email) = res.unwrap_or_default();
+                    this.claude_remote_history = list;
+                    this.claude_remote_email = email;
+                    this.claude_history_task = None;
+                    cx.notify();
+                });
+            }));
+            return;
+        }
         let task = cx.background_executor().spawn(async { crate::claude_sessions::recent_sessions(30) });
         self.claude_history_task = Some(cx.spawn(async move |this, cx| {
             let list = task.await;
@@ -364,6 +421,30 @@ impl Workspace {
             });
         }));
     }
+}
+
+/// The server's Claude login, from `.claude.json` (only the email field; never credentials).
+const REMOTE_EMAIL: &str = r#"grep -o '"emailAddress": *"[^"]*"' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'"#;
+
+/// Usage of a server's Claude login is kept under this name (next to the local accounts').
+pub(crate) fn remote_account_key(server: &workspace_state::SshServer) -> String {
+    format!("ssh:{}:{}", server.destination(), server.port_or_default())
+}
+
+fn history_row(id: impl Into<gpui::ElementId>, title: String, ago: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(26.))
+        .px(px(6.))
+        .mx(px(-6.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(title))
+        .child(div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(ago))
 }
 
 fn section_title(text: &'static str) -> gpui::Div {

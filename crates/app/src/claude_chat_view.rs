@@ -178,6 +178,31 @@ impl ClaudeChat {
             }
             transcript.session_id = id.clone();
         }
+        // Resuming a session saved on a server: its earlier messages come over the connection.
+        if let (Some(id), Target::Remote { server, dir }) = (&resume, &target)
+            && !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            transcript.session_id = id.clone();
+            let enc = crate::claude_sessions::encode_dir(std::path::Path::new(dir));
+            let script = format!("cat \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{enc}/{id}.jsonl\"");
+            let server = server.clone();
+            cx.spawn(async move |this, cx| {
+                let text = cx.background_executor().spawn(async move { crate::remote_project::conn(&server).ok()?.run(&script).ok().filter(|r| r.code == 0).map(|r| r.stdout) }).await;
+                if let Some(text) = text {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.transcript.items.is_empty() {
+                            let id = this.transcript.session_id.clone();
+                            this.transcript = Transcript::from_saved(&text);
+                            this.transcript.session_id = id;
+                            this.scroll.scroll_to_bottom();
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         let base = match &target {
             Target::Local { cwd } => Some(cwd.clone()),
             Target::Remote { .. } => None,
@@ -307,8 +332,13 @@ impl ClaudeChat {
                     self.permission_mode = permission_mode.clone();
                 }
             }
-            Event::RateLimit { five_hour, seven_day } if matches!(self.target, Target::Local { .. }) => {
-                crate::claude_account::note_usage(&self.account, *five_hour, *seven_day);
+            Event::RateLimit { five_hour, seven_day } => {
+                // Remote chats count against the server's Claude login, kept under its own name.
+                let account = match &self.target {
+                    Target::Local { .. } => self.account.clone(),
+                    Target::Remote { server, .. } => crate::claude_board::remote_account_key(server),
+                };
+                crate::claude_account::note_usage(&account, *five_hour, *seven_day);
                 cx.defer(|cx| cx.refresh_windows());
             }
             Event::Closed(_) => self.session = None,

@@ -244,6 +244,9 @@ pub struct Workspace {
     pub(crate) board_tick: Option<Task<()>>,
     /// Saved Claude sessions of every project, re-read each time the board is opened.
     pub(crate) claude_history: Vec<crate::claude_sessions::RecentSession>,
+    /// Remote project: the server's saved sessions and Claude login (email), for the board.
+    pub(crate) claude_remote_history: Vec<crate::claude_sessions::RemoteSession>,
+    pub(crate) claude_remote_email: Option<String>,
     pub(crate) claude_history_task: Option<Task<()>>,
     /// The account list under the active account (board) is unfolded.
     pub(crate) claude_accounts_open: bool,
@@ -406,6 +409,8 @@ impl Workspace {
             sidebar_mode: SidebarMode::Files,
             board_tick: None,
             claude_history: Vec::new(),
+            claude_remote_history: Vec::new(),
+            claude_remote_email: None,
             claude_history_task: None,
             claude_accounts_open: false,
             quick_open: None,
@@ -3883,7 +3888,7 @@ impl Workspace {
         })
     }
 
-    fn active_remote(&self) -> Option<(PathBuf, workspace_state::RemoteRoot)> {
+    pub(crate) fn active_remote(&self) -> Option<(PathBuf, workspace_state::RemoteRoot)> {
         let p = self.active_project()?;
         Some((p.root.clone()?, p.remote.clone()?))
     }

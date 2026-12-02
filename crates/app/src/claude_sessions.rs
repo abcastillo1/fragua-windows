@@ -36,11 +36,15 @@ pub(crate) fn text_of(content: &serde_json::Value) -> Option<String> {
 /// Title (custom title / summary / first real user message) and user message count.
 pub fn read_session(path: &Path) -> Option<(String, usize)> {
     let f = std::fs::File::open(path).ok()?;
+    parse_session(BufReader::new(f).lines().take(4000).map_while(Result::ok))
+}
+
+/// [`read_session`] over lines already read (a local file or a server listing).
+fn parse_session(lines: impl Iterator<Item = String>) -> Option<(String, usize)> {
     let mut title: Option<String> = None;
     let mut first_user: Option<String> = None;
     let mut users = 0;
-    for line in BufReader::new(f).lines().take(4000) {
-        let Ok(line) = line else { break };
+    for line in lines {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         match v["type"].as_str() {
             Some("custom-title") => title = v["customTitle"].as_str().map(str::to_string).or(title),
@@ -129,6 +133,50 @@ pub fn recent_sessions(limit: usize) -> Vec<RecentSession> {
         .collect()
 }
 
+/// Shell script (POSIX sh, run on a server) listing the newest saved sessions: for each file a
+/// `\x1d<mtime>\t<path>` line, then its title / user lines (enough for [`parse_session`]).
+// One line: line endings of this file must not end up in the script. Paths go as `./...`:
+// Claude's project folders start with '-', which grep / date would take for options.
+pub const REMOTE_LISTING: &str = r#"d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; cd "$d" 2>/dev/null || exit 0; ls -t -- ./*/*.jsonl 2>/dev/null | head -n 30 | while IFS= read -r f; do m=$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0); printf '\035%s\t%s\n' "$m" "$d/${f#./}"; grep -E '"type":"(summary|custom-title|user)"' "$f" | grep -v -e '"tool_use_id"' -e '"isMeta":true' | head -n 6 | cut -c1-4000; done"#;
+
+/// Sessions from a server's [`REMOTE_LISTING`] output, newest first (empty ones skipped).
+pub fn parse_remote_listing(out: &str, limit: usize) -> Vec<RemoteSession> {
+    let mut v = Vec::new();
+    let mut current: Option<(SystemTime, String, Vec<String>)> = None;
+    let flush = |c: Option<(SystemTime, String, Vec<String>)>, v: &mut Vec<RemoteSession>| {
+        let Some((modified, path, lines)) = c else { return };
+        let cwd = lines.iter().find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            v["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_string)
+        });
+        let id = path.rsplit('/').next().unwrap_or_default().trim_end_matches(".jsonl").to_string();
+        if let Some((title, user_messages)) = parse_session(lines.into_iter()) {
+            v.push(RemoteSession { info: SessionInfo { id, title, modified, user_messages }, cwd, path });
+        }
+    };
+    for line in out.lines() {
+        if let Some(head) = line.strip_prefix('\u{1d}') {
+            flush(current.take(), &mut v);
+            let (m, path) = head.split_once('\t').unwrap_or(("0", head));
+            let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(m.trim().parse().unwrap_or(0));
+            current = Some((modified, path.to_string(), Vec::new()));
+        } else if let Some((_, _, lines)) = current.as_mut() {
+            lines.push(line.to_string());
+        }
+    }
+    flush(current.take(), &mut v);
+    v.truncate(limit);
+    v
+}
+
+/// A session saved on a server (remote projects): `cwd` and `path` are server paths.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteSession {
+    pub info: SessionInfo,
+    pub cwd: Option<String>,
+    pub path: String,
+}
+
 pub fn ago(t: SystemTime) -> String {
     let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
     match s {
@@ -142,6 +190,25 @@ pub fn ago(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_a_server_listing() {
+        let out = concat!(
+            "\u{1d}1764600000\t/home/dev/.claude/projects/-home-dev-app/abc-1.jsonl\n",
+            r#"{"type":"user","cwd":"/home/dev/app","message":{"content":"arregla el login"}}"#, "\n",
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#, "\n",
+            "\u{1d}1764500000\t/home/dev/.claude/projects/-x/empty.jsonl\n",
+            "\u{1d}1764400000\t/home/dev/.claude/projects/-x/t.jsonl\n",
+            r#"{"type":"summary","summary":"Resumen"}"#, "\n",
+            r#"{"type":"user","cwd":"/x","message":{"content":[{"type":"text","text":"hola"}]}}"#, "\n",
+        );
+        let v = parse_remote_listing(out, 10);
+        assert_eq!(v.len(), 2, "the empty session is skipped");
+        assert_eq!((v[0].info.id.as_str(), v[0].info.title.as_str(), v[0].cwd.as_deref()), ("abc-1", "arregla el login", Some("/home/dev/app")));
+        assert_eq!(v[0].path, "/home/dev/.claude/projects/-home-dev-app/abc-1.jsonl");
+        assert_eq!(v[0].info.modified, SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1764600000));
+        assert_eq!(v[1].info.title, "Resumen");
+    }
 
     #[test]
     fn encodes_like_claude() {
