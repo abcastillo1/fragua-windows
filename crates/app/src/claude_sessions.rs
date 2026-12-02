@@ -41,14 +41,16 @@ pub fn read_session(path: &Path) -> Option<(String, usize)> {
 
 /// [`read_session`] over lines already read (a local file or a server listing).
 fn parse_session(lines: impl Iterator<Item = String>) -> Option<(String, usize)> {
-    let mut title: Option<String> = None;
+    // Same order as Claude's session list: the user's title, then the AI-made one, then a summary.
+    let (mut title, mut ai_title, mut summary): (Option<String>, Option<String>, Option<String>) = (None, None, None);
     let mut first_user: Option<String> = None;
     let mut users = 0;
     for line in lines {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         match v["type"].as_str() {
             Some("custom-title") => title = v["customTitle"].as_str().map(str::to_string).or(title),
-            Some("summary") if title.is_none() => title = v["summary"].as_str().map(str::to_string),
+            Some("ai-title") => ai_title = v["aiTitle"].as_str().filter(|t| !t.is_empty()).map(str::to_string).or(ai_title),
+            Some("summary") if summary.is_none() => summary = v["summary"].as_str().map(str::to_string),
             Some("user") if v["isMeta"] != true => {
                 if let Some(t) = text_of(&v["message"]["content"]) {
                     let t = t.trim();
@@ -64,7 +66,7 @@ fn parse_session(lines: impl Iterator<Item = String>) -> Option<(String, usize)>
             _ => {}
         }
     }
-    let mut t = title.or(first_user)?;
+    let mut t = title.or(ai_title).or(summary).or(first_user)?;
     if t.chars().count() > 90 {
         t = t.chars().take(88).collect::<String>() + "…";
     }
@@ -137,7 +139,7 @@ pub fn recent_sessions(limit: usize) -> Vec<RecentSession> {
 /// `\x1d<mtime>\t<path>` line, then its title / user lines (enough for [`parse_session`]).
 // One line: line endings of this file must not end up in the script. Paths go as `./...`:
 // Claude's project folders start with '-', which grep / date would take for options.
-pub const REMOTE_LISTING: &str = r#"d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; cd "$d" 2>/dev/null || exit 0; ls -t -- ./*/*.jsonl 2>/dev/null | head -n 30 | while IFS= read -r f; do m=$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0); printf '\035%s\t%s\n' "$m" "$d/${f#./}"; grep -E '"type":"(summary|custom-title|user)"' "$f" | grep -v -e '"tool_use_id"' -e '"isMeta":true' | head -n 6 | cut -c1-4000; done"#;
+pub const REMOTE_LISTING: &str = r#"d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; cd "$d" 2>/dev/null || exit 0; ls -t -- ./*/*.jsonl 2>/dev/null | head -n 30 | while IFS= read -r f; do m=$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0); printf '\035%s\t%s\n' "$m" "$d/${f#./}"; grep -E '"type":"(custom-title|ai-title)"' "$f" | tail -n 4 | cut -c1-2000; grep -E '"type":"(summary|user)"' "$f" | grep -v -e '"tool_use_id"' -e '"isMeta":true' | head -n 6 | cut -c1-4000; done"#;
 
 /// [`REMOTE_LISTING`]-style script for one project folder on the server (`project` is its
 /// path there): the same sessions Claude (and VS Code) list for that folder.
@@ -248,6 +250,17 @@ mod tests {
         .unwrap();
         assert_eq!(read_session(&p), Some(("arregla el login".to_string(), 2)));
         assert_eq!(session_cwd(&p), None);
+        std::fs::write(&p, concat!(
+            r#"{"type":"user","message":{"content":"hola"}}"#, "
+",
+            r#"{"type":"ai-title","aiTitle":"Primer título"}"#, "
+",
+            r#"{"type":"summary","summary":"Resumen"}"#, "
+",
+            r#"{"type":"ai-title","aiTitle":"Título de la IA"}"#, "
+",
+        )).unwrap();
+        assert_eq!(read_session(&p).map(|t| t.0).as_deref(), Some("Título de la IA"), "the newest AI title wins over summaries and prompts");
         std::fs::write(&p, "{\"type\":\"summary\"}\n{\"type\":\"user\",\"cwd\":\"/w/app\",\"message\":{\"content\":\"hola\"}}\n").unwrap();
         assert_eq!(session_cwd(&p), Some(PathBuf::from("/w/app")));
         let _ = std::fs::remove_file(p);

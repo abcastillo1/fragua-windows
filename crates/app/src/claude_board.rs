@@ -357,7 +357,7 @@ impl Workspace {
             for (i, s) in self.claude_remote_history.iter().enumerate() {
                 let (id, dir, server) = (s.info.id.clone(), s.cwd.clone().unwrap_or_else(|| root.path.clone()), root.server.clone());
                 col = col.child(
-                    history_row(("claude-rhist", i), s.info.title.clone(), crate::claude_sessions::ago(s.info.modified)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    history_row(("claude-rhist", i), s.info.title.clone(), crate::claude_sessions::ago(s.info.modified), s.info.modified.elapsed().is_ok_and(|d| d.as_secs() < 120)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_claude_chat(crate::claude_chat_view::Target::Remote { server: server.clone(), dir: dir.clone() }, Some(id.clone()), window, cx);
                     })),
                 );
@@ -397,6 +397,9 @@ impl Workspace {
                 let conn = crate::remote_project::conn(&server)?;
                 let list = conn.run(&script).map(|r| crate::claude_sessions::parse_remote_listing(&r.stdout, 30)).unwrap_or_default();
                 let email = conn.run(REMOTE_EMAIL).ok().map(|r| r.stdout.trim().to_string()).filter(|e| e.contains('@'));
+                if let Some((five, week)) = conn.run(REMOTE_USAGE).ok().and_then(|r| parse_usage(&r.stdout)) {
+                    crate::claude_account::note_usage(&remote_account_key(&server), five, week);
+                }
                 Ok::<_, String>((list, email))
             });
             self.claude_history_task = Some(cx.spawn(async move |this, cx| {
@@ -426,12 +429,33 @@ impl Workspace {
 /// The server's Claude login, from `.claude.json` (only the email field; never credentials).
 const REMOTE_EMAIL: &str = r#"grep -o '"emailAddress": *"[^"]*"' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'"#;
 
+/// The server's plan usage, asked of its own `claude` (`get_usage`: no message sent, no tokens
+/// spent). `claude` comes from the login shell's PATH when it is not on the plain one.
+const REMOTE_USAGE: &str = r#"c=$(command -v claude || "$SHELL" -lc 'command -v claude' 2>/dev/null | tail -n 1); [ -n "$c" ] || exit 0; printf '%s
+%s
+' '{"type":"control_request","request_id":"i1","request":{"subtype":"initialize"}}' '{"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}' | timeout 40 "$c" -p --input-format stream-json --output-format stream-json --verbose 2>/dev/null | grep -m 1 '"request_id":"u1"'"#;
+
+/// (5-hour, weekly) windows as (used %, resets_at unix secs) from a `get_usage` answer.
+#[allow(clippy::type_complexity)]
+fn parse_usage(out: &str) -> Option<(Option<(f32, i64)>, Option<(f32, i64)>)> {
+    let v: serde_json::Value = serde_json::from_str(out.lines().find(|l| l.contains("\"u1\""))?).ok()?;
+    let limits = &v["response"]["response"]["rate_limits"];
+    let window = |w: &serde_json::Value| {
+        let used = w["utilization_precise"].as_f64().or(w["utilization"].as_f64())? as f32;
+        let resets = w["resets_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |t| t.timestamp());
+        Some((used, resets))
+    };
+    let (five, week) = (window(&limits["five_hour"]), window(&limits["seven_day"]));
+    (five.is_some() || week.is_some()).then_some((five, week))
+}
+
 /// Usage of a server's Claude login is kept under this name (next to the local accounts').
 pub(crate) fn remote_account_key(server: &workspace_state::SshServer) -> String {
     format!("ssh:{}:{}", server.destination(), server.port_or_default())
 }
 
-fn history_row(id: impl Into<gpui::ElementId>, title: String, ago: String) -> gpui::Stateful<gpui::Div> {
+/// `live`: written in the last two minutes, so a Claude is working on it right now (blue dot).
+fn history_row(id: impl Into<gpui::ElementId>, title: String, ago: String, live: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -443,6 +467,7 @@ fn history_row(id: impl Into<gpui::ElementId>, title: String, ago: String) -> gp
         .rounded(px(5.))
         .cursor_pointer()
         .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .when(live, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(theme::rgb(theme::INFO))))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(title))
         .child(div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(ago))
 }
@@ -618,5 +643,17 @@ mod tests {
         assert_eq!(short_duration(Duration::from_secs(45)), "45s");
         assert_eq!(short_duration(Duration::from_secs(252)), "4m 12s");
         assert_eq!(short_duration(Duration::from_secs(3900)), "1h 05m");
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    #[test]
+    fn reads_a_get_usage_answer() {
+        let out = r#"{"type":"control_response","response":{"subtype":"success","request_id":"u1","response":{"rate_limits":{"five_hour":{"utilization":62,"utilization_precise":61.6,"resets_at":"2026-12-02T18:39:59.926496+00:00"},"seven_day":{"utilization":63,"resets_at":"2026-12-08T06:59:59+00:00"}}}}}"#;
+        let (five, week) = super::parse_usage(out).unwrap();
+        assert_eq!(five, Some((61.6, 1796236799)));
+        assert_eq!(week, Some((63., 1796713199)));
+        assert_eq!(super::parse_usage(""), None);
     }
 }
