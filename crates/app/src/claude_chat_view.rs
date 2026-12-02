@@ -254,6 +254,18 @@ impl ClaudeChat {
                 let _ = weak.update(cx, |_, cx| cx.emit(ChatEvent::OpenPath(p)));
             }
             crate::claude_chat_md::Target::Url(u) => cx.open_url(&u),
+            crate::claude_chat_md::Target::Copy { id, text } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                crate::claude_chat_md::mark_copied(id);
+                let _ = weak.update(cx, |_, cx| cx.notify());
+                // Back to the copy icon afterwards.
+                let weak = weak.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(crate::claude_chat_md::COPIED_FOR).await;
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
         });
         let mut this = ClaudeChat {
             target,
@@ -1388,8 +1400,33 @@ impl ClaudeChat {
                     .child(div().text_size(px(13.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("Claude en {}", self.target.label()))),
             );
         }
+        let mut turn_start = 0;
         for (ix, item) in items.iter().enumerate() {
+            if matches!(item, Item::User { .. }) {
+                turn_start = ix + 1;
+            }
             list = list.child(row(self.render_item(ix, item, cx)));
+            // End of an answer (the next item is the user's, or it is the last one and the turn is
+            // over): copy all the answer's text, like VS Code.
+            let ends_turn = match items.get(ix + 1) {
+                Some(next) => matches!(next, Item::User { .. }),
+                None => !self.transcript.busy,
+            };
+            if ends_turn && matches!(item, Item::Assistant { .. }) {
+                let text = items[turn_start..=ix]
+                    .iter()
+                    .filter_map(|i| match i {
+                        Item::Assistant { text } => Some(text.trim()),
+                        _ => None,
+                    })
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("
+
+");
+                let copy = crate::claude_chat_md::copy_button(format!("chat-copy-{ix}").into(), text, "Copiar respuesta", &self.on_open);
+                list = list.child(div().w_full().pb(px(10.)).mt(px(-10.)).child(div().max_w(px(860.)).w_full().mx_auto().pl(px(14.)).child(copy)));
+            }
         }
         if waiting && !pending {
             list = list.child(row(

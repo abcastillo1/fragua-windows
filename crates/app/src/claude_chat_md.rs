@@ -18,6 +18,44 @@ use crate::theme;
 pub enum Target {
     File(PathBuf),
     Url(String),
+    /// A copy button: `text` goes to the clipboard; `id` is the button (it shows a check).
+    Copy { id: SharedString, text: String },
+}
+
+thread_local! {
+    static COPIED: RefCell<Option<(SharedString, std::time::Instant)>> = const { RefCell::new(None) };
+}
+
+/// How long a copy button shows its check after a click.
+pub const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
+
+pub fn mark_copied(id: SharedString) {
+    COPIED.with(|c| *c.borrow_mut() = Some((id, std::time::Instant::now())));
+}
+
+fn copied_recently(id: &SharedString) -> bool {
+    COPIED.with(|c| c.borrow().as_ref().is_some_and(|(i, at)| i == id && at.elapsed() < COPIED_FOR))
+}
+
+/// Copy icon (a check right after a click); `text` goes to the clipboard through `on_open`.
+pub fn copy_button(id: SharedString, text: String, tip: &'static str, on_open: &OnOpen) -> gpui::Stateful<gpui::Div> {
+    let done = copied_recently(&id);
+    let on_open = on_open.clone();
+    div()
+        .id(id.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .child(gpui::svg().path(if done { "icons/check.svg" } else { "icons/copy.svg" }).size(px(14.)).text_color(theme::rgb(if done { 0x98c379 } else { theme::TEXT_MUTED })))
+        .tooltip(move |_, cx| cx.new(|_| crate::git_panel::Tooltip(if done { "Copiado" } else { tip })).into())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_open(Target::Copy { id: id.clone(), text: text.clone() }, window, cx);
+        })
 }
 
 /// Resolves link text to files under the chat's folder, remembering answers (renders happen on
@@ -93,8 +131,19 @@ pub fn render(text: &str, links: &Links, id: usize, on_open: &OnOpen) -> Vec<gpu
                 i += 1;
             }
             i += 1;
+            // Copy button on the block's corner (on hover, like VS Code).
+            let group = next_id();
+            let copy_id = next_id();
+            let copied = copied_recently(&copy_id);
+            let copy = copy_button(copy_id, code.join("
+"), "Copiar", on_open);
             out.push(
                 div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .group(group.clone())
+                    .child(div()
                     .id(next_id())
                     .w_full()
                     .min_w_0()
@@ -106,7 +155,18 @@ pub fn render(text: &str, links: &Links, id: usize, on_open: &OnOpen) -> Vec<gpu
                     .text_size(px(12.))
                     .line_height(px(17.))
                     .text_color(theme::rgb(theme::TEXT))
-                    .children(code.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.to_string() })))
+                    .pr(px(34.))
+                    .children(code.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.to_string() }))))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(4.))
+                            .right(px(4.))
+                            .rounded(px(5.))
+                            .bg(theme::rgb(theme::HOVER))
+                            .when(!copied, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                            .child(copy),
+                    )
                     .into_any_element(),
             );
             continue;
