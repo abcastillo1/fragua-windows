@@ -1062,6 +1062,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude_accounts"
+version = "0.1.0"
+dependencies = [
+ "platform",
+ "serde_json",
+]
+
+[[package]]
 name = "claude_ide"
 version = "0.1.0"
 dependencies = [
@@ -3504,6 +3512,7 @@ dependencies = [
  "block",
  "calamine",
  "chrono",
+ "claude_accounts",
  "claude_ide",
  "code_quality",
  "core-foundation 0.10.0",

@@ -29,6 +29,9 @@ pub struct WorkspaceState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub light_theme: bool,
     pub font_size: Option<f32>,
+    /// Claude Code account new Claude terminals use (a slot name; absent = `~/.claude`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_account: Option<String>,
     pub window: Option<WindowGeometry>,
     pub projects: Vec<Project>,
 }

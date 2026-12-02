@@ -36,6 +36,10 @@
 #   utc_offset = "-05:00"
 #   websites = ["instagram.com", "x.com"]
 #   allowed = [{ days = ["sun"], start = "00:00", end = "00:00" }]   # Sundays only
+#
+# claude_auto_switch: when a Claude session hits its usage limit (5 h or weekly), continue it
+#   on the next logged-in account (accounts: the account chip in a Claude terminal's bar)
+#   without asking. false = Fragua only offers it.
 
 # Adult, gambling, YouTube and social-network sites are categories switched on/off in the
 # website blocker's page (Plugins › Bloqueo de sitios › Configuración), as are your custom
@@ -45,3 +49,5 @@ brave_blocked_websites = []
 brave_no_video_websites = ["x.com", "twitter.com"]
 
 blocked_websites = []
+
+claude_auto_switch = false

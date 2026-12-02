@@ -1,0 +1,10 @@
+[package]
+name = "claude_accounts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Claude Code account slots: one CLAUDE_CONFIG_DIR per login, sharing config and history."
+
+[dependencies]
+platform = { path = "../platform" }
+serde_json = "=1.0.154"
