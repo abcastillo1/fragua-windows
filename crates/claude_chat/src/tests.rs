@@ -147,3 +147,22 @@ fn real_claude_round_trip() {
     assert!(!t.session_id.is_empty());
     assert!(t.items.iter().any(|i| matches!(i, Item::Assistant { text } if text.to_lowercase().contains("hola"))), "{:#?}", t.items);
 }
+
+// The `initialize` answer as Claude Code 2.1.334 printed it (trimmed): commands and models
+// arrive before the first message.
+const READY: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"fragua-1","response":{"commands":[{"name":"compact","description":"Clear history but keep a summary","argumentHint":"<instructions>"},{"name":"caveman","description":"Compressed output (user)","argumentHint":""}],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · Best for everyday tasks"}],"current_permission_mode":"default","account":{}}}}"#;
+
+#[test]
+fn parses_initialize_answer() {
+    match parse_line(READY) {
+        Event::Ready { commands, models, permission_mode } => {
+            assert_eq!(commands.len(), 2);
+            assert_eq!((commands[0].name.as_str(), commands[0].argument_hint.as_str()), ("compact", "<instructions>"));
+            assert_eq!((models[0].value.as_str(), models[0].resolved.as_str(), models[0].display_name.as_str()), ("default", "claude-opus-5-5", "Default (recommended)"));
+            assert_eq!(permission_mode, "default");
+        }
+        e => panic!("{e:?}"),
+    }
+    // Answers to interrupt / set_model carry no commands.
+    assert_eq!(parse_line(r#"{"type":"control_response","response":{"subtype":"success","request_id":"fragua-2","response":{}}}"#), Event::Other);
+}

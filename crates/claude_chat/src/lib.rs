@@ -5,7 +5,7 @@ pub mod protocol;
 pub mod session;
 pub mod transcript;
 
-pub use protocol::{Event, Image, claude_args};
+pub use protocol::{Event, Image, ModelInfo, SlashCommand, claude_args};
 pub use session::Session;
 pub use transcript::{Item, Transcript};
 

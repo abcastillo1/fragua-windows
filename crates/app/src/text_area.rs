@@ -59,6 +59,8 @@ pub enum TextAreaEvent {
     Cancel,
     /// An image was pasted (chat composers): saved to this PNG/JPEG file.
     PastedImage(std::path::PathBuf),
+    /// Up / Down while the owner shows a list over the text (`popup`): move in that list.
+    Navigate { down: bool },
 }
 
 pub struct TextArea {
@@ -78,6 +80,8 @@ pub struct TextArea {
     /// Chat composer: Enter sends, Shift/Option+Enter inserts a newline, pasted images are
     /// reported instead of ignored.
     pub submit_on_enter: bool,
+    /// The owner shows a pick list (slash commands…): Up / Down go to it instead of the caret.
+    pub popup: bool,
 }
 
 #[derive(Clone)]
@@ -106,6 +110,7 @@ impl TextArea {
             selecting: false,
             scroll_y: px(0.),
             submit_on_enter: false,
+            popup: false,
         }
     }
 
@@ -336,8 +341,8 @@ impl Render for TextArea {
             .on_action(cx.listener(|this, _: &WordRight, _, cx| this.move_to(this.word_end(this.head), false, cx)))
             .on_action(cx.listener(|this, _: &SelectWordLeft, _, cx| this.move_to(this.word_start(this.head), true, cx)))
             .on_action(cx.listener(|this, _: &SelectWordRight, _, cx| this.move_to(this.word_end(this.head), true, cx)))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.vertical(false, false, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(true, false, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| if this.popup { cx.emit(TextAreaEvent::Navigate { down: false }) } else { this.vertical(false, false, cx) }))
+            .on_action(cx.listener(|this, _: &Down, _, cx| if this.popup { cx.emit(TextAreaEvent::Navigate { down: true }) } else { this.vertical(true, false, cx) }))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.vertical(false, true, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.vertical(true, true, cx)))
             .on_action(cx.listener(|this, _: &Home, _, cx| this.move_to(this.line_start(), false, cx)))

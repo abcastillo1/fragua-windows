@@ -93,7 +93,7 @@ impl Transcript {
                     self.items.push(Item::Error(format!("Claude se cerró{}.", code.map(|c| format!(" (código {c})")).unwrap_or_default())));
                 }
             }
-            Event::RateLimit { .. } | Event::Other => return false,
+            Event::RateLimit { .. } | Event::Ready { .. } | Event::Other => return false,
         }
         true
     }
