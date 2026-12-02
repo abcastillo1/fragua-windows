@@ -7,6 +7,8 @@
 //! passwords / passphrases / new host keys get answered.
 
 pub mod mcp;
+pub mod ssh_config;
+pub mod connection;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

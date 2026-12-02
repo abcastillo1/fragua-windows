@@ -6012,6 +6012,7 @@ name = "ssh_remote"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "platform",
  "serde_json",
  "workspace_state",
