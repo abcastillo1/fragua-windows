@@ -88,6 +88,47 @@ pub fn list_sessions(cwd: &Path, limit: usize) -> Vec<SessionInfo> {
         .collect()
 }
 
+/// A saved session from any project, for the history list of the Claude board.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecentSession {
+    pub info: SessionInfo,
+    /// Folder it ran in (`claude --resume` must start there: sessions live per folder).
+    pub cwd: Option<PathBuf>,
+}
+
+/// The `cwd` Claude records on its messages, from the first lines of a session file.
+fn session_cwd(path: &Path) -> Option<PathBuf> {
+    let f = std::fs::File::open(path).ok()?;
+    BufReader::new(f).lines().take(50).map_while(Result::ok).find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        v["cwd"].as_str().filter(|c| !c.is_empty()).map(PathBuf::from)
+    })
+}
+
+/// Newest sessions across every project folder (empty sessions skipped). Reads files: call
+/// it off the main thread.
+pub fn recent_sessions(limit: usize) -> Vec<RecentSession> {
+    let Ok(dirs) = std::fs::read_dir(projects_dir()) else { return Vec::new() };
+    let mut files: Vec<(SystemTime, PathBuf)> = dirs
+        .flatten()
+        .filter(|d| d.path().is_dir())
+        .filter_map(|d| std::fs::read_dir(d.path()).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files
+        .into_iter()
+        .filter_map(|(modified, p)| {
+            let (title, user_messages) = read_session(&p)?;
+            let info = SessionInfo { id: p.file_stem()?.to_string_lossy().into_owned(), title, modified, user_messages };
+            Some(RecentSession { info, cwd: session_cwd(&p) })
+        })
+        .take(limit)
+        .collect()
+}
+
 pub fn ago(t: SystemTime) -> String {
     let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
     match s {
@@ -124,6 +165,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_session(&p), Some(("arregla el login".to_string(), 2)));
+        assert_eq!(session_cwd(&p), None);
+        std::fs::write(&p, "{\"type\":\"summary\"}\n{\"type\":\"user\",\"cwd\":\"/w/app\",\"message\":{\"content\":\"hola\"}}\n").unwrap();
+        assert_eq!(session_cwd(&p), Some(PathBuf::from("/w/app")));
         let _ = std::fs::remove_file(p);
     }
 

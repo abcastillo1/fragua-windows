@@ -330,6 +330,7 @@ fn main() {
         let state = store.load();
         theme::set_light(state.light_theme);
         claude_account::set_active(state.claude_account.as_deref().unwrap_or(claude_accounts::DEFAULT));
+        claude_account::load_usage(state.claude_usage.clone());
         let bounds = state
             .window
             .filter(|w| w.width >= 400. && w.height >= 300.)

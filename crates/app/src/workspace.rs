@@ -238,6 +238,11 @@ pub struct Workspace {
     sidebar_mode: SidebarMode,
     /// Repaints the Claude sessions board every second while it's visible.
     pub(crate) board_tick: Option<Task<()>>,
+    /// Saved Claude sessions of every project, re-read each time the board is opened.
+    pub(crate) claude_history: Vec<crate::claude_sessions::RecentSession>,
+    pub(crate) claude_history_task: Option<Task<()>>,
+    /// The account list under the active account (board) is unfolded.
+    pub(crate) claude_accounts_open: bool,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
     palette: Option<(Entity<crate::command_palette::CommandPalette>, Subscription, Option<FocusHandle>)>,
     /// Agent usage dashboard (full-window overlay) and the focus to restore when it closes.
@@ -390,6 +395,9 @@ impl Workspace {
             name_prompt: None,
             sidebar_mode: SidebarMode::Files,
             board_tick: None,
+            claude_history: Vec::new(),
+            claude_history_task: None,
+            claude_accounts_open: false,
             quick_open: None,
             palette: None,
             usage: None,
@@ -791,6 +799,11 @@ impl Workspace {
             self.close_terminal_view(view, window, cx);
             self.open_claude_resume(cwd, repository, Some(id), window, cx);
         }
+    }
+
+    /// A saved session from the board's history, resumed in a new Claude terminal.
+    pub(crate) fn open_claude_session(&mut self, cwd: Option<PathBuf>, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_claude_resume(cwd, None, Some(id), window, cx);
     }
 
     /// New account slot from a terminal's account menu: `claude` starts in that terminal's folder.
@@ -3579,6 +3592,7 @@ impl Workspace {
         self.state.font_size = Some(self.font_size);
         self.state.light_theme = theme::is_light();
         self.state.claude_account = Some(crate::claude_account::active()).filter(|a| a != claude_accounts::DEFAULT);
+        self.state.claude_usage = crate::claude_account::saved_usage();
         // Merge with what other windows saved since our last sync.
         let disk = self.store.load();
         let merged = merge_projects(&self.synced, &self.state.projects, disk.projects);
