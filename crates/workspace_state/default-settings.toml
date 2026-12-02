@@ -37,6 +37,9 @@
 #   websites = ["instagram.com", "x.com"]
 #   allowed = [{ days = ["sun"], start = "00:00", end = "00:00" }]   # Sundays only
 #
+# startup_terminals: tabs a project opens with when it has none saved. "both" = a shell and
+#   Claude (Claude in front), "claude" = only Claude, "shell" = only a shell.
+#
 # claude_auto_switch: when a Claude session hits its usage limit (5 h or weekly), continue it
 #   on the next logged-in account (accounts: the account chip in a Claude terminal's bar)
 #   without asking. false = Fragua only offers it.
@@ -49,5 +52,7 @@ brave_blocked_websites = []
 brave_no_video_websites = ["x.com", "twitter.com"]
 
 blocked_websites = []
+
+startup_terminals = "both"
 
 claude_auto_switch = false

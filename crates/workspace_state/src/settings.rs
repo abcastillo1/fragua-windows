@@ -10,6 +10,8 @@
 //! * `[[website_schedules]]`: domains blanked in Brave except during their `allowed` hours.
 //! * `claude_auto_switch`: move a Claude session that hit its usage limit to the next
 //!   account on its own (default: only offer it).
+//! * `startup_terminals`: `both` (shell + Claude), `claude` or `shell`, for a project opened
+//!   without saved tabs.
 //! * `[projects.<id>] schedule`: hours a project may be opened. Outside them the project is
 //!   locked in the sidebar and closed if it is open, and its `websites` are blanked in Brave.
 
@@ -35,8 +37,22 @@ pub struct Settings {
     /// When a Claude session hits its usage limit, move it to the next logged-in account
     /// without asking. Off: Fragua only offers it.
     pub claude_auto_switch: bool,
+    /// Tabs a project starts with when it has none saved, and which one is in front.
+    pub startup_terminals: StartupTerminals,
     /// Keyed by project id (`id` in state.toml; the folder name for most projects).
     pub projects: BTreeMap<String, ProjectSettings>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StartupTerminals {
+    /// A shell and a Claude tab, Claude in front.
+    #[default]
+    Both,
+    /// Only Claude; saved shells still come back, but Claude is in front.
+    Claude,
+    /// Only a shell.
+    Shell,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -314,6 +330,10 @@ mod tests {
     fn default_template_parses_and_normalizes_hosts() {
         let s: Settings = toml::from_str(DEFAULT_SETTINGS).unwrap();
         assert_eq!(s.brave_no_video_websites, vec!["x.com", "twitter.com"]);
+        assert_eq!(s.startup_terminals, StartupTerminals::Both);
+        let c: Settings = toml::from_str("startup_terminals = \"claude\"").unwrap();
+        assert_eq!(c.startup_terminals, StartupTerminals::Claude);
+        assert!(toml::from_str::<Settings>("startup_terminals = \"chat\"").is_err());
         let s = Settings { blocked_websites: vec!["https://Example.com/x".into(), "www.a.io".into(), "bad host".into(), "nodot".into()], ..Default::default() };
         assert_eq!(s.blocked_hosts(), vec!["example.com", "www.a.io", "www.example.com"]);
     }

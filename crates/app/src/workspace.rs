@@ -14,7 +14,7 @@ use gpui::{
 use project_search::{IndexedFile, Root, list_files};
 use terminal_engine::{SessionConfig, TermDims, TerminalSession};
 use workspace_state::{
-    Project, Settings, StateStore, TerminalState, WindowGeometry, WorkspaceState,
+    Project, Settings, StartupTerminals, StateStore, TerminalState, WindowGeometry, WorkspaceState,
     discover_repositories, head_branch, is_git_repo,
 };
 
@@ -708,14 +708,21 @@ impl Workspace {
                     self.open_terminal(cwd, t.repository.clone(), window, cx);
                 }
             }
-            if !has_shell {
+            // Which tabs a project gets and which is in front: settings.toml `startup_terminals`.
+            let startup = self.settings.startup_terminals;
+            if !has_shell && startup != StartupTerminals::Claude {
                 self.open_terminal(default_cwd.clone(), None, window, cx);
             }
-            if !has_claude {
+            if !has_claude && startup != StartupTerminals::Shell {
                 self.open_claude(default_cwd, None, window, cx);
             }
             if let Some(tabs) = self.terminals.get_mut(&key) {
-                tabs.active = if saved.is_empty() { tabs.tabs.len().saturating_sub(1) } else { active.min(tabs.tabs.len().saturating_sub(1)) };
+                let claude_tab = tabs.tabs.iter().position(|t| t.read(cx).label.as_deref() == Some("Claude"));
+                tabs.active = match claude_tab.filter(|_| startup == StartupTerminals::Claude) {
+                    Some(i) => i,
+                    None if saved.is_empty() => tabs.tabs.len().saturating_sub(1),
+                    None => active.min(tabs.tabs.len().saturating_sub(1)),
+                };
             }
         }
         self.sync_git_panel(window, cx);
