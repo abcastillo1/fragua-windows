@@ -570,6 +570,11 @@ impl Workspace {
         self.editors.get(&self.active_key())?.active()
     }
 
+    /// The active tab is a Claude chat: dropped files go to it as attachments.
+    fn chat_page_active(&self, cx: &App) -> bool {
+        self.active_editor().is_some_and(|e| e.read(cx).page_key().is_some_and(|k| k.starts_with("claude-chat:")))
+    }
+
     fn on_window_activated(&mut self, cx: &mut Context<Self>) {
         self.rediscover_repositories(cx);
         self.refresh_branches();
@@ -4901,6 +4906,7 @@ impl Workspace {
             );
         }
         bar = bar.child(crate::window_frame::drag_space());
+        let chat_drop = !self.diff_active && self.chat_page_active(cx);
         let content: AnyElement = match (self.diff.as_ref().filter(|_| self.diff_active), self.active_editor()) {
             (Some(d), _) => d.clone().into_any_element(),
             (None, Some(e)) => e.clone().into_any_element(),
@@ -4923,7 +4929,10 @@ impl Workspace {
             .relative()
             .group("editor-drop")
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                this.open_dropped(paths.paths(), window, cx);
+                // The chat page attaches them itself.
+                if !this.chat_page_active(cx) {
+                    this.open_dropped(paths.paths(), window, cx);
+                }
             }))
             .child(bar)
             .child(div().flex_1().min_h_0().child(content))
@@ -4951,8 +4960,8 @@ impl Workspace {
                             .border_dashed()
                             .border_color(theme::rgb(theme::ACCENT))
                             .bg(theme::rgb(theme::ACCENT).opacity(0.1))
-                            .child(div().text_size(px(15.)).text_color(theme::rgb(theme::TEXT)).child("Drop to open"))
-                            .child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child("Files open as tabs, from any folder")),
+                            .child(div().text_size(px(15.)).text_color(theme::rgb(theme::TEXT)).child(if chat_drop { "Suelta para adjuntar al chat" } else { "Drop to open" }))
+                            .child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(if chat_drop { "Claude recibe los archivos con tu próximo mensaje" } else { "Files open as tabs, from any folder" })),
                     ),
             )
             .when_some(self.error.clone(), |d, err| {
