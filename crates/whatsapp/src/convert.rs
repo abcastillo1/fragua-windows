@@ -1,7 +1,6 @@
 //! `wa::Message` (protobuf) → flat rows for the cache.
 
 use whatsapp_rust::prelude::*;
-use whatsapp_rust::waproto::buffa::Message as _;
 
 use crate::model::MsgKind;
 
