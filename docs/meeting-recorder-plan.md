@@ -25,7 +25,7 @@ Durante la reunión:
 - Audio en dos pistas: **sistema** (los demás) y **micrófono** (tú). El video lleva la mezcla.
 
 Al terminar:
-- **Quién dijo qué**: la pista del micrófono es "Tú"; la del sistema se separa por voces con
+- **Quién dijo qué**: la pista del micrófono lleva tu nombre; la del sistema se separa por voces con
   diarización local (sherpa-onnx) en "Hablante 1, 2…". En la nota se asigna un nombre a cada
   voz (sugeridos de los invitados del calendario) y el `.md` se reescribe con los nombres.
 - Transcripción local con whisper.cpp, con marcas de tiempo.
@@ -46,9 +46,14 @@ video, varias pantallas, macOS.
 
 ## Formato de `reunion.md`
 
+La transcripción usa el formato de las transcripciones de Meet: una línea por intervención
+(`Nombre: texto`, uniendo lo seguido de la misma persona), sin hora en cada línea, y una marca
+de tiempo sola en su línea cada ~75 s. La voz del micrófono lleva el nombre del usuario
+(ajuste del plugin, por defecto el de la cuenta de Google), no "Tú".
+
 ```markdown
 # Planificación Q3 — 2026-12-02 10:00 (47 min)
-Participantes: Tú, María, Pedro · Tiempo de habla: Tú 38 %, María 41 %, Pedro 21 %
+Participantes: Ariel Castillo, María, Pedro · Tiempo de habla: Ariel 38 %, María 41 %, Pedro 21 %
 
 ## Resumen
 …
@@ -62,8 +67,14 @@ Participantes: Tú, María, Pedro · Tiempo de habla: Tú 38 %, María 41 %, Ped
 - [00:00] Contexto · [07:30] Presupuesto · [31:10] Próximos pasos
 
 ## Transcripción
-**[00:00:05] María:** Buenas, empecemos…
-**[00:00:12] Tú:** …
+Roy: Ariel,
+Ariel Castillo: Ecco, buen día.
+Paul Ledesma: Hola, Ariel, ¿cómo estás? Buen día.
+
+
+00:07:33
+
+Paul Ledesma: ¿no? A ver si de alguna manera se podía verificar…
 ```
 
 ## Arquitectura
