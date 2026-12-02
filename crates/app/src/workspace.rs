@@ -233,6 +233,8 @@ pub struct Workspace {
     context_menu: Option<ContextMenu>,
     /// "+" on the terminal tab bar: Terminal / Claude Code / the project's SSH servers.
     new_tab_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Right-click menu of an editor tab (close others / to the right / all…).
+    tab_menu: Option<(gpui::Point<gpui::Pixels>, Entity<EditorView>)>,
     /// Project dropdown under the sidebar title (anchor position).
     project_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Projects active in other windows: left out of this window's list (each window shows
@@ -403,6 +405,7 @@ impl Workspace {
             window_title: String::new(),
             context_menu: None,
             new_tab_menu: None,
+            tab_menu: None,
             project_menu: None,
             elsewhere: HashSet::new(),
             name_prompt: None,
@@ -844,9 +847,9 @@ impl Workspace {
     }
 
     /// A saved session from the board's history, resumed as a chat page (D17).
-    pub(crate) fn open_claude_session(&mut self, cwd: Option<PathBuf>, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_claude_session(&mut self, cwd: Option<PathBuf>, id: String, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = cwd.filter(|c| c.is_dir()).unwrap_or_else(platform::home_dir);
-        self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, Some(id), window, cx);
+        self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, Some(id), title, window, cx);
     }
 
     /// A new chat in the active project's folder.
@@ -854,22 +857,27 @@ impl Workspace {
         // Remote project: Claude runs on the server, in the project folder (D18).
         if let Some((_, root)) = self.active_remote() {
             let target = crate::claude_chat_view::Target::Remote { server: root.server, dir: root.path };
-            self.open_claude_chat(target, None, window, cx);
+            self.open_claude_chat(target, None, None, window, cx);
             return;
         }
         let cwd = self.active_project().and_then(|p| p.default_cwd()).unwrap_or_else(platform::home_dir);
-        self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, None, window, cx);
+        self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, None, None, window, cx);
     }
 
     /// Claude chat page (D17) in the editor area; a resumed session reuses its open page.
-    pub(crate) fn open_claude_chat(&mut self, target: crate::claude_chat_view::Target, resume: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `title`: the session's known title (history), shown on the tab until the chat has its own.
+    pub(crate) fn open_claude_chat(&mut self, target: crate::claude_chat_view::Target, resume: Option<String>, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let key = match &resume {
             Some(id) => format!("claude-chat:{id}"),
             None => format!("claude-chat:new-{}", crate::claude_chat_view::next_chat_number()),
         };
         let k = key.clone();
-        self.open_page_in_slot(&k, None, window, cx, move |window, cx| {
+        let mut made = None;
+        let made_ref = &mut made;
+        let view = self.open_page_in_slot(&k, None, window, cx, move |window, cx| {
             let chat = cx.new(|cx| crate::claude_chat_view::ClaudeChat::new(target, resume, cx));
+            chat.update(cx, |c, _| c.title_hint = title);
+            *made_ref = Some(chat.clone());
             // A file link in an answer opens the file in a tab next to the chat.
             cx.subscribe_in(&chat, window, |this, _, e: &crate::claude_chat_view::ChatEvent, window, cx| {
                 if let crate::claude_chat_view::ChatEvent::OpenPath(p) = e {
@@ -881,6 +889,24 @@ impl Workspace {
             let (title, focus) = chat.read_with(cx, |c, cx| (c.title(), c.composer_focus(cx)));
             crate::editor_view::Page { key, title: title.into(), icon: "icons/claude.svg", color: theme::ACCENT, view: chat.into(), focus: Some(focus) }
         });
+        // The tab follows the chat's title (a new chat takes its first message's).
+        if let Some(chat) = made {
+            let view = view.downgrade();
+            cx.observe(&chat, move |_, chat, cx| {
+                let title: SharedString = chat.read(cx).title().into();
+                let changed = view.update(cx, |v, _| match v.page.as_mut() {
+                    Some(p) if p.title != title => {
+                        p.title = title;
+                        true
+                    }
+                    _ => false,
+                });
+                if changed.unwrap_or(false) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
     }
 
     /// New account slot from a terminal's account menu: `claude` starts in that terminal's folder.
@@ -1923,7 +1949,7 @@ impl Workspace {
             E::OpenTerminal(server) => self.open_ssh(server, window, cx),
             E::OpenClaudeChat { server, dir } => {
                 let target = crate::claude_chat_view::Target::Remote { server: server.clone(), dir: dir.clone().unwrap_or_else(|| "~".into()) };
-                self.open_claude_chat(target, None, window, cx);
+                self.open_claude_chat(target, None, None, window, cx);
             }
             E::RunDev(cmd) => {
                 let already = self.terminals.get(&self.active_key()).is_some_and(|t| t.tabs.iter().any(|v| v.read(cx).dev_dir.as_ref() == Some(&cmd.dir) && !v.read(cx).has_exited()));
@@ -3487,6 +3513,101 @@ impl Workspace {
         Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }
 
+    /// Close editor tabs of the active project: `which` picks them by (index, is the clicked tab,
+    /// index of the clicked tab). Unsaved ones ask, as a single close does.
+    fn close_tabs(&mut self, anchor: &Entity<EditorView>, which: impl Fn(usize, usize, &EditorView) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.editors.get(&self.active_key()).map(|t| t.tabs.clone()).unwrap_or_default();
+        let Some(at) = tabs.iter().position(|t| t == anchor) else { return };
+        let doomed: Vec<_> = tabs.iter().enumerate().filter(|(i, t)| which(*i, at, t.read(cx))).map(|(_, t)| t.clone()).collect();
+        for t in doomed {
+            self.close_editor_view(t, window, cx);
+        }
+    }
+
+    fn render_tab_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (position, tab) = self.tab_menu.clone()?;
+        let (path, preview) = {
+            let e = tab.read(cx);
+            (e.path().cloned(), e.preview)
+        };
+        let relative = path.as_ref().and_then(|p| self.active_project().and_then(|pr| pr.default_cwd()).and_then(|root| p.strip_prefix(&root).ok()).map(|r| r.display().to_string()));
+        let item = |id: &'static str, label: &'static str, keys: Option<&'static str>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(theme::rgb(theme::TEXT))
+                .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)))
+                .child(div().flex_1().whitespace_nowrap().child(label))
+                .when_some(keys, |d, k| d.child(div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(k)))
+        };
+        let sep = || div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER));
+        let act = |f: fn(usize, usize, &EditorView) -> bool| {
+            let tab = tab.clone();
+            cx.listener(move |this: &mut Self, _: &ClickEvent, w, cx| {
+                this.tab_menu = None;
+                this.close_tabs(&tab, f, w, cx);
+                cx.notify();
+            })
+        };
+        let mut list = div()
+            .min_w(px(230.))
+            .p(px(4.))
+            .rounded(px(8.))
+            .bg(theme::rgb(0x202227))
+            .border_1()
+            .border_color(theme::rgb(0x33363d))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .child(item("tm-close", "Cerrar", Some(if cfg!(target_os = "macos") { "⌘W" } else { "Ctrl+W" })).on_click(act(|i, at, _| i == at)))
+            .child(item("tm-others", "Cerrar otros", None).on_click(act(|i, at, _| i != at)))
+            .child(item("tm-right", "Cerrar a la derecha", None).on_click(act(|i, at, _| i > at)))
+            .child(item("tm-saved", "Cerrar guardados", None).on_click(act(|_, _, e| !e.is_dirty())))
+            .child(item("tm-all", "Cerrar todo", None).on_click(act(|_, _, _| true)));
+        if preview {
+            let tab = tab.clone();
+            list = list.child(sep()).child(item("tm-keep", "Mantener abierto", None).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.tab_menu = None;
+                tab.update(cx, |e, _| e.preview = false);
+                cx.notify();
+            })));
+        }
+        if let Some(p) = path {
+            let (p1, p2) = (p.clone(), p);
+            list = list
+                .child(sep())
+                .child(item("tm-copy-path", "Copiar ruta", None).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.tab_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(p1.display().to_string()));
+                    cx.notify();
+                })));
+            if let Some(rel) = relative.filter(|r| !r.is_empty()) {
+                list = list.child(item("tm-copy-rel", "Copiar ruta relativa", None).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.tab_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.clone()));
+                    cx.notify();
+                })));
+            }
+            list = list.child(item("tm-reveal", "Mostrar en el explorador", None).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.tab_menu = None;
+                cx.reveal_path(&p2);
+                cx.notify();
+            })));
+        }
+        Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
+    }
+
     fn render_new_tab_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let position = self.new_tab_menu?;
         let servers = self.active_project().map(|p| p.servers.clone()).unwrap_or_default();
@@ -4961,6 +5082,14 @@ impl Workspace {
                             this.pin_active_editor(cx);
                         }
                     }))
+                    .on_mouse_down(MouseButton::Right, {
+                        let tab = tab.clone();
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.tab_menu = Some((e.position, tab.clone()));
+                            cx.notify();
+                        })
+                    })
                     .child(close_button(("close-editor", ix), is_active).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
                         this.close_editor_view(tab_ref.clone(), w, cx)
@@ -5268,13 +5397,14 @@ impl Render for Workspace {
         let sidebar = self.sidebar_visible.then(|| self.render_sidebar(window, cx));
         let context_menu = self.render_context_menu(cx);
         let new_tab_menu = self.render_new_tab_menu(cx);
+        let tab_menu = self.render_tab_menu(cx);
         let project_menu = self.render_project_menu(cx);
         let name_prompt = self.render_name_prompt(cx);
         let center = self.render_editor_area(cx);
         let right = self.terminal_visible.then(|| self.render_terminal_panel(cx));
         let resizing = self.resizing_sidebar || self.resizing_terminal || self.resizing_actions;
         // Native video players sit above GPUI content: hide them while an overlay is open.
-        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.remote_picker.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
+        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.remote_picker.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || tab_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -5511,6 +5641,7 @@ impl Render for Workspace {
             })
             .children(context_menu)
             .children(new_tab_menu)
+            .children(tab_menu)
             .children(project_menu)
             .children(name_prompt)
             .when_some(self.quick_open.as_ref().map(|(q, _)| q.clone()), |d, qo| {

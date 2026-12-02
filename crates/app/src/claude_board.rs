@@ -355,10 +355,10 @@ impl Workspace {
                 col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if self.claude_history_task.is_some() { "Cargando…" } else { "Sin sesiones guardadas en el servidor." }));
             }
             for (i, s) in self.claude_remote_history.iter().enumerate() {
-                let (id, dir, server) = (s.info.id.clone(), s.cwd.clone().unwrap_or_else(|| root.path.clone()), root.server.clone());
+                let (id, dir, server, title) = (s.info.id.clone(), s.cwd.clone().unwrap_or_else(|| root.path.clone()), root.server.clone(), s.info.title.clone());
                 col = col.child(
                     history_row(("claude-rhist", i), s.info.title.clone(), crate::claude_sessions::ago(s.info.modified), s.info.modified.elapsed().is_ok_and(|d| d.as_secs() < 120)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_claude_chat(crate::claude_chat_view::Target::Remote { server: server.clone(), dir: dir.clone() }, Some(id.clone()), window, cx);
+                        this.open_claude_chat(crate::claude_chat_view::Target::Remote { server: server.clone(), dir: dir.clone() }, Some(id.clone()), Some(title.clone()), window, cx);
                     })),
                 );
             }
@@ -368,7 +368,7 @@ impl Workspace {
             col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if self.claude_history_task.is_some() { "Cargando…" } else { "Sin sesiones guardadas." }));
         }
         for (i, s) in self.claude_history.iter().enumerate() {
-            let (id, cwd) = (s.info.id.clone(), s.cwd.clone());
+            let (id, cwd, title) = (s.info.id.clone(), s.cwd.clone(), s.info.title.clone());
             col = col.child(
                 div()
                     .id(("claude-hist", i))
@@ -383,7 +383,7 @@ impl Workspace {
                     .hover(|s| s.bg(theme::rgb(theme::HOVER)))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(s.info.title.clone()))
                     .child(div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(crate::claude_sessions::ago(s.info.modified)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_claude_session(cwd.clone(), id.clone(), window, cx))),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_claude_session(cwd.clone(), id.clone(), Some(title.clone()), window, cx))),
             );
         }
         col.into_any_element()

@@ -31,6 +31,19 @@ impl Target {
 }
 
 /// Numbers new chats' page keys (`claude-chat:new-N`) so each opens its own tab.
+/// Saved lines read when resuming a session on a server.
+const SAVED_LINES: usize = 6000;
+/// Messages kept from a saved session: the page must open fast, older ones are rarely needed.
+const SAVED_ITEMS: usize = 400;
+
+/// A saved session (`.jsonl` text) as shown when resuming: its last [`SAVED_ITEMS`] items.
+fn saved_transcript(text: &str) -> Transcript {
+    let mut t = Transcript::from_saved(text);
+    let extra = t.items.len().saturating_sub(SAVED_ITEMS);
+    t.items.drain(..extra);
+    t
+}
+
 pub fn next_chat_number() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -99,6 +112,8 @@ pub enum ChatEvent {
 
 pub struct ClaudeChat {
     pub target: Target,
+    /// Title the session already has (Claude's AI title, from the history list).
+    pub title_hint: Option<String>,
     /// Account the process was started with (local chats; D16).
     account: String,
     model: Option<String>,
@@ -170,30 +185,32 @@ impl ClaudeChat {
             TextAreaEvent::Changed => this.composing(cx),
             TextAreaEvent::Navigate { down } => this.move_slash(*down, cx),
         });
+        // Resuming: the saved messages load in the background (big sessions take a while to
+        // read and parse; over SSH they come through the project's connection), so the page
+        // opens at once and fills in.
         let mut transcript = Transcript::default();
-        if let (Some(id), Target::Local { cwd }) = (&resume, &target) {
-            let file = crate::claude_sessions::projects_dir().join(crate::claude_sessions::encode_dir(cwd)).join(format!("{id}.jsonl"));
-            if let Ok(text) = std::fs::read_to_string(file) {
-                transcript = Transcript::from_saved(&text);
-            }
+        if let Some(id) = resume.as_ref().filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
             transcript.session_id = id.clone();
-        }
-        // Resuming a session saved on a server: its earlier messages come over the connection.
-        if let (Some(id), Target::Remote { server, dir }) = (&resume, &target)
-            && !id.is_empty()
-            && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            transcript.session_id = id.clone();
-            let enc = crate::claude_sessions::encode_dir(std::path::Path::new(dir));
-            let script = format!("cat \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{enc}/{id}.jsonl\"");
-            let server = server.clone();
+            let load: Box<dyn FnOnce() -> Option<String> + Send> = match &target {
+                Target::Local { cwd } => {
+                    let file = crate::claude_sessions::projects_dir().join(crate::claude_sessions::encode_dir(cwd)).join(format!("{id}.jsonl"));
+                    Box::new(move || std::fs::read_to_string(file).ok())
+                }
+                Target::Remote { server, dir } => {
+                    let enc = crate::claude_sessions::encode_dir(std::path::Path::new(dir));
+                    // The tail is enough for the last messages; whole sessions can be many MB.
+                    let script = format!("tail -n {SAVED_LINES} \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{enc}/{id}.jsonl\"");
+                    let server = server.clone();
+                    Box::new(move || crate::remote_project::conn(&server).ok()?.run(&script).ok().filter(|r| r.code == 0).map(|r| r.stdout))
+                }
+            };
             cx.spawn(async move |this, cx| {
-                let text = cx.background_executor().spawn(async move { crate::remote_project::conn(&server).ok()?.run(&script).ok().filter(|r| r.code == 0).map(|r| r.stdout) }).await;
-                if let Some(text) = text {
+                let saved = cx.background_executor().spawn(async move { load().map(|text| saved_transcript(&text)) }).await;
+                if let Some(saved) = saved {
                     let _ = this.update(cx, |this, cx| {
                         if this.transcript.items.is_empty() {
-                            let id = this.transcript.session_id.clone();
-                            this.transcript = Transcript::from_saved(&text);
+                            let id = std::mem::take(&mut this.transcript.session_id);
+                            this.transcript = saved;
                             this.transcript.session_id = id;
                             this.scroll.scroll_to_bottom();
                             cx.notify();
@@ -216,6 +233,7 @@ impl ClaudeChat {
         });
         let mut this = ClaudeChat {
             target,
+            title_hint: None,
             account: crate::claude_account::active(),
             model: None,
             permission_mode: "default".into(),
@@ -251,7 +269,7 @@ impl ClaudeChat {
             Item::User { text, .. } if !text.is_empty() => Some(text.lines().next().unwrap_or_default().to_string()),
             _ => None,
         });
-        match first {
+        match self.title_hint.clone().or(first) {
             Some(t) if t.chars().count() > 40 => format!("{}…", t.chars().take(40).collect::<String>()),
             Some(t) => t,
             None => format!("Claude · {}", self.target.label()),
