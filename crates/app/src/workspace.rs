@@ -234,6 +234,9 @@ pub struct Workspace {
     new_tab_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Project dropdown under the sidebar title (anchor position).
     project_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// Projects active in other windows: left out of this window's list (each window shows
+    /// its own; the project menu still lists every project).
+    elsewhere: HashSet<String>,
     name_prompt: Option<NamePrompt>,
     sidebar_mode: SidebarMode,
     /// Repaints the Claude sessions board every second while it's visible.
@@ -387,6 +390,7 @@ impl Workspace {
             context_menu: None,
             new_tab_menu: None,
             project_menu: None,
+            elsewhere: HashSet::new(),
             name_prompt: None,
             sidebar_mode: SidebarMode::Files,
             board_tick: None,
@@ -2527,6 +2531,8 @@ impl Workspace {
         if self.state.active_project.as_deref() == Some(id) {
             return;
         }
+        // Other windows hide the project this one shows: let them redraw their lists.
+        cx.defer(|cx| cx.refresh_windows());
         if self.focus_project_window(id, window, cx) {
             return;
         }
@@ -2616,6 +2622,8 @@ impl Workspace {
 
     /// The window is closing: save its project and hand "primary" to another window.
     fn on_close(&mut self, cx: &mut Context<Self>) {
+        // Its project shows up again in the other windows' lists.
+        cx.defer(|cx| cx.refresh_windows());
         if self.state.autosave {
             self.save_all(cx);
         }
@@ -3813,6 +3821,9 @@ impl Workspace {
         let projects = self.state.projects.clone();
         for project in &projects {
             let active = self.state.active_project.as_deref() == Some(project.id.as_str());
+            if !active && self.elsewhere.contains(&project.id) {
+                continue;
+            }
             let expanded = active && !self.collapsed.contains(&project.id);
             rows.push(Row::Project { id: project.id.clone(), name: project.name.clone().into(), icon: project.icon_path(), active, expanded });
             if !expanded {
@@ -4148,6 +4159,7 @@ impl Workspace {
 
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.deleted_entries = self.git_panel.as_ref().map(|g| g.read(cx).deleted_entries()).unwrap_or_default();
+        self.elsewhere = open_elsewhere(window, cx);
         self.rows = if self.sidebar_mode == SidebarMode::Files { self.build_rows() } else { Rc::new(Vec::new()) };
         if self.locate_pending && self.sidebar_mode == SidebarMode::Files {
             self.locate_pending = false;
