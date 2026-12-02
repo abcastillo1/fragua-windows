@@ -801,9 +801,30 @@ impl Workspace {
         }
     }
 
-    /// A saved session from the board's history, resumed in a new Claude terminal.
+    /// A saved session from the board's history, resumed as a chat page (D17).
     pub(crate) fn open_claude_session(&mut self, cwd: Option<PathBuf>, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_claude_resume(cwd, None, Some(id), window, cx);
+        let cwd = cwd.filter(|c| c.is_dir()).unwrap_or_else(platform::home_dir);
+        self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, Some(id), window, cx);
+    }
+
+    /// A new chat in the active project's folder.
+    pub(crate) fn new_claude_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.active_project().and_then(|p| p.default_cwd()).unwrap_or_else(platform::home_dir);
+        self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, None, window, cx);
+    }
+
+    /// Claude chat page (D17) in the editor area; a resumed session reuses its open page.
+    pub(crate) fn open_claude_chat(&mut self, target: crate::claude_chat_view::Target, resume: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let key = match &resume {
+            Some(id) => format!("claude-chat:{id}"),
+            None => format!("claude-chat:new-{}", crate::claude_chat_view::next_chat_number()),
+        };
+        let k = key.clone();
+        self.open_page_in_slot(&k, None, window, cx, move |_, cx| {
+            let chat = cx.new(|cx| crate::claude_chat_view::ClaudeChat::new(target, resume, cx));
+            let (title, focus) = chat.read_with(cx, |c, cx| (c.title(), c.composer_focus(cx)));
+            crate::editor_view::Page { key, title: title.into(), icon: "icons/claude.svg", color: theme::ACCENT, view: chat.into(), focus: Some(focus) }
+        });
     }
 
     /// New account slot from a terminal's account menu: `claude` starts in that terminal's folder.
@@ -1818,6 +1839,10 @@ impl Workspace {
                 self.persist(cx);
             }
             E::OpenTerminal(server) => self.open_ssh(server, window, cx),
+            E::OpenClaudeChat { server, dir } => {
+                let target = crate::claude_chat_view::Target::Remote { server: server.clone(), dir: dir.clone().unwrap_or_else(|| "~".into()) };
+                self.open_claude_chat(target, None, window, cx);
+            }
             E::RunDev(cmd) => {
                 let already = self.terminals.get(&self.active_key()).is_some_and(|t| t.tabs.iter().any(|v| v.read(cx).dev_dir.as_ref() == Some(&cmd.dir) && !v.read(cx).has_exited()));
                 if !already {

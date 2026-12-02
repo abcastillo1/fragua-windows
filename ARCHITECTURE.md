@@ -18,6 +18,7 @@ crates/
     colors.rs         palette + color resolution (16/256/truecolor, OSC overrides)
   workspace_state/  projects, repositories, state file, repo discovery
   claude_accounts/  Claude Code account slots (one CLAUDE_CONFIG_DIR per login), D16
+  claude_chat/      Claude Code stream-json protocol, transcript, process (chat page), D17
 ```
 
 Planned crates (see ROADMAP.md): `editor`, `git_engine`, `diff_engine`, `code_quality`,

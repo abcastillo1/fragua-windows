@@ -123,6 +123,20 @@ Not yet verified on macOS: there Claude Code keeps the login in the Keychain, no
 config folder, so slots only stay apart if it uses a separate Keychain entry per
 `CLAUDE_CONFIG_DIR`. Check: log a second account in and confirm `default` keeps its email.
 
+## D17 — Claude as a chat page (stream-json), next to the Claude terminal
+A chat reads better than a TUI for long conversations, and pasted images and permission prompts
+fit it naturally. The chat runs the real `claude` in the mode the VS Code extension and the Agent
+SDK use: `-p --input-format stream-json --output-format stream-json --verbose
+--include-partial-messages --permission-prompt-tool=stdio`. Crate `claude_chat` parses its
+events (text deltas, assistant blocks, tool results, `can_use_tool` requests, rate limits,
+result) and writes user messages (text + base64 images), `interrupt`, `set_model` and permission
+replies; `app/claude_chat_view.rs` draws them as an editor-area page. The terminal stays: both
+open the same sessions (`--resume`, shared `projects/`), the board's history opens them as chat.
+Over SSH the same command runs through `ssh -o BatchMode=yes … "$SHELL" -lc 'cd dir && exec
+claude …'`, so the protocol is unchanged; it needs a key or agent (no password prompt without a
+TTY) and Claude Code installed and logged in on the server. The protocol is not a public API:
+fixtures in its current shape pin it, and unknown events are ignored.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

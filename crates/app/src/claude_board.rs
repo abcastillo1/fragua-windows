@@ -231,7 +231,24 @@ impl Workspace {
             .pt(px(6.))
             .pb(px(8.))
             .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("CLAUDE SESSIONS"))
-            .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(summary.join(" · ")));
+            .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(summary.join(" · ")))
+            .child(
+                div()
+                    .id("claude-new-chat")
+                    .px(px(8.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .border_1()
+                    .border_color(theme::rgb(theme::BORDER))
+                    .text_color(theme::rgb(theme::TEXT_MUTED))
+                    .hover(|s| s.bg(theme::rgb(theme::HOVER)).text_color(theme::rgb(theme::TEXT)))
+                    .child("+ Nuevo chat")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_claude_chat(window, cx))),
+            );
         let mut list = div().flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(8.));
         if rows.is_empty() {
             list = list.child(

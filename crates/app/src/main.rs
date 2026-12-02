@@ -17,6 +17,7 @@ mod pptx_view;
 mod brave;
 mod calc;
 mod claude_account;
+mod claude_chat_view;
 mod claude_board;
 mod claude_bridge;
 mod claude_sessions;

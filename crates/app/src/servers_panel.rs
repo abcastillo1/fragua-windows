@@ -19,6 +19,8 @@ pub enum ServersPanelEvent {
     /// Server list edited: persist it in the project.
     Changed(Vec<SshServer>),
     OpenTerminal(SshServer),
+    /// Chat with Claude on the server (D17), in `dir` (the browsed folder) or the home folder.
+    OpenClaudeChat { server: SshServer, dir: Option<String> },
     /// A remote file was downloaded to `local`; open it (uploads back on save).
     OpenRemoteFile { server: SshServer, remote: String, local: PathBuf },
     RunDev(crate::ports::DevCommand),
@@ -1358,6 +1360,19 @@ impl ServersPanel {
                                 this.confirm_remove_server(i2.clone(), w, cx)
                             }))),
                     )
+                    .child({
+                        let (s_chat, id_chat) = (s_term.clone(), id.clone());
+                        chip(SharedString::from(format!("srv-claude-{id}")))
+                            .gap(px(4.))
+                            .tooltip(|_, cx| cx.new(|_| Tooltip("Chat with Claude on this server")).into())
+                            .child(gpui::svg().path("icons/claude.svg").size(px(11.)).text_color(theme::rgb(theme::ACCENT)))
+                            .child("Claude")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                let dir = this.browsers.get(&id_chat).and_then(|b| b.root.clone());
+                                cx.emit(ServersPanelEvent::OpenClaudeChat { server: s_chat.clone(), dir })
+                            }))
+                    })
                     .child(
                         chip(SharedString::from(format!("srv-ssh-{id}")))
                             .gap(px(4.))

@@ -3525,6 +3525,7 @@ dependencies = [
  "calamine",
  "chrono",
  "claude_accounts",
+ "claude_chat",
  "claude_ide",
  "code_quality",
  "core-foundation 0.10.0",

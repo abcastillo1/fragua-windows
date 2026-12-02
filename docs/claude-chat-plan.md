@@ -51,7 +51,7 @@ claude --output-format stream-json --verbose --input-format stream-json
    "New chat" button. Chats show in the Claude sessions board like terminals.
 4. **Settings**: `startup_terminals` gains `chat`; the + menu of the terminals gets "Claude
    (chat)"; a server row gets "Chat with Claude here".
-5. **Docs**: D18 in DECISIONS (protocol, coexistence with the terminal, SSH), README,
+5. **Docs**: D17 in DECISIONS (protocol, coexistence with the terminal, SSH), README,
    ARCHITECTURE.
 
 ## Order of work (each step builds, tests and is committed)
@@ -64,7 +64,7 @@ claude --output-format stream-json --verbose --input-format stream-json
 6. Images (paste → base64 block).
 7. Model / effort / account chips; resume from history; "New chat".
 8. SSH transport; "Chat with Claude here" on servers.
-9. Settings, docs, D18.
+9. Settings, docs, D17.
 
 ## Out of scope for this version
 
