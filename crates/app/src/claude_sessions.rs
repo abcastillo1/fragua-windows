@@ -133,11 +133,19 @@ pub fn recent_sessions(limit: usize) -> Vec<RecentSession> {
         .collect()
 }
 
-/// Shell script (POSIX sh, run on a server) listing the newest saved sessions: for each file a
+/// Shell script (POSIX sh, run on a server) listing the newest saved sessions of every project: for each file a
 /// `\x1d<mtime>\t<path>` line, then its title / user lines (enough for [`parse_session`]).
 // One line: line endings of this file must not end up in the script. Paths go as `./...`:
 // Claude's project folders start with '-', which grep / date would take for options.
 pub const REMOTE_LISTING: &str = r#"d="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; cd "$d" 2>/dev/null || exit 0; ls -t -- ./*/*.jsonl 2>/dev/null | head -n 30 | while IFS= read -r f; do m=$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo 0); printf '\035%s\t%s\n' "$m" "$d/${f#./}"; grep -E '"type":"(summary|custom-title|user)"' "$f" | grep -v -e '"tool_use_id"' -e '"isMeta":true' | head -n 6 | cut -c1-4000; done"#;
+
+/// [`REMOTE_LISTING`]-style script for one project folder on the server (`project` is its
+/// path there): the same sessions Claude (and VS Code) list for that folder.
+pub fn remote_listing(project: &str) -> String {
+    // Encoded names hold only [A-Za-z0-9-]: safe inside the script.
+    let enc = encode_dir(Path::new(project));
+    REMOTE_LISTING.replacen(r#"cd "$d" "#, &format!(r#"d="$d/{enc}"; cd "$d" "#), 1).replacen("./*/*.jsonl", "./*.jsonl", 1)
+}
 
 /// Sessions from a server's [`REMOTE_LISTING`] output, newest first (empty ones skipped).
 pub fn parse_remote_listing(out: &str, limit: usize) -> Vec<RemoteSession> {
@@ -190,6 +198,13 @@ pub fn ago(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_only_the_project_folder() {
+        let sh = remote_listing("/home/dev/my app");
+        assert!(sh.contains(r#"d="$d/-home-dev-my-app"; cd "$d" "#), "{sh}");
+        assert!(sh.contains("ls -t -- ./*.jsonl") && !sh.contains("./*/*.jsonl"), "{sh}");
+    }
 
     #[test]
     fn parses_a_server_listing() {

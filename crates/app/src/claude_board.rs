@@ -392,10 +392,10 @@ impl Workspace {
     /// Re-read the history in the background (on opening the board, not on a timer).
     pub(crate) fn reload_claude_history(&mut self, cx: &mut Context<Self>) {
         if let Some((_, root)) = self.active_remote() {
-            let server = root.server.clone();
+            let (server, script) = (root.server.clone(), crate::claude_sessions::remote_listing(&root.path));
             let task = cx.background_executor().spawn(async move {
                 let conn = crate::remote_project::conn(&server)?;
-                let list = conn.run(crate::claude_sessions::REMOTE_LISTING).map(|r| crate::claude_sessions::parse_remote_listing(&r.stdout, 30)).unwrap_or_default();
+                let list = conn.run(&script).map(|r| crate::claude_sessions::parse_remote_listing(&r.stdout, 30)).unwrap_or_default();
                 let email = conn.run(REMOTE_EMAIL).ok().map(|r| r.stdout.trim().to_string()).filter(|e| e.contains('@'));
                 Ok::<_, String>((list, email))
             });
