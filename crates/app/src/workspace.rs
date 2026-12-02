@@ -75,6 +75,7 @@ actions!(
         NextTerminal,
         PreviousTerminal,
         OpenProject,
+        ConnectRemote,
         AddRepository,
         ToggleSidebar,
         ToggleTerminalPanel,
@@ -244,6 +245,11 @@ pub struct Workspace {
     /// The account list under the active account (board) is unfolded.
     pub(crate) claude_accounts_open: bool,
     quick_open: Option<(Entity<QuickOpen>, Subscription)>,
+    /// "Conectar a host…" (remote projects).
+    remote_picker: Option<(Entity<crate::remote_picker::RemotePicker>, Subscription)>,
+    /// Remote project folders asked for by the tree and not listed yet / being listed.
+    remote_wanted: Vec<PathBuf>,
+    remote_loading: HashSet<PathBuf>,
     palette: Option<(Entity<crate::command_palette::CommandPalette>, Subscription, Option<FocusHandle>)>,
     /// Agent usage dashboard (full-window overlay) and the focus to restore when it closes.
     usage: Option<(Entity<crate::usage_view::UsageView>, Subscription, Option<FocusHandle>)>,
@@ -399,6 +405,9 @@ impl Workspace {
             claude_history_task: None,
             claude_accounts_open: false,
             quick_open: None,
+            remote_picker: None,
+            remote_wanted: Vec::new(),
+            remote_loading: HashSet::new(),
             palette: None,
             usage: None,
             music_search: None,
@@ -591,6 +600,14 @@ impl Workspace {
     fn children(&mut self, dir: &Path) -> Rc<Vec<DirEntry>> {
         if let Some(c) = self.dir_cache.get(dir) {
             return c.clone();
+        }
+        // Remote project: listed over SSH in the background (started from render, which has
+        // a context); empty until it arrives.
+        if self.remote_for(dir).is_some() {
+            if !self.remote_loading.contains(dir) && !self.remote_wanted.iter().any(|d| d == dir) {
+                self.remote_wanted.push(dir.to_path_buf());
+            }
+            return Rc::new(Vec::new());
         }
         self.dir_mtimes.insert(dir.to_path_buf(), dir_mtime(dir));
         let mut entries: Vec<DirEntry> = std::fs::read_dir(dir)
@@ -958,17 +975,22 @@ impl Workspace {
     /// SSH terminal whose shell lives in a tmux session on the server and that reconnects by
     /// itself after a network change (DECISIONS.md D16).
     fn open_ssh(&mut self, server: &workspace_state::SshServer, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ssh_in(server, None, window, cx);
+    }
+
+    /// [`open_ssh`](Self::open_ssh) starting in `dir` on the server.
+    fn open_ssh_in(&mut self, server: &workspace_state::SshServer, dir: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
         let session = ssh_remote::session_name(&format!("{}-{}-{}", server.id, std::process::id(), self.next_terminal_id));
-        let args = ssh_remote::persistent_shell_args(server, &session);
+        let args = ssh_remote::persistent_shell_args_in(server, &session, dir);
         let label = server.name.clone();
-        if let Some(view) = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), window, cx) {
-            let server = server.clone();
-            view.update(cx, |t, cx| {
-                t.label = Some(format!("ssh · {label}"));
-                t.enable_reconnect(server, session);
-                cx.notify();
-            });
-        }
+        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), window, cx)?;
+        let server = server.clone();
+        view.update(cx, |t, cx| {
+            t.label = Some(format!("ssh · {label}"));
+            t.enable_reconnect(server, session);
+            cx.notify();
+        });
+        Some(view)
     }
 
     /// The user closed a terminal tab: an SSH tab's tmux session (and what runs in it) ends
@@ -987,6 +1009,12 @@ impl Workspace {
 
     /// `program`: run this instead of the login shell (e.g. `ssh user@host`).
     fn spawn_terminal_with(&mut self, cwd: Option<PathBuf>, repository: Option<String>, program: Option<(String, Vec<String>)>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
+        if program.is_none()
+            && let Some((mirror, root)) = self.active_remote()
+        {
+            let dir = cwd.as_deref().and_then(|c| crate::remote_project::to_remote(&mirror, &root, c)).unwrap_or(root.path.clone());
+            return self.open_ssh_in(&root.server, Some(&dir), window, cx);
+        }
         let key = self.active_key();
         let cwd = cwd.or_else(|| Some(platform::home_dir()));
         let mut env = crate::shell_integration::env_for_shell();
@@ -1915,9 +1943,22 @@ impl Workspace {
     fn upload_if_remote(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some((server, remote)) = self.remote_files.get(path).cloned() else { return };
         let local = path.to_path_buf();
+        // Files of a remote project go through its open connection (one round trip).
+        let in_project = self.remote_for(path).is_some();
         cx.spawn(async move |this, cx| {
             let (s2, r2) = (server.clone(), remote.clone());
-            let res = cx.background_executor().spawn(async move { ssh_remote::upload(&s2, &local, &r2) }).await;
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if in_project {
+                        let data = std::fs::read(&local)?;
+                        let conn = crate::remote_project::conn(&s2).map_err(anyhow::Error::msg)?;
+                        conn.write(&r2, &data)
+                    } else {
+                        ssh_remote::upload(&s2, &local, &r2)
+                    }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.error = match res {
                     Ok(()) => None,
@@ -2301,6 +2342,9 @@ impl Workspace {
     }
 
     pub fn open_file(&mut self, path: &Path, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fetch_remote_first(path, false, focus, window, cx) {
+            return;
+        }
         self.diff_active = false;
         self.diff_seq += 1;
         let key = self.active_key();
@@ -2529,6 +2573,9 @@ impl Workspace {
 
     /// Single-click open: reuse the current preview tab (if untouched) instead of adding one.
     pub fn open_file_preview(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fetch_remote_first(path, true, true, window, cx) {
+            return;
+        }
         let key = self.active_key();
         let already = self.editors.get(&key).is_some_and(|t| t.tabs.iter().any(|e| e.read(cx).path().map(|p| p.as_path()) == Some(path)));
         if already {
@@ -3756,6 +3803,140 @@ impl Workspace {
         .detach();
     }
 
+    // ---- remote projects (docs/remote-workspace-plan.md) -------------------------------------
+
+    /// The remote project a tree path belongs to: its mirror folder and server folder.
+    fn remote_for(&self, path: &Path) -> Option<(PathBuf, workspace_state::RemoteRoot)> {
+        self.state.projects.iter().find_map(|p| {
+            let (root, remote) = (p.root.as_ref()?, p.remote.as_ref()?);
+            path.starts_with(root).then(|| (root.clone(), remote.clone()))
+        })
+    }
+
+    fn active_remote(&self) -> Option<(PathBuf, workspace_state::RemoteRoot)> {
+        let p = self.active_project()?;
+        Some((p.root.clone()?, p.remote.clone()?))
+    }
+
+    /// List the remote folders the tree asked for (one request each over the connection).
+    fn load_remote_dirs(&mut self, cx: &mut Context<Self>) {
+        for dir in std::mem::take(&mut self.remote_wanted) {
+            let Some((mirror, root)) = self.remote_for(&dir) else { continue };
+            let Some(remote) = crate::remote_project::to_remote(&mirror, &root, &dir) else { continue };
+            self.remote_loading.insert(dir.clone());
+            let server = root.server.clone();
+            cx.spawn(async move |this, cx| {
+                let res = cx.background_executor().spawn(async move { crate::remote_project::conn(&server).and_then(|c| c.list(&remote).map_err(|e| e.to_string())) }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.remote_loading.remove(&dir);
+                    match res {
+                        Ok(list) => {
+                            let entries: Vec<DirEntry> = list
+                                .into_iter()
+                                .filter(|e| e.name != ".DS_Store")
+                                .map(|e| DirEntry { path: dir.join(&e.name), name: e.name.into(), is_dir: e.is_dir, virtual_others: false, deleted: false })
+                                .collect();
+                            this.dir_cache.insert(dir, Rc::new(entries));
+                        }
+                        Err(e) => {
+                            // Cache the empty listing so a dead connection isn't retried each frame.
+                            this.dir_cache.insert(dir, Rc::new(Vec::new()));
+                            this.error = Some(e.into());
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// A file of a remote project not fetched yet this session: download it into the mirror,
+    /// then open it (as a preview when `preview`). True when that started.
+    fn fetch_remote_first(&mut self, path: &Path, preview: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.remote_files.contains_key(path) {
+            return false;
+        }
+        let Some((mirror, root)) = self.remote_for(path) else { return false };
+        let Some(remote) = crate::remote_project::to_remote(&mirror, &root, path) else { return false };
+        let (server, local, r) = (root.server.clone(), path.to_path_buf(), remote.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let l = local.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let data = crate::remote_project::conn(&server).and_then(|c| c.read(&r).map_err(|e| e.to_string()))?;
+                    if let Some(parent) = l.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    std::fs::write(&l, data).map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match res {
+                Ok(()) => {
+                    this.remote_files.insert(local.clone(), (root.server.clone(), remote));
+                    if preview {
+                        this.open_file_preview(&local, window, cx);
+                    } else {
+                        this.open_file(&local, focus, window, cx);
+                    }
+                    this.persist(cx);
+                }
+                Err(e) => {
+                    this.error = Some(format!("No se pudo abrir {}: {e}", local.display()).into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn connect_remote(&mut self, _: &ConnectRemote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_picker.take().is_some() {
+            self.focus_main(window, cx);
+            cx.notify();
+            return;
+        }
+        let saved: Vec<workspace_state::SshServer> = self.state.projects.iter().flat_map(|p| p.servers.iter().cloned()).collect();
+        let picker = cx.new(|cx| crate::remote_picker::RemotePicker::new(saved, window, cx));
+        let sub = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+            use crate::remote_picker::RemotePickerEvent as E;
+            match event {
+                E::Open(root) => {
+                    this.remote_picker = None;
+                    let previous = this.state.active_project.clone();
+                    let id = this.state.add_remote_project(root.clone());
+                    this.state.active_project = previous;
+                    this.persist(cx);
+                    this.request_switch_project(id, window, cx);
+                }
+                E::AddHost => {
+                    this.remote_picker = None;
+                    this.show_servers(window, cx);
+                }
+                E::ConfigureHosts => {
+                    this.remote_picker = None;
+                    let path = ssh_remote::ssh_config::config_path();
+                    if !path.exists() {
+                        if let Some(d) = path.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                        let _ = std::fs::write(&path, "# Host mi-servidor\n#     HostName 203.0.113.10\n#     User dev\n#     Port 22\n");
+                    }
+                    this.open_file(&path, true, window, cx);
+                }
+                E::Dismiss => {
+                    this.remote_picker = None;
+                    this.focus_main(window, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.remote_picker = Some((picker, sub));
+        cx.notify();
+    }
+
     fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open Project".into()) });
         cx.spawn_in(window, async move |this, cx| {
@@ -4220,6 +4401,7 @@ impl Workspace {
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.deleted_entries = self.git_panel.as_ref().map(|g| g.read(cx).deleted_entries()).unwrap_or_default();
         self.rows = if self.sidebar_mode == SidebarMode::Files { self.build_rows() } else { Rc::new(Vec::new()) };
+        self.load_remote_dirs(cx);
         if self.locate_pending && self.sidebar_mode == SidebarMode::Files {
             self.locate_pending = false;
             if let Some(target) = self.located.as_ref() {
@@ -4379,6 +4561,11 @@ impl Workspace {
                                             this.show_tools(w, cx);
                                         }
                                     })),
+                            )
+                            .child(
+                                icon_button("connect-remote", "icons/remote.svg")
+                                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Conectar a host SSH…")).into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.connect_remote(&ConnectRemote, w, cx))),
                             )
                             .child(
                                 icon_button("add-project", "icons/plus.svg")
@@ -4993,7 +5180,7 @@ impl Render for Workspace {
         let right = self.terminal_visible.then(|| self.render_terminal_panel(cx));
         let resizing = self.resizing_sidebar || self.resizing_terminal || self.resizing_actions;
         // Native video players sit above GPUI content: hide them while an overlay is open.
-        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
+        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.remote_picker.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -5021,6 +5208,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::reload_window))
             .on_action(cx.listener(Self::toggle_quick_open))
+            .on_action(cx.listener(Self::connect_remote))
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::toggle_usage))
             .on_action(cx.listener(Self::toggle_music))
@@ -5247,6 +5435,29 @@ impl Render for Workspace {
                             }),
                         )
                         .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(qo)),
+                )
+            })
+            .when_some(self.remote_picker.as_ref().map(|(p, _)| p.clone()), |d, picker| {
+                d.child(
+                    div()
+                        .id("remote-picker-backdrop")
+                        .occlude()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .justify_center()
+                        .pt(px(70.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| {
+                                this.remote_picker = None;
+                                this.focus_main(w, cx);
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(picker)),
                 )
             })
             .when_some(self.usage.as_ref().map(|(u, _, _)| u.clone()), |d, u| {

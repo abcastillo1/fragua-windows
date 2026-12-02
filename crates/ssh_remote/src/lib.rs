@@ -7,6 +7,9 @@
 //! passwords / passphrases / new host keys get answered.
 
 pub mod mcp;
+pub mod ssh_config;
+pub mod connection;
+pub mod askpass;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -79,11 +82,20 @@ pub fn session_name(terminal_id: &str) -> String {
 /// same `session` reattaches. Without tmux on the server it's a plain login shell, with a note.
 /// Keepalives are tighter than for background work so a dead link is noticed in ~15 s.
 pub fn persistent_shell_args(server: &SshServer, session: &str) -> Vec<String> {
+    persistent_shell_args_in(server, session, None)
+}
+
+/// [`persistent_shell_args`] starting in `dir` (a remote project's folder).
+pub fn persistent_shell_args_in(server: &SshServer, session: &str, dir: Option<&str>) -> Vec<String> {
     // The first value of an option wins in ssh: these go before base_options.
     let mut v: Vec<String> = ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"].map(String::from).to_vec();
     v.extend(base_options(server, false));
+    let (cd, tmux_dir) = match dir {
+        Some(d) => (format!("cd {} 2>/dev/null; ", shell_quote(d)), format!(" -c {}", shell_quote(d))),
+        None => (String::new(), String::new()),
+    };
     let script = format!(
-        "if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {session}; \
+        "{cd}if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {session}{tmux_dir}; \
          else echo \"(Fragua: tmux is not installed on this server; this shell won't survive a disconnect)\"; \
          exec \"${{SHELL:-/bin/sh}}\" -l; fi"
     );
@@ -372,6 +384,15 @@ mod tests {
         assert!(script.contains("tmux new-session -A -s fragua-t1"), "{script}");
         assert!(script.starts_with('\'') && script.ends_with('\''), "quoted as one remote word: {script}");
         assert_eq!(a[a.iter().position(|x| x == "-p").unwrap() + 1], "2222");
+    }
+
+    #[test]
+    fn persistent_shell_in_a_folder() {
+        let a = persistent_shell_args_in(&server(), "fragua-t1", Some("/srv/app"));
+        let script = a.last().unwrap();
+        // Inner quotes of the folder, escaped once more by the outer quoting.
+        assert!(script.contains(r"cd '\''/srv/app'\'' 2>/dev/null;"), "{script}");
+        assert!(script.contains(r"new-session -A -s fragua-t1 -c '\''/srv/app'\''"), "{script}");
     }
 
     #[test]
