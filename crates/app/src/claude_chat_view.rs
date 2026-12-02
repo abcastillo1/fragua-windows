@@ -1,12 +1,15 @@
 //! Claude Code as a chat page (D17): the conversation of a `claude` running in stream-json mode,
 //! locally or on a server over ssh. Protocol, transcript and process: crate `claude_chat`.
+//!
+//! Composer modeled on the VS Code extension: attachment chips, the text, and a toolbar with
+//! + (actions), / (slash commands), the model, the permission mode and send / stop.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use claude_chat::{Event, Image, Item, Session, Transcript};
 use futures::StreamExt;
-use gpui::{ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px};
+use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, PathPromptOptions, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px};
 
 use crate::text_area::{TextArea, TextAreaEvent};
 use crate::theme;
@@ -33,11 +36,33 @@ pub fn next_chat_number() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Models offered in the chat's model chip (`--model` / `set_model` aliases).
+/// Models offered in the model menu (`set_model` aliases).
 const MODELS: &[(&str, &str)] = &[("Opus", "opus"), ("Sonnet", "sonnet"), ("Haiku", "haiku")];
+/// Permission modes offered (Claude Code's own names).
+const MODES: &[(&str, &str, &str)] = &[
+    ("Preguntar", "default", "pide permiso antes de editar o ejecutar"),
+    ("Aceptar ediciones", "acceptEdits", "edita archivos sin preguntar"),
+    ("Plan", "plan", "solo investiga y propone un plan"),
+];
+
+/// A file added to the next message.
+#[derive(Clone)]
+struct Attachment {
+    path: PathBuf,
+    /// Images go inside the message; other files are referenced (`@path`) for Claude to read.
+    image: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    Actions,
+    Slash,
+    Model,
+    Mode,
+}
 
 pub enum ChatEvent {
-    /// The session id is known (new chat) or changed: the tab title may follow.
+    /// The session started or its first message was sent: the tab title may follow.
     Titled,
 }
 
@@ -46,10 +71,13 @@ pub struct ClaudeChat {
     /// Account the process was started with (local chats; D16).
     account: String,
     model: Option<String>,
+    permission_mode: String,
+    slash_commands: Vec<String>,
     transcript: Transcript,
     session: Option<Session>,
     composer: Entity<TextArea>,
-    attachments: Vec<PathBuf>,
+    attachments: Vec<Attachment>,
+    menu: Option<Menu>,
     /// Tool rows unfolded by the user (item index).
     open_tools: HashSet<usize>,
     scroll: ScrollHandle,
@@ -73,17 +101,19 @@ impl ClaudeChat {
     /// A new conversation, or `resume` a saved one (its earlier messages are shown first).
     pub fn new(target: Target, resume: Option<String>, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| {
-            let mut t = TextArea::new("Escribe a Claude… (Enter envía, Shift+Enter salto de línea, pega imágenes)", 2, 12, cx);
+            let mut t = TextArea::new("Escribe a Claude…  Enter envía · Shift+Enter nueva línea · pega o adjunta archivos", 2, 12, cx);
             t.submit_on_enter = true;
             t
         });
         let sub = cx.subscribe(&composer, |this, _, e: &TextAreaEvent, cx| match e {
             TextAreaEvent::Submit => this.send(cx),
-            TextAreaEvent::PastedImage(p) => {
-                this.attachments.push(p.clone());
+            TextAreaEvent::PastedImage(p) => this.attach(vec![p.clone()], cx),
+            TextAreaEvent::Cancel => {
+                if this.menu.take().is_none() {
+                    this.stop(cx);
+                }
                 cx.notify();
             }
-            TextAreaEvent::Cancel => this.stop(cx),
             TextAreaEvent::Changed => {}
         });
         let mut transcript = Transcript::default();
@@ -98,10 +128,13 @@ impl ClaudeChat {
             target,
             account: crate::claude_account::active(),
             model: None,
+            permission_mode: "default".into(),
+            slash_commands: Vec::new(),
             transcript,
             session: None,
             composer,
             attachments: Vec::new(),
+            menu: None,
             open_tools: HashSet::new(),
             scroll: ScrollHandle::new(),
             stick: true,
@@ -182,6 +215,12 @@ impl ClaudeChat {
 
     fn on_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         match &ev {
+            Event::Init { permission_mode, slash_commands, .. } => {
+                if !permission_mode.is_empty() {
+                    self.permission_mode = permission_mode.clone();
+                }
+                self.slash_commands = slash_commands.clone();
+            }
             Event::RateLimit { five_hour, seven_day } if matches!(self.target, Target::Local { .. }) => {
                 crate::claude_account::note_usage(&self.account, *five_hour, *seven_day);
                 cx.defer(|cx| cx.refresh_windows());
@@ -197,12 +236,36 @@ impl ClaudeChat {
             if titled {
                 cx.emit(ChatEvent::Titled);
             }
-            cx.notify();
         }
+        cx.notify();
+    }
+
+    // ---- composer actions -----------------------------------------------------------------
+
+    fn attach(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            if self.attachments.iter().any(|a| a.path == path) {
+                continue;
+            }
+            let image = image_size(&path);
+            self.attachments.push(Attachment { path, image });
+        }
+        cx.notify();
+    }
+
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Adjuntar".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| this.attach(paths, cx));
+        })
+        .detach();
+        cx.notify();
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).content.trim().to_string();
+        let mut text = self.composer.read(cx).content.trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
@@ -213,13 +276,34 @@ impl ClaudeChat {
             let resume = Some(self.transcript.session_id.clone()).filter(|s| !s.is_empty());
             self.start(resume, cx);
         }
-        let images: Vec<Image> = self.attachments.iter().filter_map(|p| image_of(p)).collect();
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        for a in &self.attachments {
+            match a.image.and_then(|_| image_of(&a.path)) {
+                Some(img) => images.push(img),
+                None => match self.file_reference(&a.path) {
+                    Ok(r) => files.push(r),
+                    Err(e) => {
+                        self.error = Some(format!("No se pudo adjuntar {}: {e}", a.path.display()).into());
+                        cx.notify();
+                        return;
+                    }
+                },
+            }
+        }
+        // Other files go as `@path` references: Claude reads them with its Read tool (text,
+        // code, PDF, notebooks…) instead of us guessing how to inline each format.
+        if !files.is_empty() {
+            let refs = files.iter().map(|f| format!("@{f}")).collect::<Vec<_>>().join(" ");
+            text = if text.is_empty() { format!("Analiza estos archivos: {refs}") } else { format!("{text}\n\n{refs}") };
+        }
         let Some(session) = &self.session else { return };
         match session.send(&text, &images) {
             Ok(()) => {
                 let first = self.transcript.items.is_empty();
                 self.transcript.push_user(&text, images.len());
                 self.attachments.clear();
+                self.menu = None;
                 self.composer.update(cx, |c, cx| c.set_text("", cx));
                 self.stick = true;
                 self.scroll.scroll_to_bottom();
@@ -230,6 +314,19 @@ impl ClaudeChat {
             Err(e) => self.error = Some(format!("No se pudo enviar: {e}").into()),
         }
         cx.notify();
+    }
+
+    /// Path Claude can read: the local path, or a copy uploaded to the server's /tmp.
+    fn file_reference(&self, path: &Path) -> Result<String, String> {
+        match &self.target {
+            Target::Local { .. } => Ok(path.display().to_string()),
+            Target::Remote { server, .. } => {
+                let name = path.file_name().map(|n| n.to_string_lossy().replace(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'), "_")).unwrap_or_else(|| "file".into());
+                let remote = format!("/tmp/fragua-{}-{name}", std::process::id());
+                ssh_remote::upload(server, path, &remote).map_err(|e| format!("{e:#}"))?;
+                Ok(remote)
+            }
+        }
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -254,15 +351,54 @@ impl ClaudeChat {
 
     fn pick_model(&mut self, model: &str, cx: &mut Context<Self>) {
         self.model = Some(model.to_string());
+        self.menu = None;
         if let Some(s) = &self.session {
             let _ = s.set_model(model);
         }
         cx.notify();
     }
 
+    fn pick_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(s) = &self.session {
+            if s.set_permission_mode(mode).is_ok() {
+                self.permission_mode = mode.to_string();
+            }
+        }
+        cx.notify();
+    }
+
+    fn insert_slash(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let cmd = format!("/{cmd} ");
+        self.composer.update(cx, |c, cx| c.set_text(&cmd, cx));
+        window.focus(&self.composer.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// A fresh conversation in the same place (the old one stays in the history).
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.transcript = Transcript::default();
+        self.open_tools.clear();
+        self.start(None, cx);
+    }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.write_to_clipboard(ClipboardItem::new_string(transcript_markdown(&self.transcript)));
+        self.error = Some("Conversación copiada al portapapeles (Markdown).".into());
+        cx.notify();
+    }
+
     fn reconnect(&mut self, cx: &mut Context<Self>) {
         let resume = Some(self.transcript.session_id.clone()).filter(|s| !s.is_empty());
         self.start(resume, cx);
+    }
+
+    fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(m) { None } else { Some(m) };
+        cx.notify();
     }
 
     // ---- rendering ------------------------------------------------------------------------
@@ -289,8 +425,7 @@ impl ClaudeChat {
             Item::Assistant { text } => div().flex().flex_col().gap(px(8.)).children(crate::plugins::detail::markdown(text)).into_any_element(),
             Item::Tool { name, summary, input, result, is_error, .. } => {
                 let open = self.open_tools.contains(&ix);
-                let running = result.is_none();
-                let dot = if running { theme::INFO } else if *is_error { 0xe06c75 } else { 0x98c379 };
+                let dot = if result.is_none() { theme::INFO } else if *is_error { 0xe06c75 } else { 0x98c379 };
                 let mut row = div().flex().flex_col().gap(px(4.)).child(
                     div()
                         .id(("chat-tool", ix))
@@ -302,7 +437,7 @@ impl ClaudeChat {
                         .child(div().size(px(7.)).flex_none().rounded_full().bg(theme::rgb(dot)))
                         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(name.clone()))
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(theme::MONO_FONT).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(summary.clone()))
-                        .child(gpui::svg().path("icons/chevron-down.svg").size(px(9.)).text_color(theme::rgb(theme::TEXT_FAINT)))
+                        .child(gpui::svg().path(if open { "icons/chevron-up.svg" } else { "icons/chevron-down.svg" }).size(px(9.)).text_color(theme::rgb(theme::TEXT_FAINT)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if !this.open_tools.remove(&ix) {
                                 this.open_tools.insert(ix);
@@ -327,7 +462,7 @@ impl ClaudeChat {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(theme::rgb(if answer.is_none() { theme::ACCENT } else { theme::BORDER }))
-                    .bg(theme::rgb(theme::EDITOR_BG))
+                    .bg(theme::rgb(theme::SIDEBAR_BG))
                     .child(div().text_size(px(13.)).text_color(theme::rgb(theme::TEXT)).child(format!("Claude quiere usar {tool}{}", if summary.is_empty() { String::new() } else { format!(" · {summary}") })))
                     .child(code_box(clip_lines(&tool_detail(tool, input), 30)));
                 match answer {
@@ -338,8 +473,8 @@ impl ClaudeChat {
                             div()
                                 .flex()
                                 .gap(px(8.))
-                                .child(button(("chat-allow", ix), "Permitir", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(r1.clone(), true, cx))))
-                                .child(button(("chat-deny", ix), "Denegar", false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(r2.clone(), false, cx)))),
+                                .child(text_button(("chat-allow", ix), "Permitir", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(r1.clone(), true, cx))))
+                                .child(text_button(("chat-deny", ix), "Denegar", false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(r2.clone(), false, cx)))),
                         )
                         .into_any_element()
                     }
@@ -348,9 +483,190 @@ impl ClaudeChat {
             Item::Error(e) => div().text_size(px(12.5)).text_color(theme::rgb(0xe06c75)).child(e.clone()).into_any_element(),
         }
     }
+
+    fn render_menu(&self, menu: Menu, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut p = div()
+            .absolute()
+            .bottom(px(46.))
+            .left(px(8.))
+            .w(px(320.))
+            .max_h(px(320.))
+            .id("chat-menu")
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(theme::rgb(0x202227))
+            .border_1()
+            .border_color(theme::rgb(0x33363d))
+            .shadow_lg()
+            .occlude();
+        let header = |t: &'static str| div().px(px(10.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(t);
+        match menu {
+            Menu::Actions => {
+                p = p
+                    .child(header("Contexto"))
+                    .child(menu_item("m-attach", "Adjuntar archivo…", "imágenes, PDF, código…", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))))
+                    .child(menu_item("m-clear", "Nueva conversación", "", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear(cx))))
+                    .child(menu_item("m-export", "Copiar conversación", "Markdown", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export(cx))))
+                    .child(header("Modelo"))
+                    .child(menu_item("m-model", "Cambiar modelo…", &model_label(self.model.as_deref(), &self.transcript.model), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Model, cx))))
+                    .child(menu_item("m-mode", "Modo de permisos…", mode_label(&self.permission_mode), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Mode, cx))));
+            }
+            Menu::Slash => {
+                p = p.child(header("Comandos"));
+                if self.slash_commands.is_empty() {
+                    p = p.child(div().px(px(10.)).py(px(6.)).text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Aparecen cuando Claude termina de iniciar."));
+                }
+                for (i, c) in self.slash_commands.iter().enumerate() {
+                    let cmd = c.clone();
+                    p = p.child(menu_item(SharedString::from(format!("m-slash-{i}")), &format!("/{c}"), "", false).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.insert_slash(&cmd, w, cx))));
+                }
+            }
+            Menu::Model => {
+                p = p.child(header("Modelo"));
+                for (label, id) in MODELS {
+                    let active = self.model.as_deref() == Some(*id) || (self.model.is_none() && self.transcript.model.contains(id));
+                    p = p.child(menu_item(SharedString::from(format!("m-model-{id}")), label, "", active).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(id, cx))));
+                }
+            }
+            Menu::Mode => {
+                p = p.child(header("Modo de permisos"));
+                for (label, id, hint) in MODES {
+                    let active = self.permission_mode == *id;
+                    p = p.child(menu_item(SharedString::from(format!("m-mode-{id}")), label, hint, active).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_mode(id, cx))));
+                }
+            }
+        }
+        p.into_any_element()
+    }
+
+    fn render_composer(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let busy = self.transcript.busy;
+        let pending = self.transcript.pending_permission().is_some();
+        let mut chips = div().flex().flex_wrap().gap(px(6.));
+        for (i, a) in self.attachments.iter().enumerate() {
+            let name = a.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            chips = chips.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .h(px(24.))
+                    .rounded(px(5.))
+                    .bg(theme::rgb(theme::HOVER))
+                    .text_size(px(11.5))
+                    .child(gpui::svg().path(if a.image.is_some() { "icons/image.svg" } else { "icons/file.svg" }).size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(name))
+                    .when_some(a.image, |d, (w, h)| d.child(div().text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("{w}×{h}"))))
+                    .child(
+                        div()
+                            .id(("chat-att-rm", i))
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::rgb(theme::SELECTED)))
+                            .child(gpui::svg().path("icons/close.svg").size(px(9.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if i < this.attachments.len() {
+                                    this.attachments.remove(i);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let send = div()
+            .id("chat-send")
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .bg(theme::rgb(theme::ACCENT))
+            .hover(|s| s.opacity(0.85))
+            .child(gpui::svg().path(if busy { "icons/action-stop.svg" } else { "icons/send.svg" }).size(px(14.)).text_color(gpui::white()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| if busy { this.stop(cx) } else { this.send(cx) }));
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(icon_button("chat-plus", "icons/plus.svg", self.menu == Some(Menu::Actions)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Actions, cx))))
+            .child(text_chip("chat-slash", "/", self.menu == Some(Menu::Slash)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Slash, cx))))
+            .child(text_chip("chat-model", &model_label(self.model.as_deref(), &self.transcript.model), self.menu == Some(Menu::Model)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Model, cx))))
+            .when(matches!(self.target, Target::Local { .. }), |d| d.child(div().pl(px(4.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(self.account.clone())))
+            .when(matches!(self.target, Target::Remote { .. }), |d| d.child(div().pl(px(4.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("ssh · {}", self.target.label()))))
+            .child(div().flex_1())
+            .when(self.transcript.cost_usd > 0., |d| d.child(div().pr(px(6.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("${:.2}", self.transcript.cost_usd))))
+            .child(text_chip("chat-mode", mode_label(&self.permission_mode), self.menu == Some(Menu::Mode)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Mode, cx))))
+            .child(if self.session.is_none() && !busy {
+                text_button(("chat-reconnect", 0), "Reconectar", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reconnect(cx))).into_any_element()
+            } else {
+                send.into_any_element()
+            });
+        let mut boxed = div()
+            .relative()
+            .max_w(px(860.))
+            .w_full()
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(theme::rgb(if pending { theme::ACCENT } else { 0x3a3d44 }))
+            .bg(theme::rgb(theme::SIDEBAR_BG))
+            .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(e)))
+            .when(pending, |d| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::ACCENT)).child("Claude espera tu permiso arriba.")))
+            .when(!self.attachments.is_empty(), |d| d.child(chips))
+            .child(self.composer.clone())
+            .child(toolbar);
+        if let Some(m) = self.menu {
+            boxed = boxed.child(self.render_menu(m, cx));
+        }
+        div().flex_none().px(px(24.)).pb(px(16.)).child(boxed).into_any_element()
+    }
 }
 
-fn button(id: (&'static str, usize), label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
+fn icon_button(id: &'static str, icon: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .when(active, |d| d.bg(theme::rgb(theme::SELECTED)))
+        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .child(gpui::svg().path(icon).size(px(14.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+}
+
+fn text_chip(id: &'static str, label: &str, active: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(8.))
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .rounded(px(12.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(theme::rgb(theme::TEXT_MUTED))
+        .bg(theme::rgb(if active { theme::SELECTED } else { theme::HOVER }))
+        .hover(|s| s.text_color(theme::rgb(theme::TEXT)))
+        .child(label.to_string())
+}
+
+fn text_button(id: (&'static str, usize), label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px(px(12.))
@@ -364,6 +680,48 @@ fn button(id: (&'static str, usize), label: &'static str, primary: bool) -> gpui
         .when(!primary, |d| d.border_1().border_color(theme::rgb(theme::BORDER)).text_color(theme::rgb(theme::TEXT_MUTED)))
         .hover(|s| s.opacity(0.85))
         .child(label)
+}
+
+fn menu_item(id: impl Into<gpui::ElementId>, label: &str, hint: &str, active: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .h(px(28.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .child(div().w(px(10.)).text_size(px(10.)).text_color(theme::rgb(theme::ACCENT)).child(if active { "●" } else { "" }))
+        .child(div().flex_1().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT)).child(label.to_string()))
+        .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(hint.to_string()))
+}
+
+/// "Opus 5.5" from `claude-opus-5-5` (or the alias the user picked).
+fn model_label(picked: Option<&str>, reported: &str) -> String {
+    if let Some(p) = picked {
+        if let Some((label, _)) = MODELS.iter().find(|m| m.1 == p) {
+            return label.to_string();
+        }
+    }
+    let m = reported.trim_start_matches("claude-");
+    let mut parts = m.split(['-', '[']).filter(|p| !p.is_empty());
+    let Some(family) = parts.next() else { return "Modelo".into() };
+    let version: Vec<&str> = parts.take_while(|p| p.chars().all(|c| c.is_ascii_digit()) && p.len() <= 2).collect();
+    let mut f = family.to_string();
+    if let Some(c) = f.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    if version.is_empty() { f } else { format!("{f} {}", version.join(".")) }
+}
+
+fn mode_label(mode: &str) -> &'static str {
+    match mode {
+        "acceptEdits" => "Aceptar ediciones",
+        "plan" => "Plan",
+        "bypassPermissions" => "Sin preguntar",
+        _ => "Preguntar",
+    }
 }
 
 fn code_box(text: String) -> gpui::Div {
@@ -398,10 +756,58 @@ fn tool_detail(name: &str, input: &serde_json::Value) -> String {
     }
 }
 
-/// A pasted image file as a base64 image block.
-fn image_of(path: &PathBuf) -> Option<Image> {
+/// The conversation as Markdown (Copy conversation).
+fn transcript_markdown(t: &Transcript) -> String {
+    let mut out = String::new();
+    for i in &t.items {
+        match i {
+            Item::User { text, .. } => out.push_str(&format!("**Tú:** {text}\n\n")),
+            Item::Assistant { text } => out.push_str(&format!("{text}\n\n")),
+            Item::Tool { name, summary, .. } => out.push_str(&format!("> {name} · {summary}\n\n")),
+            Item::Permission { tool, answer, .. } => out.push_str(&format!("> permiso {tool}: {}\n\n", if *answer == Some(true) { "permitido" } else { "denegado" })),
+            Item::Error(e) => out.push_str(&format!("> error: {e}\n\n")),
+        }
+    }
+    out
+}
+
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+
+/// Width × height of a PNG / JPEG / GIF / WebP from its header; `None` for other files.
+fn image_size(path: &Path) -> Option<(u32, u32)> {
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let b = std::fs::read(path).ok()?;
+    let be16 = |i: usize| Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as u32);
+    if b.starts_with(b"\x89PNG") {
+        return Some((u32::from_be_bytes(b.get(16..20)?.try_into().ok()?), u32::from_be_bytes(b.get(20..24)?.try_into().ok()?)));
+    }
+    if b.starts_with(b"GIF") {
+        return Some((u16::from_le_bytes([b[6], b[7]]) as u32, u16::from_le_bytes([*b.get(8)?, *b.get(9)?]) as u32));
+    }
+    if b.starts_with(&[0xff, 0xd8]) {
+        // Walk JPEG segments to the first SOFn.
+        let mut i = 2;
+        while i + 9 < b.len() {
+            if b[i] != 0xff {
+                return Some((0, 0));
+            }
+            let marker = b[i + 1];
+            let len = be16(i + 2)? as usize;
+            if (0xc0..=0xcf).contains(&marker) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+                return Some((be16(i + 7)?, be16(i + 5)?));
+            }
+            i += 2 + len;
+        }
+    }
+    Some((0, 0))
+}
+
+/// An image file as a base64 image block.
+fn image_of(path: &Path) -> Option<Image> {
     use base64::Engine;
-    let bytes = std::fs::read(path).ok()?;
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
     let media_type = match ext.as_str() {
         "png" => "image/png",
@@ -410,19 +816,27 @@ fn image_of(path: &PathBuf) -> Option<Image> {
         "webp" => "image/webp",
         _ => return None,
     };
+    let bytes = std::fs::read(path).ok()?;
     Some(Image { media_type: media_type.into(), base64: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
 impl Render for ClaudeChat {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items: Vec<Item> = self.transcript.items.clone();
-        let busy = self.transcript.busy;
-        let waiting = busy && !matches!(items.last(), Some(Item::Assistant { .. }));
+        let waiting = self.transcript.busy && !matches!(items.last(), Some(Item::Assistant { .. }));
         let pending = self.transcript.pending_permission().is_some();
-        let mut list = div().id("chat-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px(px(24.)).py(px(16.));
         let mut col = div().flex().flex_col().gap(px(14.)).max_w(px(860.)).w_full().mx_auto();
         if items.is_empty() {
-            col = col.child(div().pt(px(80.)).flex().flex_col().items_center().gap(px(8.)).child(gpui::svg().path("icons/claude.svg").size(px(28.)).text_color(theme::rgb(theme::ACCENT))).child(div().text_size(px(13.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("Claude en {}", self.target.label()))));
+            col = col.child(
+                div()
+                    .pt(px(80.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(gpui::svg().path("icons/claude.svg").size(px(28.)).text_color(theme::rgb(theme::ACCENT)))
+                    .child(div().text_size(px(13.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("Claude en {}", self.target.label()))),
+            );
         }
         for (ix, item) in items.iter().enumerate() {
             col = col.child(self.render_item(ix, item, cx));
@@ -430,63 +844,7 @@ impl Render for ClaudeChat {
         if waiting && !pending {
             col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Claude está trabajando…"));
         }
-        list = list.child(col);
-
-        let mut chips = div().flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT));
-        for (label, id) in MODELS {
-            let active = self.model.as_deref() == Some(*id) || (self.model.is_none() && self.transcript.model.contains(id));
-            chips = chips.child(
-                div()
-                    .id(SharedString::from(format!("chat-model-{id}")))
-                    .px(px(7.))
-                    .h(px(20.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(theme::rgb(theme::SELECTED)).text_color(theme::rgb(theme::TEXT)))
-                    .hover(|s| s.bg(theme::rgb(theme::HOVER)))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(id, cx))),
-            );
-        }
-        if let Target::Local { .. } = self.target {
-            chips = chips.child(div().pl(px(6.)).child(format!("cuenta: {}", self.account)));
-        }
-        if self.transcript.cost_usd > 0. {
-            chips = chips.child(div().pl(px(6.)).child(format!("${:.2}", self.transcript.cost_usd)));
-        }
-
-        let action = if busy {
-            button(("chat-stop", 0), "Detener", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx))).into_any_element()
-        } else if self.session.is_none() {
-            button(("chat-reconnect", 0), "Reconectar", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reconnect(cx))).into_any_element()
-        } else {
-            button(("chat-send", 0), "Enviar", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx))).into_any_element()
-        };
-        let composer = div()
-            .flex_none()
-            .px(px(24.))
-            .pb(px(16.))
-            .child(
-                div()
-                    .max_w(px(860.))
-                    .w_full()
-                    .mx_auto()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .p(px(10.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme::rgb(if pending { theme::ACCENT } else { theme::BORDER }))
-                    .bg(theme::rgb(theme::SIDEBAR_BG))
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(theme::rgb(0xe06c75)).child(e)))
-                    .when(!self.attachments.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{} imagen(es) adjunta(s)", self.attachments.len()))))
-                    .when(pending, |d| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::ACCENT)).child("Claude espera tu permiso arriba.")))
-                    .child(self.composer.clone())
-                    .child(div().flex().items_center().child(chips).child(div().flex_1()).child(action)),
-            );
+        let list = div().id("chat-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px(px(24.)).py(px(16.)).child(col);
         div()
             .id("claude-chat")
             .track_focus(&self.focus)
@@ -500,6 +858,36 @@ impl Render for ClaudeChat {
                 this.stick = -off >= max - px(24.);
             }))
             .child(list)
-            .child(composer)
+            .child(self.render_composer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_labels() {
+        assert_eq!(model_label(None, "claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_label(None, "claude-haiku-5-5"), "Haiku 5.5");
+        assert_eq!(model_label(None, "claude-sonnet-5-5[1m]"), "Sonnet 5.5");
+        assert_eq!(model_label(Some("haiku"), "claude-opus-5-5"), "Haiku");
+        assert_eq!(model_label(None, ""), "Modelo");
+    }
+
+    #[test]
+    fn image_headers() {
+        let dir = std::env::temp_dir().join(format!("jt-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        b.extend(833u32.to_be_bytes());
+        b.extend(129u32.to_be_bytes());
+        std::fs::write(&png, &b).unwrap();
+        assert_eq!(image_size(&png), Some((833, 129)));
+        let txt = dir.join("a.pdf");
+        std::fs::write(&txt, b"%PDF").unwrap();
+        assert_eq!(image_size(&txt), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
