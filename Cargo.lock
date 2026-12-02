@@ -3531,6 +3531,7 @@ dependencies = [
  "core-foundation 0.10.0",
  "editor",
  "embed-resource",
+ "flate2",
  "futures",
  "git_engine",
  "gpui",

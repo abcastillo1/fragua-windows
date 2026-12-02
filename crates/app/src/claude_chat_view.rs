@@ -32,7 +32,26 @@ impl Target {
 
 /// Numbers new chats' page keys (`claude-chat:new-N`) so each opens its own tab.
 /// Saved lines read when resuming a session on a server.
-const SAVED_LINES: usize = 6000;
+const SAVED_LINES: usize = 1000;
+
+/// The last [`SAVED_LINES`] message lines of a saved session (all the page shows).
+fn last_messages(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains(r#""type":"user""#) || l.contains(r#""type":"assistant""#)).collect();
+    lines[lines.len().saturating_sub(SAVED_LINES)..].join("
+")
+}
+
+/// A server's answer, compressed (`gz` line, then gzip as base64; JSON shrinks ~4x) or plain.
+fn unpack(out: String) -> String {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let Some(packed) = out.strip_prefix("gz
+") else { return out };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(packed.trim()) else { return String::new() };
+    let mut text = String::new();
+    let _ = flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut text);
+    text
+}
 /// Messages kept from a saved session: the page must open fast, older ones are rarely needed.
 const SAVED_ITEMS: usize = 400;
 
@@ -194,14 +213,19 @@ impl ClaudeChat {
             let load: Box<dyn FnOnce() -> Option<String> + Send> = match &target {
                 Target::Local { cwd } => {
                     let file = crate::claude_sessions::projects_dir().join(crate::claude_sessions::encode_dir(cwd)).join(format!("{id}.jsonl"));
-                    Box::new(move || std::fs::read_to_string(file).ok())
+                    Box::new(move || std::fs::read_to_string(file).ok().map(|text| last_messages(&text)))
                 }
                 Target::Remote { server, dir } => {
                     let enc = crate::claude_sessions::encode_dir(std::path::Path::new(dir));
-                    // The tail is enough for the last messages; whole sessions can be many MB.
-                    let script = format!("tail -n {SAVED_LINES} \"${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{enc}/{id}.jsonl\"");
+                    // Only what the page shows, and its tail: whole sessions can be many MB (pasted
+                    // images are base64 inside, dropped here; the page only counts them).
+                    let script = format!(
+                        r#"grep -E '"type":"(user|assistant)"' "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{enc}/{id}.jsonl" | tail -n {SAVED_LINES} | sed -E 's/"data":"[A-Za-z0-9+\/=]{{256,}}"/"data":""/g' | if command -v gzip >/dev/null && command -v base64 >/dev/null; then printf 'gz
+'; gzip -1 | base64 | tr -d '
+'; else cat; fi"#
+                    );
                     let server = server.clone();
-                    Box::new(move || crate::remote_project::conn(&server).ok()?.run(&script).ok().filter(|r| r.code == 0).map(|r| r.stdout))
+                    Box::new(move || crate::remote_project::conn(&server).ok()?.run(&script).ok().filter(|r| r.code == 0).map(|r| unpack(r.stdout)))
                 }
             };
             cx.spawn(async move |this, cx| {
@@ -1449,6 +1473,20 @@ impl Render for ClaudeChat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unpacks_a_compressed_answer() {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all("{\"type\":\"user\"}
+".as_bytes()).unwrap();
+        let packed = format!("gz
+{}", base64::engine::general_purpose::STANDARD.encode(gz.finish().unwrap()));
+        assert_eq!(super::unpack(packed), "{\"type\":\"user\"}
+");
+        assert_eq!(super::unpack("plain".into()), "plain");
+    }
+
     use super::*;
 
     #[test]

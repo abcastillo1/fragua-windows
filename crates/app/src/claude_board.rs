@@ -400,17 +400,39 @@ impl Workspace {
                 if let Some((five, week)) = conn.run(REMOTE_USAGE).ok().and_then(|r| parse_usage(&r.stdout)) {
                     crate::claude_account::note_usage(&remote_account_key(&server), five, week);
                 }
-                Ok::<_, String>((list, email))
+                Ok::<_, String>((list, email, server))
             });
             self.claude_history_task = Some(cx.spawn(async move |this, cx| {
                 let res = task.await;
+                let server = match res {
+                    Ok((list, email, server)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.claude_remote_history = list;
+                            this.claude_remote_email = email;
+                            cx.notify();
+                        });
+                        Some(server)
+                    }
+                    Err(_) => None,
+                };
                 let _ = this.update(cx, |this, cx| {
-                    let (list, email) = res.unwrap_or_default();
-                    this.claude_remote_history = list;
-                    this.claude_remote_email = email;
                     this.claude_history_task = None;
                     cx.notify();
                 });
+                // The usage refreshed in the background on the server: read it once it is there.
+                let Some(server) = server else { return };
+                cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                let usage = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let r = crate::remote_project::conn(&server).ok()?.run(REMOTE_USAGE_READ).ok()?;
+                        parse_usage(&r.stdout).map(|u| (server, u))
+                    })
+                    .await;
+                if let Some((server, (five, week))) = usage {
+                    crate::claude_account::note_usage(&remote_account_key(&server), five, week);
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
             }));
             return;
         }
@@ -430,10 +452,14 @@ impl Workspace {
 const REMOTE_EMAIL: &str = r#"grep -o '"emailAddress": *"[^"]*"' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'"#;
 
 /// The server's plan usage, asked of its own `claude` (`get_usage`: no message sent, no tokens
-/// spent). `claude` comes from the login shell's PATH when it is not on the plain one.
-const REMOTE_USAGE: &str = r#"c=$(command -v claude || "$SHELL" -lc 'command -v claude' 2>/dev/null | tail -n 1); [ -n "$c" ] || exit 0; printf '%s
+/// spent). Starting `claude` takes seconds and the project's connection is shared (opening a
+/// chat, the file tree), so this answers at once with the last value kept on the server and
+/// refreshes it in the background when older than a minute; [`REMOTE_USAGE_READ`] picks it up.
+/// `claude` comes from the login shell's PATH when it is not on the plain one.
+const REMOTE_USAGE: &str = r#"f="${XDG_CACHE_HOME:-$HOME/.cache}/fragua/claude-usage"; cat "$f" 2>/dev/null; [ -n "$(find "$f" -mmin -1 2>/dev/null)" ] && exit 0; mkdir -p "${f%/*}"; ( c=$(command -v claude || "$SHELL" -lc 'command -v claude' 2>/dev/null | tail -n 1); [ -n "$c" ] || exit 0; printf '%s
 %s
-' '{"type":"control_request","request_id":"i1","request":{"subtype":"initialize"}}' '{"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}' | timeout 40 "$c" -p --input-format stream-json --output-format stream-json --verbose 2>/dev/null | grep -m 1 '"request_id":"u1"'"#;
+' '{"type":"control_request","request_id":"i1","request":{"subtype":"initialize"}}' '{"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}' | timeout 40 "$c" -p --input-format stream-json --output-format stream-json --verbose 2>/dev/null | grep -m 1 '"request_id":"u1"' > "$f.tmp" && mv "$f.tmp" "$f" ) >/dev/null 2>&1 </dev/null &"#;
+const REMOTE_USAGE_READ: &str = r#"cat "${XDG_CACHE_HOME:-$HOME/.cache}/fragua/claude-usage" 2>/dev/null"#;
 
 /// (5-hour, weekly) windows as (used %, resets_at unix secs) from a `get_usage` answer.
 #[allow(clippy::type_complexity)]
