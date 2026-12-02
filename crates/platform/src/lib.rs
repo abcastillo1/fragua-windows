@@ -616,6 +616,43 @@ pub fn home_dir() -> std::path::PathBuf {
     std::env::home_dir().unwrap_or_default()
 }
 
+/// Make `link` a folder that points at `target`. Unix: a symlink. Windows: a directory
+/// junction (`mklink /J`), which unlike a symlink needs neither admin rights nor Developer Mode.
+pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .output()?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("mklink /J {}: {}", link.display(), String::from_utf8_lossy(&out.stderr).trim())))
+        }
+    }
+}
+
+/// Make `link` a file that is `target`. Unix: a symlink. Windows: a hard link (file symlinks
+/// need admin rights or Developer Mode); a program that replaces `target` instead of writing
+/// it in place splits the two again.
+pub fn link_file(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    return std::fs::hard_link(target, link);
+}
+
 /// Per-user application data folder: `~/Library/Application Support` (macOS), `%APPDATA%`
 /// (Windows), `$XDG_DATA_HOME` or `~/.local/share` (other Unix).
 pub fn data_dir() -> std::path::PathBuf {

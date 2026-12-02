@@ -8,6 +8,8 @@
 //! * `brave_blocked_websites`: blanked in Brave only (DNS untouched).
 //! * `brave_no_video_websites`: Brave hides and stops their videos (images stay).
 //! * `[[website_schedules]]`: domains blanked in Brave except during their `allowed` hours.
+//! * `claude_auto_switch`: move a Claude session that hit its usage limit to the next
+//!   account on its own (default: only offer it).
 //! * `[projects.<id>] schedule`: hours a project may be opened. Outside them the project is
 //!   locked in the sidebar and closed if it is open, and its `websites` are blanked in Brave.
 
@@ -30,6 +32,9 @@ pub struct Settings {
     pub brave_no_video_websites: Vec<String>,
     /// Sites blanked in Brave outside their allowed hours (e.g. social networks only on Sundays).
     pub website_schedules: Vec<WebsiteSchedule>,
+    /// When a Claude session hits its usage limit, move it to the next logged-in account
+    /// without asking. Off: Fragua only offers it.
+    pub claude_auto_switch: bool,
     /// Keyed by project id (`id` in state.toml; the folder name for most projects).
     pub projects: BTreeMap<String, ProjectSettings>,
 }
