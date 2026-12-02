@@ -4928,11 +4928,10 @@ impl Workspace {
             .h_full()
             .relative()
             .group("editor-drop")
+            // Dropped on a Claude chat page, the chat attaches them and stops the event; anywhere
+            // else (tab bar, other pages) they open as tabs.
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                // The chat page attaches them itself.
-                if !this.chat_page_active(cx) {
-                    this.open_dropped(paths.paths(), window, cx);
-                }
+                this.open_dropped(paths.paths(), window, cx);
             }))
             .child(bar)
             .child(div().flex_1().min_h_0().child(content))
@@ -4960,8 +4959,8 @@ impl Workspace {
                             .border_dashed()
                             .border_color(theme::rgb(theme::ACCENT))
                             .bg(theme::rgb(theme::ACCENT).opacity(0.1))
-                            .child(div().text_size(px(15.)).text_color(theme::rgb(theme::TEXT)).child(if chat_drop { "Suelta para adjuntar al chat" } else { "Drop to open" }))
-                            .child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(if chat_drop { "Claude recibe los archivos con tu próximo mensaje" } else { "Files open as tabs, from any folder" })),
+                            .child(div().text_size(px(15.)).text_color(theme::rgb(theme::TEXT)).child(if chat_drop { "Sobre el chat: se adjunta · en otra parte: se abre" } else { "Drop to open" }))
+                            .child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(if chat_drop { "Suelta sobre la conversación para que Claude los reciba" } else { "Files open as tabs, from any folder" })),
                     ),
             )
             .when_some(self.error.clone(), |d, err| {
