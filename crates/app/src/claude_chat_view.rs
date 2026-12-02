@@ -103,7 +103,12 @@ pub struct ClaudeChat {
     account: String,
     model: Option<String>,
     permission_mode: String,
-    slash_commands: Vec<String>,
+    /// Slash commands and models from the `initialize` answer (before the first message).
+    commands: Vec<claude_chat::SlashCommand>,
+    models: Vec<claude_chat::ModelInfo>,
+    /// Highlighted row of the slash list (index into [`Self::slash_matches`]).
+    slash_sel: usize,
+    menu_scroll: ScrollHandle,
     transcript: Transcript,
     session: Option<Session>,
     composer: Entity<TextArea>,
@@ -144,15 +149,21 @@ impl ClaudeChat {
             t
         });
         let sub = cx.subscribe(&composer, |this, _, e: &TextAreaEvent, cx| match e {
-            TextAreaEvent::Submit => this.send(cx),
+            TextAreaEvent::Submit => match this.slash_matches(cx).get(this.slash_sel).map(|c| c.name.clone()) {
+                Some(name) if this.menu == Some(Menu::Slash) => this.complete_slash(&name, cx),
+                _ => this.send(cx),
+            },
             TextAreaEvent::PastedImage(p) => this.attach(vec![p.clone()], cx),
             TextAreaEvent::Cancel => {
-                if this.menu.take().is_none() {
+                if this.menu.is_some() {
+                    this.close_menu(cx);
+                } else {
                     this.stop(cx);
                 }
                 cx.notify();
             }
-            TextAreaEvent::Changed => {}
+            TextAreaEvent::Changed => this.composing(cx),
+            TextAreaEvent::Navigate { down } => this.move_slash(*down, cx),
         });
         let mut transcript = Transcript::default();
         if let (Some(id), Target::Local { cwd }) = (&resume, &target) {
@@ -178,7 +189,10 @@ impl ClaudeChat {
             account: crate::claude_account::active(),
             model: None,
             permission_mode: "default".into(),
-            slash_commands: Vec::new(),
+            commands: Vec::new(),
+            models: Vec::new(),
+            slash_sel: 0,
+            menu_scroll: ScrollHandle::new(),
             transcript,
             session: None,
             composer,
@@ -272,7 +286,19 @@ impl ClaudeChat {
                 if !permission_mode.is_empty() {
                     self.permission_mode = permission_mode.clone();
                 }
-                self.slash_commands = slash_commands.clone();
+                // Older Claude versions only list names here; keep the described ones.
+                for name in slash_commands {
+                    if !self.commands.iter().any(|c| &c.name == name) {
+                        self.commands.push(claude_chat::SlashCommand { name: name.clone(), description: String::new(), argument_hint: String::new() });
+                    }
+                }
+            }
+            Event::Ready { commands, models, permission_mode } => {
+                self.commands = commands.clone();
+                self.models = models.clone();
+                if !permission_mode.is_empty() {
+                    self.permission_mode = permission_mode.clone();
+                }
             }
             Event::RateLimit { five_hour, seven_day } if matches!(self.target, Target::Local { .. }) => {
                 crate::claude_account::note_usage(&self.account, *five_hour, *seven_day);
@@ -307,7 +333,7 @@ impl ClaudeChat {
     }
 
     fn pick_files(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Adjuntar".into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
@@ -356,7 +382,7 @@ impl ClaudeChat {
                 let first = self.transcript.items.is_empty();
                 self.transcript.push_user(&text, images.len());
                 self.attachments.clear();
-                self.menu = None;
+                self.close_menu(cx);
                 self.composer.update(cx, |c, cx| c.set_text("", cx));
                 self.stick = true;
                 self.scroll.scroll_to_bottom();
@@ -461,7 +487,7 @@ impl ClaudeChat {
 
     fn pick_model(&mut self, model: &str, cx: &mut Context<Self>) {
         self.model = Some(model.to_string());
-        self.menu = None;
+        self.close_menu(cx);
         if let Some(s) = &self.session {
             let _ = s.set_model(model);
         }
@@ -469,7 +495,7 @@ impl ClaudeChat {
     }
 
     fn pick_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         if let Some(s) = &self.session {
             if s.set_permission_mode(mode).is_ok() {
                 self.permission_mode = mode.to_string();
@@ -478,24 +504,105 @@ impl ClaudeChat {
         cx.notify();
     }
 
-    fn insert_slash(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        let cmd = format!("/{cmd} ");
-        self.composer.update(cx, |c, cx| c.set_text(&cmd, cx));
-        window.focus(&self.composer.focus_handle(cx));
+    /// Commands matching what follows `/` in the composer: name prefix first, then the rest
+    /// containing it. Empty when the composer is not a bare `/word`.
+    fn slash_matches(&self, cx: &gpui::App) -> Vec<&claude_chat::SlashCommand> {
+        let Some(q) = slash_query(&self.composer.read(cx).content).map(str::to_lowercase) else { return Vec::new() };
+        let (mut first, mut rest): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
+        for c in &self.commands {
+            let n = c.name.to_lowercase();
+            if n.starts_with(&q) {
+                first.push(c);
+            } else if n.contains(&q) {
+                rest.push(c);
+            }
+        }
+        first.extend(rest);
+        first
+    }
+
+    /// Typing `/...` opens the command list (like the VS Code extension); anything else closes it.
+    fn composing(&mut self, cx: &mut Context<Self>) {
+        if slash_query(&self.composer.read(cx).content).is_some() {
+            self.slash_sel = 0;
+            self.menu_scroll.scroll_to_item(0);
+            self.set_menu(Some(Menu::Slash), cx);
+        } else if self.menu == Some(Menu::Slash) {
+            self.close_menu(cx);
+        }
+    }
+
+    fn move_slash(&mut self, down: bool, cx: &mut Context<Self>) {
+        let n = self.slash_matches(cx).len();
+        if self.menu != Some(Menu::Slash) || n == 0 {
+            return;
+        }
+        self.slash_sel = if down { (self.slash_sel + 1) % n } else { (self.slash_sel + n - 1) % n };
+        // Row 0 of the list is its header.
+        self.menu_scroll.scroll_to_item(self.slash_sel + 1);
         cx.notify();
+    }
+
+    /// Put `/name ` in the composer; Enter again sends it (with any arguments typed after).
+    fn complete_slash(&mut self, name: &str, cx: &mut Context<Self>) {
+        let cmd = format!("/{name} ");
+        self.composer.update(cx, |c, cx| c.set_text(&cmd, cx));
+        self.close_menu(cx);
+    }
+
+    fn insert_slash(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_slash(name, cx);
+        window.focus(&self.composer.focus_handle(cx));
+    }
+
+    /// The `/` button: start a command in the composer, or take the `/` back out.
+    fn slash_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).content.clone();
+        if self.menu == Some(Menu::Slash) {
+            if text == "/" {
+                self.composer.update(cx, |c, cx| c.set_text("", cx));
+            }
+            self.close_menu(cx);
+        } else if text.trim().is_empty() {
+            self.composer.update(cx, |c, cx| c.set_text("/", cx));
+        } else {
+            self.set_menu(Some(Menu::Slash), cx);
+        }
+        window.focus(&self.composer.focus_handle(cx));
+    }
+
+    fn set_menu(&mut self, m: Option<Menu>, cx: &mut Context<Self>) {
+        self.menu = m;
+        let popup = m == Some(Menu::Slash);
+        self.composer.update(cx, |c, _| c.popup = popup);
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.set_menu(None, cx);
+    }
+
+    /// The model chip: the picked one, else what Claude reported, else the account's default.
+    fn model_name(&self) -> String {
+        let find = |v: &str| self.models.iter().find(|m| m.value == v);
+        let reported = match self.model.as_deref() {
+            Some(p) => find(p).map(|m| m.resolved.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| p.to_string()),
+            None if !self.transcript.model.is_empty() => self.transcript.model.clone(),
+            None => find("default").map(|m| m.resolved.clone()).unwrap_or_default(),
+        };
+        model_label(None, &reported)
     }
 
     /// A fresh conversation in the same place (the old one stays in the history).
     fn clear(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         self.transcript = Transcript::default();
         self.open_tools.clear();
         self.start(None, cx);
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.close_menu(cx);
         cx.write_to_clipboard(ClipboardItem::new_string(transcript_markdown(&self.transcript)));
         self.error = Some("Conversación copiada al portapapeles (Markdown).".into());
         cx.notify();
@@ -507,8 +614,7 @@ impl ClaudeChat {
     }
 
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
-        self.menu = if self.menu == Some(m) { None } else { Some(m) };
-        cx.notify();
+        self.set_menu(if self.menu == Some(m) { None } else { Some(m) }, cx);
     }
 
     // ---- rendering ------------------------------------------------------------------------
@@ -642,24 +748,40 @@ impl ClaudeChat {
                     .child(menu_item("m-clear", "Nueva conversación", "", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear(cx))))
                     .child(menu_item("m-export", "Copiar conversación", "Markdown", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export(cx))))
                     .child(header("Modelo"))
-                    .child(menu_item("m-model", "Cambiar modelo…", &model_label(self.model.as_deref(), &self.transcript.model), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Model, cx))))
+                    .child(menu_item("m-model", "Cambiar modelo…", &self.model_name(), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Model, cx))))
                     .child(menu_item("m-mode", "Modo de permisos…", mode_label(&self.permission_mode), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Mode, cx))));
             }
             Menu::Slash => {
-                p = p.child(header("Comandos"));
-                if self.slash_commands.is_empty() {
-                    p = p.child(div().px(px(10.)).py(px(6.)).text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Aparecen cuando Claude termina de iniciar."));
+                p = p.w(px(460.)).track_scroll(&self.menu_scroll).child(header("Comandos"));
+                let rows: Vec<(String, gpui::Stateful<gpui::Div>)> = self.slash_matches(cx).into_iter().enumerate().map(|(i, c)| (c.name.clone(), slash_item(i, c, i == self.slash_sel))).collect();
+                if rows.is_empty() {
+                    let msg = if self.commands.is_empty() {
+                        if self.session.is_some() { "Cargando comandos…" } else { "Claude no está conectado." }
+                    } else {
+                        "Ningún comando coincide."
+                    };
+                    p = p.child(div().px(px(10.)).py(px(6.)).text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(msg));
                 }
-                for (i, c) in self.slash_commands.iter().enumerate() {
-                    let cmd = c.clone();
-                    p = p.child(menu_item(SharedString::from(format!("m-slash-{i}")), &format!("/{c}"), "", false).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.insert_slash(&cmd, w, cx))));
+                for (name, row) in rows {
+                    p = p.child(row.on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.insert_slash(&name, w, cx))));
                 }
             }
             Menu::Model => {
-                p = p.child(header("Modelo"));
-                for (label, id) in MODELS {
-                    let active = self.model.as_deref() == Some(*id) || (self.model.is_none() && self.transcript.model.contains(id));
-                    p = p.child(menu_item(SharedString::from(format!("m-model-{id}")), label, "", active).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(id, cx))));
+                p = p.w(px(380.)).child(header("Modelo"));
+                if self.models.is_empty() {
+                    for (label, id) in MODELS {
+                        let active = self.model.as_deref() == Some(*id) || (self.model.is_none() && self.transcript.model.contains(id));
+                        p = p.child(menu_item(SharedString::from(format!("m-model-{id}")), label, "", active).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(id, cx))));
+                    }
+                }
+                for (i, m) in self.models.iter().enumerate() {
+                    let active = match self.model.as_deref() {
+                        Some(p) => p == m.value,
+                        None => m.value == "default",
+                    };
+                    let value = m.value.clone();
+                    let hint = m.description.split(" · ").next().unwrap_or_default();
+                    p = p.child(menu_item(("m-model", i), &m.display_name, hint, active).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(&value, cx))));
                 }
             }
             Menu::Mode => {
@@ -802,8 +924,8 @@ impl ClaudeChat {
             .items_center()
             .gap(px(4.))
             .child(icon_button("chat-plus", "icons/plus.svg", self.menu == Some(Menu::Actions)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Actions, cx))))
-            .child(text_chip("chat-slash", "/", self.menu == Some(Menu::Slash)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Slash, cx))))
-            .child(text_chip("chat-model", &model_label(self.model.as_deref(), &self.transcript.model), self.menu == Some(Menu::Model)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Model, cx))))
+            .child(text_chip("chat-slash", "/", self.menu == Some(Menu::Slash)).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.slash_button(w, cx))))
+            .child(text_chip("chat-model", &self.model_name(), self.menu == Some(Menu::Model)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Model, cx))))
             .when(matches!(self.target, Target::Local { .. }), |d| d.child(div().pl(px(4.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(self.account.clone())))
             .when(matches!(self.target, Target::Remote { .. }), |d| d.child(div().pl(px(4.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("ssh · {}", self.target.label()))))
             .child(div().flex_1())
@@ -884,6 +1006,36 @@ fn text_button(id: (&'static str, usize), label: &'static str, primary: bool) ->
         .when(!primary, |d| d.border_1().border_color(theme::rgb(theme::BORDER)).text_color(theme::rgb(theme::TEXT_MUTED)))
         .hover(|s| s.opacity(0.85))
         .child(label)
+}
+
+/// What follows `/` when the composer is a bare command being typed (`/comp`), else None.
+fn slash_query(text: &str) -> Option<&str> {
+    text.strip_prefix('/').filter(|q| !q.contains(char::is_whitespace))
+}
+
+/// A row of the slash list: `/name <hint>` and its description on one line, cut to fit.
+fn slash_item(i: usize, c: &claude_chat::SlashCommand, selected: bool) -> gpui::Stateful<gpui::Div> {
+    let desc = c.description.trim_end_matches(" (user)").trim_end_matches(" (project)").to_string();
+    div()
+        .id(("m-slash", i))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(10.))
+        .h(px(28.))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(theme::rgb(theme::HOVER)))
+        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(4.))
+                .text_size(px(12.5))
+                .child(div().text_color(theme::rgb(theme::TEXT)).child(format!("/{}", c.name)))
+                .when(!c.argument_hint.is_empty(), |d| d.child(div().text_color(theme::rgb(theme::TEXT_FAINT)).child(c.argument_hint.clone()))),
+        )
+        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(desc))
 }
 
 fn menu_item(id: impl Into<gpui::ElementId>, label: &str, hint: &str, active: bool) -> gpui::Stateful<gpui::Div> {
@@ -1069,6 +1221,15 @@ impl Render for ClaudeChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slash_query_only_while_typing_the_command() {
+        assert_eq!(slash_query("/"), Some(""));
+        assert_eq!(slash_query("/comp"), Some("comp"));
+        assert_eq!(slash_query("/compact keep todos"), None);
+        assert_eq!(slash_query("hola /x"), None);
+        assert_eq!(slash_query(""), None);
+    }
 
     #[test]
     fn model_labels() {

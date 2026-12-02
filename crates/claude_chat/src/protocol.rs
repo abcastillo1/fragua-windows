@@ -29,12 +29,33 @@ pub enum Block {
     ToolUse { id: String, name: String, input: Value },
 }
 
+/// A slash command (`/compact`, a skill…) from the `initialize` answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub argument_hint: String,
+}
+
+/// A model the account can pick (`value` goes to `set_model` / `--model`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelInfo {
+    pub value: String,
+    pub display_name: String,
+    pub description: String,
+    /// Full id (`claude-opus-5-5`).
+    pub resolved: String,
+}
+
 /// A subscription window from `rate_limit_event`: used % and reset time (unix secs).
 pub type Window = (f32, i64);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Init { session_id: String, model: String, cwd: String, permission_mode: String, slash_commands: Vec<String> },
+    /// Answer to our `initialize`: arrives right away, before any message (the `init` event only
+    /// comes with the first turn), so the composer can list commands and models at once.
+    Ready { commands: Vec<SlashCommand>, models: Vec<ModelInfo>, permission_mode: String },
     /// Streamed answer text (`stream_event` / `text_delta`).
     TextDelta(String),
     /// A finished assistant message (text and tool calls; thinking is skipped).
@@ -86,6 +107,24 @@ pub fn parse_line(line: &str) -> Event {
             description: s("/request/description"),
             tool_use_id: s("/request/tool_use_id"),
         },
+        (Some("control_response"), _) if v.pointer("/response/response/commands").is_some_and(Value::is_array) => {
+            let r = &v["response"]["response"];
+            let list = |k: &str| r[k].as_array().cloned().unwrap_or_default();
+            let st = |x: &Value, k: &str| x[k].as_str().unwrap_or_default().to_string();
+            Event::Ready {
+                commands: list("commands")
+                    .iter()
+                    .filter(|c| c["name"].is_string())
+                    .map(|c| SlashCommand { name: st(c, "name"), description: st(c, "description"), argument_hint: st(c, "argumentHint") })
+                    .collect(),
+                models: list("models")
+                    .iter()
+                    .filter(|m| m["value"].is_string())
+                    .map(|m| ModelInfo { value: st(m, "value"), display_name: st(m, "displayName"), description: st(m, "description"), resolved: st(m, "resolvedModel") })
+                    .collect(),
+                permission_mode: st(r, "current_permission_mode"),
+            }
+        }
         (Some("rate_limit_event"), _) => {
             let w = |name: &str| {
                 let w = v.pointer(&format!("/rate_limit_info/unifiedWindows/{name}"))?;

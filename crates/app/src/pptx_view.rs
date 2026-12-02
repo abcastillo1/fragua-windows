@@ -179,7 +179,7 @@ impl PptxView {
                 window.focus(&this.focus);
                 cx.notify();
             }
-            TextAreaEvent::Changed | TextAreaEvent::PastedImage(_) => {}
+            TextAreaEvent::Changed | TextAreaEvent::PastedImage(_) | TextAreaEvent::Navigate { .. } => {}
         })
         .detach();
         window.focus(&area.focus_handle(cx));

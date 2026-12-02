@@ -355,6 +355,7 @@ impl ChatView {
                 this.attachments.push(p.clone());
                 cx.notify();
             }
+            TextAreaEvent::Navigate { .. } => {}
         });
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         let weak = cx.entity().downgrade();
