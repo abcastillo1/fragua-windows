@@ -3965,13 +3965,17 @@ impl Workspace {
         let sub = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
             use crate::remote_picker::RemotePickerEvent as E;
             match event {
-                E::Open(root) => {
+                E::Open { root, new_window } => {
                     this.remote_picker = None;
                     let previous = this.state.active_project.clone();
                     let id = this.state.add_remote_project(root.clone());
                     this.state.active_project = previous;
                     this.persist(cx);
-                    this.request_switch_project(id, window, cx);
+                    if *new_window {
+                        this.open_project_window(Some(id), window, cx);
+                    } else {
+                        this.request_switch_project(id, window, cx);
+                    }
                 }
                 E::AddHost => {
                     this.remote_picker = None;

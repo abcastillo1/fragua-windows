@@ -21,7 +21,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub enum RemotePickerEvent {
-    Open(RemoteRoot),
+    /// Open the folder as a project; `new_window`: in a window of its own.
+    Open { root: RemoteRoot, new_window: bool },
     /// "Agregar nuevo host SSH…": the server form of the Servers panel.
     AddHost,
     /// "Configurar hosts SSH…": open ~/.ssh/config in a tab.
@@ -159,12 +160,12 @@ impl RemotePicker {
                     self.connect(server, Some(pw), cx);
                 }
             }
-            Stage::Folder { .. } if shift => self.accept(cx),
+            Stage::Folder { .. } if shift => self.accept(false, cx),
             Stage::Folder { .. } => {
                 if let Some(name) = self.folder_items(cx).get(self.selected).cloned() {
                     self.enter(&name, cx);
                 } else {
-                    self.accept(cx);
+                    self.accept(false, cx);
                 }
             }
             Stage::Connecting(_) => {}
@@ -261,9 +262,9 @@ impl RemotePicker {
         self.load(target, cx);
     }
 
-    fn accept(&mut self, cx: &mut Context<Self>) {
+    fn accept(&mut self, new_window: bool, cx: &mut Context<Self>) {
         if let Stage::Folder { server, dir, loading: false, error: None, .. } = &self.stage {
-            cx.emit(RemotePickerEvent::Open(RemoteRoot { server: server.clone(), path: dir.clone() }));
+            cx.emit(RemotePickerEvent::Open { root: RemoteRoot { server: server.clone(), path: dir.clone() }, new_window });
         }
     }
 
@@ -401,7 +402,24 @@ impl Render for RemotePicker {
                                 .text_size(px(12.5))
                                 .hover(|s| s.opacity(0.85))
                                 .child("Aceptar")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.accept(cx))),
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.accept(false, cx))),
+                        )
+                        .child(
+                            div()
+                                .id("remote-accept-window")
+                                .px(px(12.))
+                                .h(px(32.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .border_1()
+                                .border_color(theme::rgb(theme::BORDER))
+                                .text_color(theme::rgb(theme::TEXT_MUTED))
+                                .text_size(px(12.5))
+                                .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                                .child("Ventana nueva")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.accept(true, cx))),
                         )
                     }),
             )
