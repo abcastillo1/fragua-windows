@@ -112,6 +112,7 @@ static ICONS: &[(&str, &[u8])] = &[
     ("icons/new-folder.svg", include_bytes!("../assets/icons/new-folder.svg")),
     ("icons/package.svg", include_bytes!("../assets/icons/package.svg")),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    ("icons/remote.svg", include_bytes!("../assets/icons/remote.svg")),
     ("icons/pull.svg", include_bytes!("../assets/icons/pull.svg")),
     ("icons/bookmark.svg", include_bytes!("../assets/icons/bookmark.svg")),
     ("icons/bookmark-fill.svg", include_bytes!("../assets/icons/bookmark-fill.svg")),
