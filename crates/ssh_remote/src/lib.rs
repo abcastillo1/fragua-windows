@@ -62,6 +62,58 @@ pub fn interactive_args(server: &SshServer) -> Vec<String> {
     v
 }
 
+// ---- terminals that survive network changes (see DECISIONS.md D16) ------------------------
+
+/// `ssh` exits with this when the connection itself fails or drops (as opposed to the remote
+/// shell's own exit status).
+pub const CONNECTION_LOST: i32 = 255;
+
+/// tmux session name for a terminal tab: stable for the tab's lifetime, safe in any shell.
+pub fn session_name(terminal_id: &str) -> String {
+    let id: String = terminal_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    format!("fragua-{id}")
+}
+
+/// `ssh` arguments for a terminal tab whose shell lives in a tmux session on the server: a
+/// dropped connection leaves it (and whatever runs in it) alive, and connecting again with the
+/// same `session` reattaches. Without tmux on the server it's a plain login shell, with a note.
+/// Keepalives are tighter than for background work so a dead link is noticed in ~15 s.
+pub fn persistent_shell_args(server: &SshServer, session: &str) -> Vec<String> {
+    // The first value of an option wins in ssh: these go before base_options.
+    let mut v: Vec<String> = ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"].map(String::from).to_vec();
+    v.extend(base_options(server, false));
+    let script = format!(
+        "if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {session}; \
+         else echo \"(Fragua: tmux is not installed on this server; this shell won't survive a disconnect)\"; \
+         exec \"${{SHELL:-/bin/sh}}\" -l; fi"
+    );
+    // sh -c: the user's login shell may not be POSIX (fish), sh always is.
+    v.extend(["-t".into(), "-p".into(), server.port_or_default().to_string(), server.destination(), "sh".into(), "-c".into(), shell_quote(&script)]);
+    v
+}
+
+/// End a tab's tmux session (the user closed the tab on purpose). Best effort.
+pub fn end_session(server: &SshServer, session: &str) {
+    let _ = exec(server, &format!("tmux kill-session -t {} 2>/dev/null; true", shell_quote(session)), Duration::from_secs(10));
+}
+
+/// Whether a terminal whose `ssh` just exited should connect again by itself.
+/// * Only for a lost connection, never for the shell's own exit (`exit`, detaching tmux).
+/// * Only once the session had really been up (`ever_connected`): a wrong password or a
+///   changed host key fails the same way, and must not loop.
+/// * Gives up after 30 minutes down.
+pub fn should_reconnect(exit_code: Option<i32>, ever_connected: bool, down_for: Duration) -> bool {
+    exit_code == Some(CONNECTION_LOST) && ever_connected && down_for < Duration::from_secs(30 * 60)
+}
+
+/// A session that stayed up this long counts as connected (got past login).
+pub const CONNECTED_AFTER: Duration = Duration::from_secs(10);
+
+/// Wait before reconnect attempt `attempt` (0-based): 1, 2, 4, 8, 16, then every 30 s.
+pub fn reconnect_delay(attempt: u32) -> Duration {
+    Duration::from_secs(1u64.checked_shl(attempt).unwrap_or(u64::MAX).min(30))
+}
+
 /// POSIX single-quote a string for a remote shell.
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -300,6 +352,47 @@ pub fn parent_remote(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_names_are_shell_safe() {
+        assert_eq!(session_name("t123-4"), "fragua-t123-4");
+        assert_eq!(session_name("a b;$(x)"), "fragua-abx");
+    }
+
+    #[test]
+    fn persistent_shell_uses_tmux_with_fast_keepalive() {
+        let a = persistent_shell_args(&server(), "fragua-t1");
+        // Tighter keepalive comes first (first value wins in ssh).
+        let first_alive = a.iter().position(|x| x.starts_with("ServerAliveInterval=")).unwrap();
+        assert_eq!(a[first_alive], "ServerAliveInterval=5");
+        assert!(a.contains(&"-t".to_string()));
+        let dest = a.iter().position(|x| x == "deploy@10.0.0.5").expect("destination");
+        assert_eq!(&a[dest + 1..dest + 3], &["sh".to_string(), "-c".to_string()]);
+        let script = &a[dest + 3];
+        assert!(script.contains("tmux new-session -A -s fragua-t1"), "{script}");
+        assert!(script.starts_with('\'') && script.ends_with('\''), "quoted as one remote word: {script}");
+        assert_eq!(a[a.iter().position(|x| x == "-p").unwrap() + 1], "2222");
+    }
+
+    #[test]
+    fn reconnect_policy() {
+        let lost = Some(CONNECTION_LOST);
+        assert!(should_reconnect(lost, true, Duration::from_secs(5)));
+        // The shell exited on its own (exit, tmux detach, a failing command): close normally.
+        assert!(!should_reconnect(Some(0), true, Duration::ZERO));
+        assert!(!should_reconnect(Some(1), true, Duration::ZERO));
+        // Never got in (wrong password, changed host key): don't loop.
+        assert!(!should_reconnect(lost, false, Duration::ZERO));
+        // Down for too long: give up.
+        assert!(!should_reconnect(lost, true, Duration::from_secs(31 * 60)));
+    }
+
+    #[test]
+    fn reconnect_backoff() {
+        let d: Vec<u64> = (0..8).map(|i| reconnect_delay(i).as_secs()).collect();
+        assert_eq!(d, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(reconnect_delay(200).as_secs(), 30);
+    }
 
     fn server() -> SshServer {
         SshServer { id: "s1".into(), name: "prod".into(), host: "10.0.0.5".into(), port: 2222, user: "deploy".into(), identity_file: Some("/k/id_ed25519".into()), start_dir: String::new() }

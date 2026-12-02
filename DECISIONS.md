@@ -103,7 +103,21 @@ Fragua runs, and Brave tab ids overflow AppleScript integers, so tabs are matche
 as text. Moving a host from /etc/hosts to Brave releases it from the hosts file at once (it stays
 blocked); Brave lists have no 24 h removal delay.
 
-## D16 — Claude accounts as `CLAUDE_CONFIG_DIR` slots
+## D16 — SSH terminals survive network changes (tmux + reconnect)
+A dropped connection (Wi-Fi change, sleep, VPN) used to kill the SSH tab and whatever ran in
+it. Now the remote shell runs in a tmux session named after the tab (`fragua-…`, created or
+reattached with `tmux new-session -A`), so builds, servers and `claude` keep running on the
+server. When `ssh` exits with 255 (connection lost) the tab says "Reconnecting…" and runs the
+same command again after 1, 2, 4, 8, 16, then every 30 s, reattaching to the session; "Retry
+now" skips the wait. Keepalives (5 s × 3) notice a dead link in ~15 s. Guards: only after the
+session had been up ≥ 10 s (a wrong password or changed host key also exits 255 and must not
+loop), never for the shell's own exit (`exit`, detaching tmux), and it gives up after 30 min
+down. The retry is a timer that exists only while the tab is down: no polling (D8). Closing the
+tab on purpose ends its tmux session; a tab that ends by itself keeps it. Without tmux on the
+server the tab is a plain shell (with a one-line note) that still reconnects, losing its state.
+No mosh: it would need a second binary on both ends; tmux is usually there already.
+
+## D17 — Claude accounts as `CLAUDE_CONFIG_DIR` slots
 Switching accounts by `/logout` + `/login` every time one runs out of usage is slow. A slot is
 a `CLAUDE_CONFIG_DIR` of its own under `<state dir>/claude-accounts/<name>/` (crate
 `claude_accounts`), so each keeps its own login: `.credentials.json` / the Keychain entry and
@@ -123,7 +137,7 @@ Not yet verified on macOS: there Claude Code keeps the login in the Keychain, no
 config folder, so slots only stay apart if it uses a separate Keychain entry per
 `CLAUDE_CONFIG_DIR`. Check: log a second account in and confirm `default` keeps its email.
 
-## D17 — Claude as a chat page (stream-json), next to the Claude terminal
+## D18 — Claude as a chat page (stream-json), next to the Claude terminal
 A chat reads better than a TUI for long conversations, and pasted images and permission prompts
 fit it naturally. The chat runs the real `claude` in the mode the VS Code extension and the Agent
 SDK use: `-p --input-format stream-json --output-format stream-json --verbose
