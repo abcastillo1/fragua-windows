@@ -34,7 +34,7 @@ pub type Window = (f32, i64);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    Init { session_id: String, model: String, cwd: String },
+    Init { session_id: String, model: String, cwd: String, permission_mode: String, slash_commands: Vec<String> },
     /// Streamed answer text (`stream_event` / `text_delta`).
     TextDelta(String),
     /// A finished assistant message (text and tool calls; thinking is skipped).
@@ -54,7 +54,13 @@ pub fn parse_line(line: &str) -> Event {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return Event::Other };
     let s = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or_default().to_string();
     match (v["type"].as_str(), v["subtype"].as_str()) {
-        (Some("system"), Some("init")) => Event::Init { session_id: s("/session_id"), model: s("/model"), cwd: s("/cwd") },
+        (Some("system"), Some("init")) => Event::Init {
+            session_id: s("/session_id"),
+            model: s("/model"),
+            cwd: s("/cwd"),
+            permission_mode: s("/permissionMode"),
+            slash_commands: v["slash_commands"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        },
         (Some("stream_event"), _) if v.pointer("/event/delta/type").and_then(Value::as_str) == Some("text_delta") && v["parent_tool_use_id"].is_null() => {
             Event::TextDelta(s("/event/delta/text"))
         }
@@ -135,6 +141,11 @@ pub fn interrupt(request_id: &str) -> String {
 
 pub fn set_model(request_id: &str, model: &str) -> String {
     control_request(request_id, json!({"subtype": "set_model", "model": model}))
+}
+
+/// `default` (ask), `acceptEdits`, `plan` or `bypassPermissions`.
+pub fn set_permission_mode(request_id: &str, mode: &str) -> String {
+    control_request(request_id, json!({"subtype": "set_permission_mode", "mode": mode}))
 }
 
 /// Answer to [`Event::Permission`]: allow with the tool's input as asked, or deny with a reason

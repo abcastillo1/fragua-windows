@@ -66,6 +66,10 @@ impl Session {
         self.write(&protocol::set_model(&self.request_id(), model))
     }
 
+    pub fn set_permission_mode(&self, mode: &str) -> io::Result<()> {
+        self.write(&protocol::set_permission_mode(&self.request_id(), mode))
+    }
+
     pub fn answer_permission(&self, request_id: &str, allow: bool, input: &Value) -> io::Result<()> {
         self.write(&protocol::permission_reply(request_id, allow, input))
     }

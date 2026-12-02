@@ -4,7 +4,7 @@ use super::protocol::*;
 use super::transcript::*;
 
 // Lines in the shape Claude Code 2.1.334 printed for "create hola.txt" (paths and ids changed).
-const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/w/app","session_id":"s-1","tools":["Write"],"model":"claude-haiku-5-5","permissionMode":"default"}"#;
+const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"/w/app","session_id":"s-1","tools":["Write"],"model":"claude-haiku-5-5","permissionMode":"default","slash_commands":["compact","review"]}"#;
 const RATE: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.38,"resetsAt":1796188800,"status":"allowed"},"seven_day":{"utilization":0.06,"resetsAt":1796713200,"status":"allowed"}}},"session_id":"s-1"}"#;
 const THINK: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x"}},"session_id":"s-1","parent_tool_use_id":null}"#;
 const TOOL_USE: &str = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"tool_use","id":"toolu_1","name":"Write","input":{"file_path":"/w/app/hola.txt","content":"hola"}}]},"parent_tool_use_id":null,"session_id":"s-1"}"#;
@@ -17,7 +17,12 @@ const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"r
 
 #[test]
 fn parses_each_event() {
-    assert_eq!(parse_line(INIT), Event::Init { session_id: "s-1".into(), model: "claude-haiku-5-5".into(), cwd: "/w/app".into() });
+    assert_eq!(
+        parse_line(INIT),
+        Event::Init { session_id: "s-1".into(), model: "claude-haiku-5-5".into(), cwd: "/w/app".into(), permission_mode: "default".into(), slash_commands: vec!["compact".into(), "review".into()] }
+    );
+    let v: serde_json::Value = serde_json::from_str(&set_permission_mode("x", "acceptEdits")).unwrap();
+    assert_eq!((v["request"]["subtype"].as_str(), v["request"]["mode"].as_str()), (Some("set_permission_mode"), Some("acceptEdits")));
     assert_eq!(parse_line(RATE), Event::RateLimit { five_hour: Some((38., 1796188800)), seven_day: Some((6., 1796713200)) });
     assert_eq!(parse_line(THINK), Event::Other);
     assert_eq!(parse_line(DELTA_1), Event::TextDelta("List".into()));
