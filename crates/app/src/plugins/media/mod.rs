@@ -7,6 +7,7 @@ pub mod music;
 pub mod music_engine;
 pub mod music_proxy;
 pub mod music_ui;
+mod ytdlp_fetch;
 
 use gpui::{ClickEvent, Context, Render, Window, div, prelude::*, px};
 

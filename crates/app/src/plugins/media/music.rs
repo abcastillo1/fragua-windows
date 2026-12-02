@@ -1491,15 +1491,11 @@ fn ytdlp() -> Option<PathBuf> {
 }
 
 fn run_ytdlp(args: &[&str]) -> Result<String, String> {
-    // The install command of each platform's usual package manager.
-    let missing = if cfg!(target_os = "macos") {
-        "yt-dlp no está instalado (brew install yt-dlp)"
-    } else if cfg!(windows) {
-        "yt-dlp no está instalado (winget install yt-dlp)"
-    } else {
-        "yt-dlp no está instalado (pipx install yt-dlp)"
+    // Not installed: Fragua fetches its own copy (the first search takes a few seconds more).
+    let bin = match ytdlp() {
+        Some(b) => b,
+        None => super::ytdlp_fetch::managed()?,
     };
-    let bin = ytdlp().ok_or(missing)?;
     let out = platform::command(bin)
         .args(["--no-update", "--no-warnings", "--ignore-config", "--socket-timeout", "15"])
         .args(args)
