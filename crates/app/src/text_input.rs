@@ -62,6 +62,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Password field: shows dots, never copies.
+    pub masked: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -78,6 +80,7 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            masked: false,
         }
     }
 
@@ -231,13 +234,13 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
             self.replace_text_in_range(None, "", window, cx)
         }
@@ -246,6 +249,16 @@ impl TextInput {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         cx.notify()
+    }
+
+    /// Byte offset in `content` → offset in the shaped (maybe masked) line.
+    fn display_index(&self, i: usize) -> usize {
+        if self.masked { self.content[..i.min(self.content.len())].chars().count() * MASK.len_utf8() } else { i }
+    }
+
+    /// Offset in the shaped line → byte offset in `content`.
+    fn content_index(&self, d: usize) -> usize {
+        if self.masked { self.content.char_indices().nth(d / MASK.len_utf8()).map_or(self.content.len(), |(b, _)| b) } else { d }
     }
 
     fn cursor_offset(&self) -> usize {
@@ -265,7 +278,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.content_index(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -393,8 +406,8 @@ impl EntityInputHandler for TextInput {
         let last_layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(bounds.left() + last_layout.x_for_index(self.display_index(range.start)), bounds.top()),
+            point(bounds.left() + last_layout.x_for_index(self.display_index(range.end)), bounds.bottom()),
         ))
     }
 
@@ -402,9 +415,11 @@ impl EntityInputHandler for TextInput {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
         let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
-        Some(self.offset_to_utf16(utf8_index))
+        Some(self.offset_to_utf16(self.content_index(utf8_index)))
     }
 }
+
+const MASK: char = '•';
 
 struct TextElement {
     input: Entity<TextInput>,
@@ -450,6 +465,8 @@ impl Element for TextElement {
         let style = window.text_style();
         let (display_text, text_color): (SharedString, Hsla) = if content.is_empty() {
             (input.placeholder.clone(), theme::rgb(theme::TEXT_FAINT))
+        } else if input.masked {
+            (MASK.to_string().repeat(content.chars().count()).into(), style.color)
         } else {
             (content.into(), style.color)
         };
@@ -472,15 +489,15 @@ impl Element for TextElement {
         };
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(display_text, font_size, &runs, None);
-        let cursor_pos = if input.content.is_empty() { px(0.) } else { line.x_for_index(cursor) };
+        let cursor_pos = if input.content.is_empty() { px(0.) } else { line.x_for_index(input.display_index(cursor)) };
         let (selection, cursor) = if selected_range.is_empty() {
             (None, Some(fill(Bounds::new(point(bounds.left() + cursor_pos, bounds.top()), size(px(1.5), bounds.bottom() - bounds.top())), theme::rgb(theme::ACCENT))))
         } else {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
+                        point(bounds.left() + line.x_for_index(input.display_index(selected_range.start)), bounds.top()),
+                        point(bounds.left() + line.x_for_index(input.display_index(selected_range.end)), bounds.bottom()),
                     ),
                     theme::rgb(theme::SELECTION),
                 )),

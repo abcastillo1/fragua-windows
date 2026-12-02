@@ -48,6 +48,8 @@ mod ports;
 #[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/power.rs")]
 mod power;
 mod quick_open;
+mod remote_picker;
+mod remote_project;
 mod search_panel;
 mod servers_panel;
 mod shell_env;
@@ -129,6 +131,10 @@ pub(crate) fn servers_mcp_config(project: &workspace_state::Project) -> Option<s
 fn main() {
     // git textconv for Office documents: print the file as text.
     let args: Vec<String> = std::env::args().collect();
+    // ssh started us as SSH_ASKPASS for a remote project's password (ssh_remote::askpass).
+    if std::env::var_os(ssh_remote::askpass::TOKEN_ENV).is_some() {
+        std::process::exit(ssh_remote::askpass::client_main());
+    }
     if args.get(1).map(|s| s.as_str()) == Some("--textconv") {
         match args.get(2).map(|p| office::to_text(std::path::Path::new(p))) {
             Some(Ok(t)) => print!("{t}"),
@@ -233,6 +239,7 @@ fn main() {
         editor_view::bind_keys(cx);
         search_panel::bind_keys(cx);
         quick_open::bind_keys(cx);
+        remote_picker::bind_keys(cx);
         diff_view::bind_keys(cx);
         // Fallback when no window handles Quit (e.g. no window open).
         cx.on_action(|_: &workspace::Quit, cx| cx.quit());
