@@ -915,15 +915,30 @@ impl Workspace {
         }
     }
 
+    /// SSH terminal whose shell lives in a tmux session on the server and that reconnects by
+    /// itself after a network change (DECISIONS.md D16).
     fn open_ssh(&mut self, server: &workspace_state::SshServer, window: &mut Window, cx: &mut Context<Self>) {
-        let args = ssh_remote::interactive_args(server);
+        let session = ssh_remote::session_name(&format!("{}-{}-{}", server.id, std::process::id(), self.next_terminal_id));
+        let args = ssh_remote::persistent_shell_args(server, &session);
         let label = server.name.clone();
         if let Some(view) = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), window, cx) {
+            let server = server.clone();
             view.update(cx, |t, cx| {
                 t.label = Some(format!("ssh · {label}"));
+                t.enable_reconnect(server, session);
                 cx.notify();
             });
         }
+    }
+
+    /// The user closed a terminal tab: an SSH tab's tmux session (and what runs in it) ends
+    /// too. A tab that ends by itself (`exit`, detaching tmux) keeps it.
+    fn close_terminal_by_user(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = view.read(cx).reconnect.as_ref() {
+            let (server, session) = (r.server.clone(), r.session.clone());
+            cx.background_executor().spawn(async move { ssh_remote::end_session(&server, &session) }).detach();
+        }
+        self.close_terminal_view(view, window, cx);
     }
 
     fn spawn_terminal(&mut self, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
@@ -3622,7 +3637,7 @@ impl Workspace {
 
     fn close_terminal(&mut self, _: &CloseTerminal, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.active_terminal().cloned() {
-            self.close_terminal_view(&view, window, cx);
+            self.close_terminal_by_user(&view, window, cx);
         }
     }
 
@@ -4467,7 +4482,7 @@ impl Workspace {
                     }))
                     .child(close_button(("close-term", ix), is_active).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        this.close_terminal_view(&tab_ref, w, cx)
+                        this.close_terminal_by_user(&tab_ref, w, cx)
                     }))),
             );
         }

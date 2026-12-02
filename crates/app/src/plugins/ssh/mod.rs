@@ -7,6 +7,8 @@ Servidores SSH por proyecto.
 
 - Agrega servidores en la vista **Servers** (usuario, host, puerto, llave).
 - Abre terminales SSH desde el menú **+** de las pestañas o desde el launcher (`ssh <nombre>`).
+- Las terminales SSH sobreviven a cortes de red: la sesión vive en `tmux` en el servidor
+  (lo que corre sigue corriendo) y la pestaña se reconecta sola cuando vuelve la conexión.
 - Explorador de archivos remoto (SFTP): abre, edita y guarda archivos del servidor.
 - Claude puede listar los servidores y ejecutar comandos con `list_servers` y `ssh_exec`."#;
 
