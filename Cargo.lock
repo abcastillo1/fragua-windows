@@ -1070,6 +1070,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude_chat"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "platform",
+ "serde_json",
+]
+
+[[package]]
 name = "claude_ide"
 version = "0.1.0"
 dependencies = [

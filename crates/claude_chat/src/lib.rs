@@ -1,0 +1,13 @@
+//! Claude Code as a chat (DECISIONS D18): its stream-json protocol, the transcript the chat
+//! page shows, and the process (local or over ssh). UI-agnostic; the page is `app/chat_view.rs`.
+
+pub mod protocol;
+pub mod session;
+pub mod transcript;
+
+pub use protocol::{Event, Image, claude_args};
+pub use session::Session;
+pub use transcript::{Item, Transcript};
+
+#[cfg(test)]
+mod tests;

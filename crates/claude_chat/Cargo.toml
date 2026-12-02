@@ -1,0 +1,11 @@
+[package]
+name = "claude_chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Claude Code over its stream-json protocol: events, transcript and the process, for the chat page."
+
+[dependencies]
+platform = { path = "../platform" }
+serde_json = "=1.0.154"
+futures.workspace = true
