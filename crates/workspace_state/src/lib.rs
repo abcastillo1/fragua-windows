@@ -32,8 +32,25 @@ pub struct WorkspaceState {
     /// Claude Code account new Claude terminals use (a slot name; absent = `~/.claude`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_account: Option<String>,
+    /// Last usage seen per Claude account (from its sessions' statusLine), shown after a restart.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub claude_usage: BTreeMap<String, ClaudeUsage>,
     pub window: Option<WindowGeometry>,
     pub projects: Vec<Project>,
+}
+
+/// A subscription window: used % and when it resets (unix secs).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct UsageWindow {
+    pub used: f32,
+    pub resets_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ClaudeUsage {
+    pub five_hour: Option<UsageWindow>,
+    pub seven_day: Option<UsageWindow>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]

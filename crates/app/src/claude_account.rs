@@ -1,24 +1,18 @@
 //! The Claude Code account Fragua's terminals start `claude` with: one for the whole app (like
 //! the theme), saved in `state.toml`. Slots and what they share: `claude_accounts` (DECISIONS D16).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use claude_accounts::{Account, Accounts, DEFAULT};
+use workspace_state::{ClaudeUsage, UsageWindow};
 
 static ACTIVE: Mutex<String> = Mutex::new(String::new());
 /// Accounts as last read from disk. Re-read only when something changes them (add, a login
 /// seen in a terminal), never on a timer: the board repaints every second (D8).
 static LIST: Mutex<Option<Vec<Account>>> = Mutex::new(None);
-/// Last usage seen per account, from the statusLine of its terminals.
-static USAGE: Mutex<Option<HashMap<String, Usage>>> = Mutex::new(None);
-
-/// Subscription windows: (used %, resets_at unix secs).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Usage {
-    pub five_hour: Option<(f32, i64)>,
-    pub seven_day: Option<(f32, i64)>,
-}
+/// Last usage seen per account, from the statusLine of its terminals (kept in `state.toml`).
+static USAGE: Mutex<BTreeMap<String, ClaudeUsage>> = Mutex::new(BTreeMap::new());
 
 pub fn accounts() -> &'static Accounts {
     static A: OnceLock<Accounts> = OnceLock::new();
@@ -78,19 +72,37 @@ pub fn add() -> std::io::Result<String> {
     Ok(name)
 }
 
-pub fn note_usage(account: &str, usage: Usage) {
+/// From `state.toml` at startup.
+pub fn load_usage(saved: BTreeMap<String, ClaudeUsage>) {
     if let Ok(mut u) = USAGE.lock() {
-        u.get_or_insert_with(HashMap::new).insert(account.to_string(), usage);
+        *u = saved;
     }
 }
 
-pub fn usage(account: &str) -> Option<Usage> {
-    USAGE.lock().ok().and_then(|u| u.as_ref()?.get(account).copied())
+/// Everything seen so far, for `state.toml`.
+pub fn saved_usage() -> BTreeMap<String, ClaudeUsage> {
+    USAGE.lock().map(|u| u.clone()).unwrap_or_default()
 }
 
-/// "5h 40% · week 12%" for the account menu; empty until one of its sessions reported.
+/// Windows as (used %, resets_at unix secs), straight from a statusLine.
+pub fn note_usage(account: &str, five_hour: Option<(f32, i64)>, seven_day: Option<(f32, i64)>) {
+    let w = |x: Option<(f32, i64)>| x.map(|(used, resets_at)| UsageWindow { used, resets_at });
+    if let Ok(mut u) = USAGE.lock() {
+        u.insert(account.to_string(), ClaudeUsage { five_hour: w(five_hour), seven_day: w(seven_day) });
+    }
+}
+
+/// Last usage seen for `account`; a window whose reset time has passed counts as 0 %.
+pub fn usage(account: &str) -> Option<ClaudeUsage> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let fresh = |w: Option<UsageWindow>| w.map(|w| if w.resets_at > 0 && w.resets_at <= now { UsageWindow { used: 0., resets_at: 0 } } else { w });
+    let u = USAGE.lock().ok()?.get(account).copied()?;
+    Some(ClaudeUsage { five_hour: fresh(u.five_hour), seven_day: fresh(u.seven_day) })
+}
+
+/// "5h 40% · week 12%" for the account menus; empty until one of its sessions reported.
 pub fn usage_hint(account: &str) -> String {
     let Some(u) = usage(account) else { return String::new() };
-    let part = |label: &str, w: Option<(f32, i64)>| w.map(|w| format!("{label} {:.0}%", w.0));
+    let part = |label: &str, w: Option<UsageWindow>| w.map(|w| format!("{label} {:.0}%", w.used));
     [part("5h", u.five_hour), part("week", u.seven_day)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }

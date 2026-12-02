@@ -333,7 +333,7 @@ impl TerminalView {
             return;
         }
         let (five, week) = (st.five_hour.map(|w| w.0), st.seven_day.map(|w| w.0));
-        crate::claude_account::note_usage(&self.claude_account, crate::claude_account::Usage { five_hour: st.five_hour, seven_day: st.seven_day });
+        crate::claude_account::note_usage(&self.claude_account, st.five_hour, st.seven_day);
         // A session reporting usage is logged in: pick up a login done in this terminal.
         if !crate::claude_account::is_logged_in(&self.claude_account) {
             crate::claude_account::refresh();

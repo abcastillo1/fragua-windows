@@ -205,6 +205,10 @@ impl Workspace {
     }
 
     pub(crate) fn render_claude_board(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Just opened (no tick yet): pick up sessions saved since last time.
+        if self.board_tick.is_none() {
+            self.reload_claude_history(cx);
+        }
         self.ensure_board_tick(cx);
         let rows = self.board_rows(window, cx);
         let count = |s: ClaudeState| rows.iter().filter(|r| r.activity.state == Some(s)).count();
@@ -228,7 +232,7 @@ impl Workspace {
             .pb(px(8.))
             .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("CLAUDE SESSIONS"))
             .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(summary.join(" · ")));
-        let mut list = div().id("claude-board").flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(16.)).flex_1().min_h_0().overflow_y_scroll();
+        let mut list = div().flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(8.));
         if rows.is_empty() {
             list = list.child(
                 div()
@@ -243,97 +247,129 @@ impl Workspace {
         for (i, r) in rows.into_iter().enumerate() {
             list = list.child(self.render_session_card(i, r, now, cx));
         }
-        div().flex().flex_col().size_full().child(self.render_claude_accounts(cx)).child(header).child(list).into_any_element()
+        let accounts = self.render_claude_accounts(cx);
+        let history = self.render_claude_history(cx);
+        div().id("claude-board").flex().flex_col().size_full().overflow_y_scroll().child(accounts).child(header).child(list).child(history).into_any_element()
     }
 
-    /// Claude accounts (D16): login, last usage seen, which one new terminals use.
+    /// Account & usage (D16): the active account with its last seen usage; the others fold
+    /// out under it.
     fn render_claude_accounts(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let active = crate::claude_account::active();
-        let button = |id: SharedString, label: &'static str, primary: bool| {
+        let list = crate::claude_account::list();
+        let label = |a: &claude_accounts::Account| a.email.clone().unwrap_or_else(|| a.name.clone());
+        let me = list.iter().find(|a| a.name == active).map(label).unwrap_or_else(|| active.clone());
+        let open = self.claude_accounts_open;
+        let mut col = div().flex().flex_col().flex_none().gap(px(8.)).px(px(14.)).pt(px(6.)).pb(px(14.)).child(section_title("CUENTA Y USO")).child(
             div()
-                .id(id)
-                .flex_none()
-                .px(px(8.))
-                .h(px(22.))
+                .id("claude-acc-me")
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .gap(px(6.))
                 .cursor_pointer()
-                .text_size(px(11.))
-                .border_1()
-                .border_color(theme::rgb(if primary { theme::ACCENT } else { theme::BORDER }))
-                .text_color(theme::rgb(if primary { theme::ACCENT } else { theme::TEXT_MUTED }))
-                .hover(|s| s.bg(theme::rgb(theme::HOVER)).text_color(theme::rgb(theme::TEXT)))
-                .child(label)
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(14.))
-            .pt(px(6.))
-            .pb(px(8.))
-            .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("CUENTAS DE CLAUDE"))
-            .child(button("claude-acc-add".into(), "+ Agregar", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                .text_size(px(12.5))
+                .text_color(theme::rgb(theme::TEXT))
+                .hover(|s| s.text_color(theme::rgb(theme::ACCENT)))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(me))
+                .child(gpui::svg().path("icons/chevron-down.svg").size(px(9.)).text_color(theme::rgb(theme::TEXT_FAINT)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.claude_accounts_open = !this.claude_accounts_open;
+                    if this.claude_accounts_open {
+                        crate::claude_account::refresh();
+                    }
+                    cx.notify();
+                })),
+        );
+        if open {
+            let mut menu = div().flex().flex_col().py(px(2.)).rounded(px(6.)).border_1().border_color(theme::rgb(theme::BORDER));
+            for acc in list.iter().filter(|a| a.name != active) {
+                let name = acc.name.clone();
+                let hint = if acc.logged_in { crate::claude_account::usage_hint(&acc.name) } else { "iniciar sesión".into() };
+                menu = menu.child(menu_row(SharedString::from(format!("claude-acc-{}", acc.name)), label(acc), hint).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.claude_accounts_open = false;
+                    if crate::claude_account::is_logged_in(&name) {
+                        this.use_claude_account(&name, cx);
+                    } else {
+                        let cwd = this.active_project().and_then(|p| p.default_cwd());
+                        this.login_claude_account(&name, cwd, None, window, cx);
+                    }
+                })));
+            }
+            menu = menu.child(menu_row("claude-acc-add".into(), "+ Agregar cuenta".into(), String::new()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.claude_accounts_open = false;
                 let cwd = this.active_project().and_then(|p| p.default_cwd());
                 this.new_claude_account(cwd, None, window, cx);
             })));
-        let mut list = div().flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(14.));
-        for acc in crate::claude_account::list() {
-            let is_active = acc.name == active;
-            let name = acc.name.clone();
-            let action = if is_active {
-                div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::ACCENT)).child("En uso").into_any_element()
-            } else if acc.logged_in {
-                button(SharedString::from(format!("claude-acc-use-{name}")), "Usar", true)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.use_claude_account(&name, cx)))
-                    .into_any_element()
-            } else {
-                button(SharedString::from(format!("claude-acc-login-{name}")), "Iniciar sesión", true)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        let cwd = this.active_project().and_then(|p| p.default_cwd());
-                        this.login_claude_account(&name, cwd, None, window, cx);
-                    }))
-                    .into_any_element()
-            };
-            let usage = crate::claude_account::usage(&acc.name);
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p(px(10.))
-                .rounded(px(8.))
-                .bg(theme::rgb(theme::EDITOR_BG))
-                .border_1()
-                .border_color(theme::rgb(if is_active { theme::ACCENT } else { theme::BORDER }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::rgb(if acc.logged_in { 0x98c379 } else { 0x5c6370 })))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(acc.name.clone()))
-                        .child(action),
-                )
-                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(match &acc.email {
-                    Some(e) => e.clone(),
-                    None if acc.logged_in => "Sesión iniciada".into(),
-                    None => "Sin sesión iniciada".into(),
-                }));
-            card = match usage.filter(|u| u.five_hour.is_some() || u.seven_day.is_some()) {
-                Some(u) => card.when_some(u.five_hour, |d, w| d.child(usage_row("Sesión (5h)", w))).when_some(u.seven_day, |d, w| d.child(usage_row("Semanal (7 días)", w))),
-                None if acc.logged_in => card.child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("El uso aparece al usar Claude con esta cuenta.")),
-                None => card,
-            };
-            list = list.child(card);
+            col = col.child(menu);
         }
-        div().flex().flex_col().flex_none().child(header).child(list).into_any_element()
+        let usage = crate::claude_account::usage(&active).unwrap_or_default();
+        col = col.child(usage_row("Sesión (5h)", usage.five_hour)).child(usage_row("Semanal (7 días)", usage.seven_day));
+        col.into_any_element()
+    }
+
+    /// Saved sessions of every project, newest first; a click resumes one in a new terminal.
+    fn render_claude_history(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut col = div().flex().flex_col().flex_none().px(px(14.)).pt(px(10.)).pb(px(16.)).child(div().pb(px(6.)).child(section_title("HISTORIAL")));
+        if self.claude_history.is_empty() {
+            col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if self.claude_history_task.is_some() { "Cargando…" } else { "Sin sesiones guardadas." }));
+        }
+        for (i, s) in self.claude_history.iter().enumerate() {
+            let (id, cwd) = (s.info.id.clone(), s.cwd.clone());
+            col = col.child(
+                div()
+                    .id(("claude-hist", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(26.))
+                    .px(px(6.))
+                    .mx(px(-6.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(s.info.title.clone()))
+                    .child(div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(crate::claude_sessions::ago(s.info.modified)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_claude_session(cwd.clone(), id.clone(), window, cx))),
+            );
+        }
+        col.into_any_element()
+    }
+
+    /// Re-read the history in the background (on opening the board, not on a timer).
+    pub(crate) fn reload_claude_history(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async { crate::claude_sessions::recent_sessions(30) });
+        self.claude_history_task = Some(cx.spawn(async move |this, cx| {
+            let list = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.claude_history = list;
+                this.claude_history_task = None;
+                cx.notify();
+            });
+        }));
     }
 }
 
-/// "Sesión (5h)  21%", a bar, and when the window resets.
-fn usage_row(label: &'static str, (pct, resets_at): (f32, i64)) -> gpui::Div {
-    let pct = pct.clamp(0., 100.);
+fn section_title(text: &'static str) -> gpui::Div {
+    div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child(text)
+}
+
+fn menu_row(id: SharedString, label: String, hint: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(26.))
+        .px(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(label))
+        .child(div().flex_none().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(hint))
+}
+
+/// "Sesión (5h)  21%", a bar, and when it resets. No data yet: an empty bar and "—".
+fn usage_row(label: &'static str, w: Option<workspace_state::UsageWindow>) -> gpui::Div {
+    let pct = w.map(|w| w.used.clamp(0., 100.)).unwrap_or(0.);
     let color = if pct >= 90. { 0xe06c75 } else if pct >= 70. { 0xe5c07b } else { theme::INFO };
     div()
         .flex()
@@ -342,12 +378,15 @@ fn usage_row(label: &'static str, (pct, resets_at): (f32, i64)) -> gpui::Div {
         .child(
             div()
                 .flex()
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .child(div().flex_1().text_color(theme::rgb(theme::TEXT_MUTED)).child(label))
-                .child(div().font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT)).child(format!("{pct:.0}%"))),
+                .child(div().font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT)).child(match w {
+                    Some(_) => format!("{pct:.0}%"),
+                    None => "—".into(),
+                })),
         )
         .child(div().w_full().h(px(4.)).rounded_full().bg(theme::rgb(0x2e3138)).child(div().h_full().rounded_full().w(gpui::relative(pct / 100.)).bg(theme::rgb(color))))
-        .when(resets_at > 0, |d| d.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("Se reinicia en {}", crate::terminal_view::resets_in(resets_at)))))
+        .when_some(w.map(|w| w.resets_at).filter(|t| *t > 0), |d, t| d.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("Se reinicia en {}", crate::terminal_view::resets_in(t)))))
 }
 
 impl Workspace {
