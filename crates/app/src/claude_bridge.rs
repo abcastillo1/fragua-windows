@@ -146,6 +146,8 @@ impl Workspace {
             }
             env.push(("CLAUDE_CODE_PLUGIN_DIRS".into(), dirs));
         }
+        // The app's Claude account (D16); the default one is plain `~/.claude`.
+        env.extend(crate::claude_account::env());
         env
     }
 

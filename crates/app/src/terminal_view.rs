@@ -47,6 +47,12 @@ pub enum TerminalViewEvent {
     AttentionCleared,
     /// ⌘-click on a file path in the output.
     OpenPath { path: PathBuf, line: Option<usize>, column: Option<usize> },
+    /// Make this the app's Claude account and move this terminal's session to it.
+    ContinueOnAccount(String),
+    /// Create a Claude account slot and start `claude` in it (it asks to log in).
+    AddClaudeAccount,
+    /// This terminal's account just spent a usage window; `next` is the account to offer.
+    ClaudeLimitReached { next: String },
 }
 
 /// What Claude Code's statusLine reports for the session in this terminal.
@@ -126,6 +132,7 @@ enum ClaudeMenu {
     Model,
     Effort,
     History(Vec<crate::claude_sessions::SessionInfo>),
+    Account(Vec<claude_accounts::Account>),
 }
 
 const MODELS: &[(&str, &str)] = &[("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5.5", "claude-sonnet-5-5"), ("Haiku 5.5", "claude-haiku-5-5"), ("Fable 5.2", "claude-fable-5-2")];
@@ -176,6 +183,10 @@ pub struct TerminalView {
     /// Set when this tab runs a project dev script (Servers → Dev servers).
     pub dev_dir: Option<PathBuf>,
     pub claude_status: Option<ClaudeStatus>,
+    /// Claude account this terminal's shell was started with (its `CLAUDE_CONFIG_DIR`).
+    pub claude_account: String,
+    /// Account offered after this terminal's account hit its usage limit.
+    limit_next: Option<String>,
     /// What Claude is doing here (hook events), for the sessions board.
     pub activity: crate::claude_board::ClaudeActivity,
     claude_menu: Option<ClaudeMenu>,
@@ -269,6 +280,8 @@ impl TerminalView {
             attention: None,
             dev_dir: None,
             claude_status: None,
+            claude_account: crate::claude_account::active(),
+            limit_next: None,
             activity: Default::default(),
             claude_menu: None,
             picking: false,
@@ -316,10 +329,29 @@ impl TerminalView {
     }
 
     pub fn set_claude_status(&mut self, st: ClaudeStatus, cx: &mut Context<Self>) {
-        if self.claude_status.as_ref() != Some(&st) {
-            self.claude_status = Some(st);
-            cx.notify();
+        if self.claude_status.as_ref() == Some(&st) {
+            return;
         }
+        let (five, week) = (st.five_hour.map(|w| w.0), st.seven_day.map(|w| w.0));
+        crate::claude_account::note_usage(&self.claude_account, five, week);
+        // Offered once per spent window; a new window (reset) clears it.
+        if !claude_accounts::limit_reached(&[five, week]) {
+            self.limit_next = None;
+        } else if self.limit_next.is_none() {
+            let list = crate::claude_account::list();
+            if let Some(next) = claude_accounts::next_account(&list, &self.claude_account) {
+                self.limit_next = Some(next.name.clone());
+                cx.emit(TerminalViewEvent::ClaudeLimitReached { next: next.name.clone() });
+            }
+        }
+        self.claude_status = Some(st);
+        cx.notify();
+    }
+
+    fn pick_account(&mut self, event: TerminalViewEvent, cx: &mut Context<Self>) {
+        self.claude_menu = None;
+        cx.emit(event);
+        cx.notify();
     }
 
     fn claude_command(&mut self, cmd: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -470,6 +502,10 @@ impl TerminalView {
                 cx.stop_propagation();
                 this.toggle_menu(ClaudeMenu::Effort, cx)
             })))
+            .child(chip("claude-account", self.claude_account.clone(), matches!(menu, Some(ClaudeMenu::Account(_)))).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_menu(ClaudeMenu::Account(crate::claude_account::list()), cx)
+            })))
             .child(
                 div()
                     .id("brave-inspect")
@@ -493,6 +529,28 @@ impl TerminalView {
                     })),
             )
             .child(div().flex_1())
+            .when_some(self.limit_next.clone(), |d, next| {
+                d.child(
+                    div()
+                        .id("claude-limit")
+                        .flex()
+                        .items_center()
+                        .px(px(7.))
+                        .h(px(20.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(theme::rgb(theme::ACCENT))
+                        .bg(theme::rgb(theme::BRAND_TINT))
+                        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                        .tooltip(move |_, cx| cx.new(|_| crate::git_panel::Tooltip("Restart this session on the other account (claude --resume)")).into())
+                        .child(format!("Limit reached · continue on {next}"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.pick_account(TerminalViewEvent::ContinueOnAccount(next.clone()), cx)
+                        })),
+                )
+            })
             .when_some(st.five_hour, |d, w| d.child(usage_meter("rl-5h", "5h", w)))
             .when_some(st.seven_day, |d, w| d.child(usage_meter("rl-7d", "week", w)))
             .into_any_element()
@@ -561,6 +619,27 @@ impl TerminalView {
                     let hint = format!("{} · {} msg", crate::claude_sessions::ago(sess.modified), sess.user_messages);
                     p = p.child(item(SharedString::from(format!("s-{}", sess.id)), sess.title.clone(), hint, active).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.claude_command(cmd.clone(), w, cx))));
                 }
+                p.into_any_element()
+            }
+            ClaudeMenu::Account(list) => {
+                let mut p = panel().bottom(px(32.)).left(px(200.)).w(px(340.));
+                p = p.child(div().px(px(8.)).pt(px(4.)).pb(px(2.)).text_size(px(10.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("CLAUDE ACCOUNT · CONTINUES THIS SESSION"));
+                for acc in list {
+                    let label = match &acc.email {
+                        Some(e) => format!("{} · {e}", acc.name),
+                        None if acc.logged_in => acc.name.clone(),
+                        None => format!("{} · not logged in", acc.name),
+                    };
+                    let hint = crate::claude_account::usage_hint(&acc.name);
+                    let active = acc.name == self.claude_account;
+                    let name = acc.name.clone();
+                    p = p.child(item(SharedString::from(format!("a-{}", acc.name)), label, hint, active).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if name != this.claude_account {
+                            this.pick_account(TerminalViewEvent::ContinueOnAccount(name.clone()), cx)
+                        }
+                    })));
+                }
+                p = p.child(item("a-add".into(), "Add account…".into(), "logs in once".into(), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_account(TerminalViewEvent::AddClaudeAccount, cx))));
                 p.into_any_element()
             }
         })

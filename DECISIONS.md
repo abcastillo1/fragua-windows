@@ -103,6 +103,23 @@ Fragua runs, and Brave tab ids overflow AppleScript integers, so tabs are matche
 as text. Moving a host from /etc/hosts to Brave releases it from the hosts file at once (it stays
 blocked); Brave lists have no 24 h removal delay.
 
+## D16 — Claude accounts as `CLAUDE_CONFIG_DIR` slots
+Switching accounts by `/logout` + `/login` every time one runs out of usage is slow. A slot is
+a `CLAUDE_CONFIG_DIR` of its own under `<state dir>/claude-accounts/<name>/` (crate
+`claude_accounts`), so each keeps its own login: `.credentials.json` / the Keychain entry and
+`.claude.json`. Fragua never reads or copies credentials; the account menu only reads
+`oauthAccount.emailAddress`. Everything else is linked to `~/.claude`: `projects/` (history, so
+`claude --resume <id>` continues a conversation on another account), `ide/` (Fragua's lockfile),
+plugins, skills, agents, commands, file-history, `settings.json` and `CLAUDE.md`. Links are
+symlinks on Unix; on Windows folders are junctions and files hard links, because symlinks need
+admin rights or Developer Mode there. A program that replaces a linked file instead of writing
+it in place splits it from `~/.claude` again. The slot `default` is plain `~/.claude`.
+The active account is global to the app (like the theme), saved in `state.toml`, and injected
+into every terminal Fragua starts. A running shell keeps the account it started with. When a
+session's statusLine reports a spent window (5 h or week at 100 %), its bar offers to continue
+on the next logged-in account. That closes the tab and resumes the session in a new one; it
+only happens on its own with `claude_auto_switch = true` in `settings.toml`.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

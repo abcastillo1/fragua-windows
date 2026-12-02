@@ -16,6 +16,7 @@ mod pdf_view;
 mod pptx_view;
 mod brave;
 mod calc;
+mod claude_account;
 mod claude_board;
 mod claude_bridge;
 mod claude_sessions;
@@ -328,6 +329,7 @@ fn main() {
         let store = StateStore::default_location();
         let state = store.load();
         theme::set_light(state.light_theme);
+        claude_account::set_active(state.claude_account.as_deref().unwrap_or(claude_accounts::DEFAULT));
         let bounds = state
             .window
             .filter(|w| w.width >= 400. && w.height >= 300.)

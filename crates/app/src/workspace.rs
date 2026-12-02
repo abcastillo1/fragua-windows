@@ -778,6 +778,41 @@ impl Workspace {
         }
     }
 
+    /// Make `name` the app's Claude account (new Claude terminals start on it) and move this
+    /// terminal's running session there: the tab is closed (its process tree with it) and a new
+    /// one runs `claude --resume <id>` in the session's folder. History is shared between
+    /// accounts, so the conversation continues where it was.
+    fn continue_on_account(&mut self, view: &Entity<TerminalView>, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::claude_account::set_active(name);
+        let t = view.read(cx);
+        let session = t.claude_status.as_ref().filter(|s| t.is_claude_running() && !s.session_id.is_empty()).map(|s| (s.session_id.clone(), s.cwd.clone()));
+        let (cwd, repository) = (session.as_ref().and_then(|s| s.1.clone()).or_else(|| t.current_cwd()), t.repository.clone());
+        if let Some((id, _)) = session {
+            self.close_terminal_view(view, window, cx);
+            self.open_claude_resume(cwd, repository, Some(id), window, cx);
+        }
+        self.persist(cx);
+        // Every window's Claude bars show the new account.
+        cx.defer(|cx| cx.refresh_windows());
+    }
+
+    /// New account slot, made active, with `claude` started in it (first run asks to log in).
+    fn add_claude_account(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        match crate::claude_account::add() {
+            Ok(name) => {
+                crate::claude_account::set_active(&name);
+                let t = view.read(cx);
+                let (cwd, repository) = (t.current_cwd(), t.repository.clone());
+                self.open_claude(cwd, repository, window, cx);
+                self.persist(cx);
+            }
+            Err(e) => {
+                self.error = Some(format!("Could not add a Claude account: {e}").into());
+                cx.notify();
+            }
+        }
+    }
+
     /// "Pedir a Claude…" on a WhatsApp chat: gather the chat (and its linked project) in the
     /// background, then open a Claude Code terminal with it and the instruction.
     pub(crate) fn ask_claude_about_chat(&mut self, jid: &str, instruction: &str, cx: &mut Context<Self>) {
@@ -927,6 +962,14 @@ impl Workspace {
                     this.close_terminal_view(view, window, cx);
                 } else {
                     cx.notify();
+                }
+            }
+            TerminalViewEvent::ContinueOnAccount(name) => this.continue_on_account(view, name, window, cx),
+            TerminalViewEvent::AddClaudeAccount => this.add_claude_account(view, window, cx),
+            TerminalViewEvent::ClaudeLimitReached { next } => {
+                // Off by default: the bar offers it and the user decides.
+                if this.settings.claude_auto_switch {
+                    this.continue_on_account(view, next, window, cx);
                 }
             }
         });
@@ -3523,6 +3566,7 @@ impl Workspace {
         self.state.terminal_panel_width = Some(self.terminal_width);
         self.state.font_size = Some(self.font_size);
         self.state.light_theme = theme::is_light();
+        self.state.claude_account = Some(crate::claude_account::active()).filter(|a| a != claude_accounts::DEFAULT);
         // Merge with what other windows saved since our last sync.
         let disk = self.store.load();
         let merged = merge_projects(&self.synced, &self.state.projects, disk.projects);
