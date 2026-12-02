@@ -973,7 +973,11 @@ impl WindowsWindowInner {
                 first_mouse: false,
             });
             let result = func(input);
-            let handled = !result.propagate || result.default_prevented;
+            // On a drag area (HTCAPTION) a focusable ancestor taking focus calls
+            // prevent_default; that must not cancel the native window move, or the window can't
+            // be dragged. Only an explicit stop_propagation keeps the press for the app.
+            let on_caption = wparam.0 as u32 == HTCAPTION;
+            let handled = !result.propagate || (result.default_prevented && !on_caption);
             self.state.borrow_mut().callbacks.input = Some(func);
 
             if handled {
