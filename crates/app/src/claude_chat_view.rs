@@ -114,6 +114,9 @@ pub struct ClaudeChat {
     composer: Entity<TextArea>,
     attachments: Vec<Attachment>,
     menu: Option<Menu>,
+    /// The menu a click outside just closed: that click landing on its own button must not
+    /// open it again.
+    closed_by_click: Option<(Menu, std::time::Instant)>,
     /// Tool rows unfolded by the user (item index).
     open_tools: HashSet<usize>,
     scroll: ScrollHandle,
@@ -200,6 +203,7 @@ impl ClaudeChat {
             composer,
             attachments: Vec::new(),
             menu: None,
+            closed_by_click: None,
             open_tools: HashSet::new(),
             scroll: ScrollHandle::new(),
             stick: true,
@@ -562,6 +566,15 @@ impl ClaudeChat {
     /// The `/` button: start a command in the composer, or take the `/` back out.
     fn slash_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).content.clone();
+        // The press on this button already closed the list (click outside): that's the toggle.
+        let just_closed = self.closed_by_click.take().is_some_and(|(m, at)| m == Menu::Slash && at.elapsed() < std::time::Duration::from_millis(400));
+        if just_closed {
+            if text == "/" {
+                self.composer.update(cx, |c, cx| c.set_text("", cx));
+            }
+            window.focus(&self.composer.focus_handle(cx));
+            return;
+        }
         if self.menu == Some(Menu::Slash) {
             if text == "/" {
                 self.composer.update(cx, |c, cx| c.set_text("", cx));
@@ -620,6 +633,9 @@ impl ClaudeChat {
     }
 
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
+        if self.menu.is_none() && self.closed_by_click.take().is_some_and(|(c, at)| c == m && at.elapsed() < std::time::Duration::from_millis(400)) {
+            return;
+        }
         self.set_menu(if self.menu == Some(m) { None } else { Some(m) }, cx);
     }
 
@@ -707,11 +723,13 @@ impl ClaudeChat {
     }
 
     fn render_menu(&self, menu: Menu, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Above the box, as wide as it (like the VS Code extension): the text stays visible.
         let mut p = div()
             .absolute()
-            .bottom(px(46.))
-            .left(px(8.))
-            .w(px(320.))
+            .bottom(gpui::relative(1.))
+            .mb(px(6.))
+            .left_0()
+            .right_0()
             .max_h(px(320.))
             .id("chat-menu")
             .overflow_y_scroll()
@@ -723,7 +741,14 @@ impl ClaudeChat {
             .border_1()
             .border_color(theme::rgb(0x33363d))
             .shadow_lg()
-            .occlude();
+            .occlude()
+            // A click anywhere else closes it.
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.menu == Some(menu) {
+                    this.closed_by_click = Some((menu, std::time::Instant::now()));
+                    this.close_menu(cx);
+                }
+            }));
         let header = |t: &'static str| div().px(px(10.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(t);
         match menu {
             Menu::Actions => {
@@ -737,7 +762,7 @@ impl ClaudeChat {
                     .child(menu_item("m-mode", "Modo de permisos…", mode_label(&self.permission_mode), false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_menu(Menu::Mode, cx))));
             }
             Menu::Slash => {
-                p = p.w(px(460.)).track_scroll(&self.menu_scroll).child(header("Comandos"));
+                p = p.track_scroll(&self.menu_scroll).child(header("Comandos"));
                 let rows: Vec<(String, gpui::Stateful<gpui::Div>)> = self.slash_matches(cx).into_iter().enumerate().map(|(i, c)| (c.name.clone(), slash_item(i, c, i == self.slash_sel))).collect();
                 if rows.is_empty() {
                     let msg = if self.commands.is_empty() {
@@ -752,7 +777,7 @@ impl ClaudeChat {
                 }
             }
             Menu::Model => {
-                p = p.w(px(380.)).child(header("Modelo"));
+                p = p.child(header("Modelo"));
                 if self.models.is_empty() {
                     for (label, id) in MODELS {
                         let active = self.model.as_deref() == Some(*id) || (self.model.is_none() && self.transcript.model.contains(id));

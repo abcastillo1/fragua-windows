@@ -15,7 +15,7 @@ use crate::theme;
 
 actions!(
     text_area,
-    [Backspace, Delete, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, SelectAll, Home, End, Paste, Cut, Copy, Newline, ForceNewline, Submit, Cancel, DeleteWordLeft, DeleteWordRight, WordLeft, WordRight, SelectWordLeft, SelectWordRight, SelectHome, SelectEnd]
+    [Backspace, Delete, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, SelectAll, Home, End, Paste, Cut, Copy, Newline, ForceNewline, Submit, Cancel, DeleteWordLeft, DeleteWordRight, WordLeft, WordRight, SelectWordLeft, SelectWordRight, SelectHome, SelectEnd, AcceptSuggestion]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -50,6 +50,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(&crate::keys::k("alt-enter"), ForceNewline, c),
         KeyBinding::new(&crate::keys::k("cmd-enter"), Submit, c),
         KeyBinding::new(&crate::keys::k("escape"), Cancel, c),
+        KeyBinding::new("tab", AcceptSuggestion, c),
     ]);
 }
 
@@ -404,6 +405,15 @@ impl Render for TextArea {
                 this.replace(r, "\n", cx);
             }))
             .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(TextAreaEvent::Submit)))
+            // Tab picks the highlighted entry of the owner's list (slash commands); otherwise
+            // it does what it did before (moves focus).
+            .on_action(cx.listener(|this, _: &AcceptSuggestion, _, cx| {
+                if this.popup {
+                    cx.emit(TextAreaEvent::Submit);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(TextAreaEvent::Cancel)))
             .on_mouse_down(
                 MouseButton::Left,
