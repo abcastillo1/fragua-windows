@@ -53,6 +53,8 @@ pub enum StartupTerminals {
     Claude,
     /// Only a shell.
     Shell,
+    /// A Claude chat page (D18) instead of terminals; saved terminal tabs still come back.
+    Chat,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -333,7 +335,8 @@ mod tests {
         assert_eq!(s.startup_terminals, StartupTerminals::Both);
         let c: Settings = toml::from_str("startup_terminals = \"claude\"").unwrap();
         assert_eq!(c.startup_terminals, StartupTerminals::Claude);
-        assert!(toml::from_str::<Settings>("startup_terminals = \"chat\"").is_err());
+        assert_eq!(toml::from_str::<Settings>("startup_terminals = \"chat\"").unwrap().startup_terminals, StartupTerminals::Chat);
+        assert!(toml::from_str::<Settings>("startup_terminals = \"tui\"").is_err());
         let s = Settings { blocked_websites: vec!["https://Example.com/x".into(), "www.a.io".into(), "bad host".into(), "nodot".into()], ..Default::default() };
         assert_eq!(s.blocked_hosts(), vec!["example.com", "www.a.io", "www.example.com"]);
     }

@@ -710,11 +710,15 @@ impl Workspace {
             }
             // Which tabs a project gets and which is in front: settings.toml `startup_terminals`.
             let startup = self.settings.startup_terminals;
-            if !has_shell && startup != StartupTerminals::Claude {
-                self.open_terminal(default_cwd.clone(), None, window, cx);
-            }
-            if !has_claude && startup != StartupTerminals::Shell {
-                self.open_claude(default_cwd, None, window, cx);
+            if startup == StartupTerminals::Chat {
+                self.new_claude_chat(window, cx);
+            } else {
+                if !has_shell && startup != StartupTerminals::Claude {
+                    self.open_terminal(default_cwd.clone(), None, window, cx);
+                }
+                if !has_claude && startup != StartupTerminals::Shell {
+                    self.open_claude(default_cwd, None, window, cx);
+                }
             }
             if let Some(tabs) = self.terminals.get_mut(&key) {
                 let claude_tab = tabs.tabs.iter().position(|t| t.read(cx).label.as_deref() == Some("Claude"));
