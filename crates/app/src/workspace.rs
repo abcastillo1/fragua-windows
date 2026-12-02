@@ -837,6 +837,12 @@ impl Workspace {
 
     /// A new chat in the active project's folder.
     pub(crate) fn new_claude_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Remote project: Claude runs on the server, in the project folder (D18).
+        if let Some((_, root)) = self.active_remote() {
+            let target = crate::claude_chat_view::Target::Remote { server: root.server, dir: root.path };
+            self.open_claude_chat(target, None, window, cx);
+            return;
+        }
         let cwd = self.active_project().and_then(|p| p.default_cwd()).unwrap_or_else(platform::home_dir);
         self.open_claude_chat(crate::claude_chat_view::Target::Local { cwd }, None, window, cx);
     }
