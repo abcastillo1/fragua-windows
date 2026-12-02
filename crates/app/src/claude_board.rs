@@ -243,8 +243,114 @@ impl Workspace {
         for (i, r) in rows.into_iter().enumerate() {
             list = list.child(self.render_session_card(i, r, now, cx));
         }
-        div().flex().flex_col().size_full().child(header).child(list).into_any_element()
+        div().flex().flex_col().size_full().child(self.render_claude_accounts(cx)).child(header).child(list).into_any_element()
     }
+
+    /// Claude accounts (D16): login, last usage seen, which one new terminals use.
+    fn render_claude_accounts(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let active = crate::claude_account::active();
+        let button = |id: SharedString, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(8.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_size(px(11.))
+                .border_1()
+                .border_color(theme::rgb(if primary { theme::ACCENT } else { theme::BORDER }))
+                .text_color(theme::rgb(if primary { theme::ACCENT } else { theme::TEXT_MUTED }))
+                .hover(|s| s.bg(theme::rgb(theme::HOVER)).text_color(theme::rgb(theme::TEXT)))
+                .child(label)
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .pt(px(6.))
+            .pb(px(8.))
+            .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("CUENTAS DE CLAUDE"))
+            .child(button("claude-acc-add".into(), "+ Agregar", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let cwd = this.active_project().and_then(|p| p.default_cwd());
+                this.new_claude_account(cwd, None, window, cx);
+            })));
+        let mut list = div().flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(14.));
+        for acc in crate::claude_account::list() {
+            let is_active = acc.name == active;
+            let name = acc.name.clone();
+            let action = if is_active {
+                div().flex_none().text_size(px(11.)).text_color(theme::rgb(theme::ACCENT)).child("En uso").into_any_element()
+            } else if acc.logged_in {
+                button(SharedString::from(format!("claude-acc-use-{name}")), "Usar", true)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.use_claude_account(&name, cx)))
+                    .into_any_element()
+            } else {
+                button(SharedString::from(format!("claude-acc-login-{name}")), "Iniciar sesión", true)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let cwd = this.active_project().and_then(|p| p.default_cwd());
+                        this.login_claude_account(&name, cwd, None, window, cx);
+                    }))
+                    .into_any_element()
+            };
+            let usage = crate::claude_account::usage(&acc.name);
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(10.))
+                .rounded(px(8.))
+                .bg(theme::rgb(theme::EDITOR_BG))
+                .border_1()
+                .border_color(theme::rgb(if is_active { theme::ACCENT } else { theme::BORDER }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::rgb(if acc.logged_in { 0x98c379 } else { 0x5c6370 })))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(acc.name.clone()))
+                        .child(action),
+                )
+                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(match &acc.email {
+                    Some(e) => e.clone(),
+                    None if acc.logged_in => "Sesión iniciada".into(),
+                    None => "Sin sesión iniciada".into(),
+                }));
+            card = match usage.filter(|u| u.five_hour.is_some() || u.seven_day.is_some()) {
+                Some(u) => card.when_some(u.five_hour, |d, w| d.child(usage_row("Sesión (5h)", w))).when_some(u.seven_day, |d, w| d.child(usage_row("Semanal (7 días)", w))),
+                None if acc.logged_in => card.child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("El uso aparece al usar Claude con esta cuenta.")),
+                None => card,
+            };
+            list = list.child(card);
+        }
+        div().flex().flex_col().flex_none().child(header).child(list).into_any_element()
+    }
+}
+
+/// "Sesión (5h)  21%", a bar, and when the window resets.
+fn usage_row(label: &'static str, (pct, resets_at): (f32, i64)) -> gpui::Div {
+    let pct = pct.clamp(0., 100.);
+    let color = if pct >= 90. { 0xe06c75 } else if pct >= 70. { 0xe5c07b } else { theme::INFO };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            div()
+                .flex()
+                .text_size(px(11.5))
+                .child(div().flex_1().text_color(theme::rgb(theme::TEXT_MUTED)).child(label))
+                .child(div().font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT)).child(format!("{pct:.0}%"))),
+        )
+        .child(div().w_full().h(px(4.)).rounded_full().bg(theme::rgb(0x2e3138)).child(div().h_full().rounded_full().w(gpui::relative(pct / 100.)).bg(theme::rgb(color))))
+        .when(resets_at > 0, |d| d.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("Se reinicia en {}", crate::terminal_view::resets_in(resets_at)))))
+}
+
+impl Workspace {
 
     fn render_session_card(&self, i: usize, r: Row, now: Instant, cx: &mut Context<Self>) -> gpui::AnyElement {
         let a = &r.activity;

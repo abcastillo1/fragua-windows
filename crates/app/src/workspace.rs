@@ -783,7 +783,7 @@ impl Workspace {
     /// one runs `claude --resume <id>` in the session's folder. History is shared between
     /// accounts, so the conversation continues where it was.
     fn continue_on_account(&mut self, view: &Entity<TerminalView>, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        crate::claude_account::set_active(name);
+        self.use_claude_account(name, cx);
         let t = view.read(cx);
         let session = t.claude_status.as_ref().filter(|s| t.is_claude_running() && !s.session_id.is_empty()).map(|s| (s.session_id.clone(), s.cwd.clone()));
         let (cwd, repository) = (session.as_ref().and_then(|s| s.1.clone()).or_else(|| t.current_cwd()), t.repository.clone());
@@ -791,26 +791,38 @@ impl Workspace {
             self.close_terminal_view(view, window, cx);
             self.open_claude_resume(cwd, repository, Some(id), window, cx);
         }
-        self.persist(cx);
-        // Every window's Claude bars show the new account.
-        cx.defer(|cx| cx.refresh_windows());
+    }
+
+    /// New account slot from a terminal's account menu: `claude` starts in that terminal's folder.
+    fn add_claude_account(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        let t = view.read(cx);
+        let (cwd, repository) = (t.current_cwd(), t.repository.clone());
+        self.new_claude_account(cwd, repository, window, cx);
     }
 
     /// New account slot, made active, with `claude` started in it (first run asks to log in).
-    fn add_claude_account(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_claude_account(&mut self, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         match crate::claude_account::add() {
-            Ok(name) => {
-                crate::claude_account::set_active(&name);
-                let t = view.read(cx);
-                let (cwd, repository) = (t.current_cwd(), t.repository.clone());
-                self.open_claude(cwd, repository, window, cx);
-                self.persist(cx);
-            }
+            Ok(name) => self.login_claude_account(&name, cwd, repository, window, cx),
             Err(e) => {
                 self.error = Some(format!("Could not add a Claude account: {e}").into());
                 cx.notify();
             }
         }
+    }
+
+    /// Make `name` active and start `claude` on it: a slot without a login shows Claude's
+    /// own login (browser OAuth); a logged-in one just opens a session.
+    pub(crate) fn login_claude_account(&mut self, name: &str, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_claude_account(name, cx);
+        self.open_claude(cwd, repository, window, cx);
+    }
+
+    /// Make `name` the account new Claude terminals start with (running ones keep theirs).
+    pub(crate) fn use_claude_account(&mut self, name: &str, cx: &mut Context<Self>) {
+        crate::claude_account::set_active(name);
+        self.persist(cx);
+        cx.defer(|cx| cx.refresh_windows());
     }
 
     /// "Pedir a Claude…" on a WhatsApp chat: gather the chat (and its linked project) in the
