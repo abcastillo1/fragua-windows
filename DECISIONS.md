@@ -119,6 +119,9 @@ into every terminal Fragua starts. A running shell keeps the account it started 
 session's statusLine reports a spent window (5 h or week at 100 %), its bar offers to continue
 on the next logged-in account. That closes the tab and resumes the session in a new one; it
 only happens on its own with `claude_auto_switch = true` in `settings.toml`.
+Not yet verified on macOS: there Claude Code keeps the login in the Keychain, not in the
+config folder, so slots only stay apart if it uses a separate Keychain entry per
+`CLAUDE_CONFIG_DIR`. Check: log a second account in and confirm `default` keeps its email.
 
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
