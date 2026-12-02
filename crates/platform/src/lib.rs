@@ -11,6 +11,21 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+/// `Command::new(program)` for a helper process (`git`, `yt-dlp`, `curl`, a language server…).
+/// On Windows it never opens a console window: Fragua is a GUI app there, and every console
+/// program it starts would otherwise get a window of its own. Unix: plain `Command::new`.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Run the child in its own process group, so [`kill_tree`] stops it together with anything it
 /// spawned (wrappers like `node` → native binary). On Windows it also gets no console window.
 pub fn new_process_group(cmd: &mut Command) -> &mut Command {

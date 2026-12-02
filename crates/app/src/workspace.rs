@@ -3467,7 +3467,7 @@ impl Workspace {
         let ignored: HashSet<String> = {
             use std::io::Write;
             let names: Vec<String> = entries.iter().map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name.to_string() }).collect();
-            let child = std::process::Command::new("git")
+            let child = platform::command("git")
                 .arg("-C")
                 .arg(repo)
                 .args(["check-ignore", "--stdin", "-z"])
@@ -5363,7 +5363,7 @@ fn relaunch_app() {
         let mut arg = std::ffi::OsString::from("/C ping -n 2 127.0.0.1 >NUL & start \"\" \"");
         arg.push(exe.as_os_str());
         arg.push("\"");
-        let _ = std::process::Command::new("cmd.exe").raw_arg(arg).creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        let _ = platform::command("cmd.exe").raw_arg(arg).creation_flags(0x0800_0000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         return;
     }
     #[allow(unreachable_code)]
@@ -5373,5 +5373,5 @@ fn relaunch_app() {
         Some(i) => format!("sleep 1; open -n {}", q(&path[..i + 4])),
         None => format!("sleep 1; {} >/dev/null 2>&1 &", q(&path)),
     };
-    let _ = std::process::Command::new("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let _ = platform::command("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }

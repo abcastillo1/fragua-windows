@@ -15,7 +15,6 @@
 
 #![allow(unexpected_cfgs)] // objc 0.2 macros
 
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -175,7 +174,7 @@ fn tick(rules: &Rules, handoff: Option<&futures::channel::mpsc::UnboundedSender<
   return out
 end run"#
     );
-    let Ok(out) = Command::new("/usr/bin/osascript").arg("-e").arg(&script).arg(&js).output() else { return };
+    let Ok(out) = platform::command("/usr/bin/osascript").arg("-e").arg(&script).arg(&js).output() else { return };
     if !out.status.success() {
         return;
     }
@@ -238,7 +237,7 @@ end run"#
   end tell
 end run"#
         );
-        let _ = Command::new("/usr/bin/osascript").arg("-e").arg(&script).args(&act).output();
+        let _ = platform::command("/usr/bin/osascript").arg("-e").arg(&script).args(&act).output();
     }
 }
 

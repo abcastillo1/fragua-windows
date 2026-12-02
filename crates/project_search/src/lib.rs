@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,7 +43,7 @@ pub fn list_files(roots: &[Root]) -> Vec<IndexedFile> {
 }
 
 fn git_ls_files(root: &Root, out: &mut Vec<IndexedFile>) -> anyhow::Result<()> {
-    let output = Command::new("git")
+    let output = platform::command("git")
         .arg("-C")
         .arg(&root.path)
         .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
@@ -348,7 +347,7 @@ mod tests {
 
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        let git = |args: &[&str]| platform::command("git").arg("-C").arg(&repo).args(args).output().unwrap();
         git(&["init", "-q"]);
         fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
         fs::write(repo.join("ignored.txt"), "hello").unwrap();

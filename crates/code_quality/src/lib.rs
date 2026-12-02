@@ -2,7 +2,7 @@
 //! of `oxlint --format=json`. Nothing runs in the background or continuously.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -82,7 +82,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
 }
 
 fn version(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let out = platform::command(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let v = text.trim().trim_start_matches("Version:").trim().to_string();
     (!v.is_empty()).then_some(v)
@@ -168,7 +168,7 @@ pub fn parse_oxlint_json(json: &str, cwd: &Path) -> Result<Vec<Diagnostic>> {
 
 /// Run oxlint on `paths` (or the whole `cwd` when empty).
 pub fn lint(tool: &Located, paths: &[PathBuf]) -> Result<Vec<Diagnostic>> {
-    let out = Command::new(&tool.bin)
+    let out = platform::command(&tool.bin)
         .current_dir(&tool.cwd)
         .arg("--format=json")
         .args(paths)
@@ -189,7 +189,7 @@ pub fn format(tool: &Located, paths: &[PathBuf]) -> Result<String> {
     if paths.is_empty() {
         bail!("No files to format");
     }
-    let out = Command::new(&tool.bin)
+    let out = platform::command(&tool.bin)
         .current_dir(&tool.cwd)
         .args(paths)
         .stdin(Stdio::null())
@@ -207,7 +207,7 @@ pub fn format(tool: &Located, paths: &[PathBuf]) -> Result<String> {
 /// project's config. `Ok(None)` when oxfmt doesn't support this file type.
 pub fn format_stdin(tool: &Located, path: &Path, text: &str) -> Result<Option<String>> {
     use std::io::Write;
-    let mut child = Command::new(&tool.bin)
+    let mut child = platform::command(&tool.bin)
         .current_dir(&tool.cwd)
         .arg(format!("--stdin-filepath={}", path.display()))
         .stdin(Stdio::piped())

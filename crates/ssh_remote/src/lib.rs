@@ -139,7 +139,7 @@ const MAX_OUTPUT: usize = 200_000;
 pub fn exec(server: &SshServer, cmd: &str, timeout: Duration) -> Result<ExecOutput> {
     let mut args = base_options(server, true);
     args.extend(["-p".into(), server.port_or_default().to_string(), "-T".into(), server.destination(), "--".into(), cmd.to_string()]);
-    run_with_timeout(Command::new("ssh").args(&args), None, timeout)
+    run_with_timeout(platform::command("ssh").args(&args), None, timeout)
 }
 
 fn run_with_timeout(cmd: &mut Command, stdin: Option<&[u8]>, timeout: Duration) -> Result<ExecOutput> {
@@ -189,7 +189,7 @@ fn run_with_timeout(cmd: &mut Command, stdin: Option<&[u8]>, timeout: Duration) 
 fn sftp_batch(server: &SshServer, script: &str, timeout: Duration) -> Result<String> {
     let mut args = base_options(server, true);
     args.extend(["-P".into(), server.port_or_default().to_string(), "-b".into(), "-".into(), server.destination()]);
-    let out = run_with_timeout(Command::new("sftp").args(&args), Some(script.as_bytes()), timeout)?;
+    let out = run_with_timeout(platform::command("sftp").args(&args), Some(script.as_bytes()), timeout)?;
     match out.code {
         Some(0) => Ok(out.stdout),
         None => bail!("sftp timed out"),
@@ -333,7 +333,7 @@ pub fn check(server: &SshServer) -> Result<()> {
 pub fn disconnect(server: &SshServer) {
     let mut args = base_options(server, true);
     args.extend(["-p".into(), server.port_or_default().to_string(), "-O".into(), "exit".into(), server.destination()]);
-    let _ = Command::new("ssh").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = platform::command("ssh").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 pub fn join_remote(dir: &str, name: &str) -> String {
@@ -436,13 +436,13 @@ lrwxrwxrwx    1 deploy   deploy         11 Mar  1 08:00 /srv/app/current -> rele
     #[test]
     #[cfg(unix)] // Uses /bin/sh and /bin/cat.
     fn timeout_kills_and_output_is_captured() {
-        let out = run_with_timeout(Command::new("/bin/sh").args(["-c", "echo hi; echo err >&2; exit 3"]), None, Duration::from_secs(5)).unwrap();
+        let out = run_with_timeout(platform::command("/bin/sh").args(["-c", "echo hi; echo err >&2; exit 3"]), None, Duration::from_secs(5)).unwrap();
         assert_eq!((out.stdout.as_str(), out.stderr.as_str(), out.code), ("hi\n", "err\n", Some(3)));
         let t = Instant::now();
-        let out = run_with_timeout(Command::new("/bin/sh").args(["-c", "sleep 30"]), None, Duration::from_millis(300)).unwrap();
+        let out = run_with_timeout(platform::command("/bin/sh").args(["-c", "sleep 30"]), None, Duration::from_millis(300)).unwrap();
         assert_eq!(out.code, None);
         assert!(t.elapsed() < Duration::from_secs(3));
-        let out = run_with_timeout(Command::new("/bin/cat").arg("-"), Some(b"stdin works"), Duration::from_secs(5)).unwrap();
+        let out = run_with_timeout(platform::command("/bin/cat").arg("-"), Some(b"stdin works"), Duration::from_secs(5)).unwrap();
         assert_eq!(out.stdout, "stdin works");
     }
 

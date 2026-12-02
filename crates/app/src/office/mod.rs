@@ -102,7 +102,7 @@ pub fn install_git_textconv() -> Option<std::path::PathBuf> {
     let home = platform::home_dir();
     let dir = workspace_state::state_dir();
     std::fs::create_dir_all(&dir).ok()?;
-    let user = std::process::Command::new("git").args(["config", "--global", "core.attributesFile"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
+    let user = platform::command("git").args(["config", "--global", "core.attributesFile"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty());
     let user = user.map(|u| if let Some(r) = u.strip_prefix("~/") { home.join(r) } else { u.into() }).unwrap_or_else(|| home.join(".config/git/attributes"));
     let mut text = std::fs::read_to_string(user).unwrap_or_default();
     text.push_str("\n# Fragua: Office documents diff as text\n");

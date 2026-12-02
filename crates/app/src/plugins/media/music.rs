@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -1493,7 +1492,7 @@ fn ytdlp() -> Option<PathBuf> {
 
 fn run_ytdlp(args: &[&str]) -> Result<String, String> {
     let bin = ytdlp().ok_or("yt-dlp no está instalado (brew install yt-dlp)")?;
-    let out = Command::new(bin)
+    let out = platform::command(bin)
         .args(["--no-update", "--no-warnings", "--ignore-config", "--socket-timeout", "15"])
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -2180,7 +2179,7 @@ fn log_rating_to_brain(track: &Track, rating: Option<bool>) -> Result<(), String
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
 
     let git = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new("git")
+        let out = platform::command("git")
             .arg("-C")
             .arg(&dir)
             .args(args)
@@ -2351,7 +2350,7 @@ pub fn renew_script() -> PathBuf {
 
 fn run_renew_script() -> Result<(), String> {
     ensure_preferences_file();
-    let out = Command::new("/bin/zsh").arg(renew_script()).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    let out = platform::command("/bin/zsh").arg(renew_script()).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
     } else {
@@ -2370,7 +2369,7 @@ fn download_thumbs(ids: &[String]) -> Vec<String> {
         .iter()
         .map(|id| {
             let tmp = dir.join(format!("{id}.part"));
-            let child = Command::new("curl")
+            let child = platform::command("curl")
                 .args(["-sfL", "-m", "15", "-o"])
                 .arg(&tmp)
                 .arg(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))

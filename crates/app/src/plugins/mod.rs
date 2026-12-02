@@ -507,7 +507,7 @@ pub fn install_from_git(url: &str) -> anyhow::Result<Manifest> {
         dir = base.join(format!("{stem}-{n}"));
         n += 1;
     }
-    let out = std::process::Command::new("git").args(["clone", "--depth", "1", "--", url]).arg(&dir).output()?;
+    let out = platform::command("git").args(["clone", "--depth", "1", "--", url]).arg(&dir).output()?;
     anyhow::ensure!(out.status.success(), "git clone: {}", String::from_utf8_lossy(&out.stderr).trim());
     match read_manifest(&dir) {
         Some(m) if builtins().iter().any(|b| b.id == m.id) || external().iter().filter(|o| o.id == m.id).count() > 1 => {
@@ -526,7 +526,7 @@ pub fn install_from_git(url: &str) -> anyhow::Result<Manifest> {
 pub fn update(m: &Manifest) -> anyhow::Result<String> {
     let dir = m.dir.clone().ok_or_else(|| anyhow::anyhow!("Los plugins incluidos se actualizan con Fragua"))?;
     anyhow::ensure!(dir.join(".git").exists(), "No se instaló desde git: actualízalo a mano en {}", dir.display());
-    let out = std::process::Command::new("git").arg("-C").arg(&dir).args(["pull", "--ff-only"]).output()?;
+    let out = platform::command("git").arg("-C").arg(&dir).args(["pull", "--ff-only"]).output()?;
     anyhow::ensure!(out.status.success(), "git pull: {}", String::from_utf8_lossy(&out.stderr).trim());
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(text.lines().last().unwrap_or("").trim().to_string())

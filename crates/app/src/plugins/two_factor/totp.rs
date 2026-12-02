@@ -5,7 +5,7 @@
 //! `juan-terminal-totp`, account = entry id), never in plain files.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -229,7 +229,7 @@ pub fn decode_qr_file(path: &Path) -> Result<String> {
 pub fn scan_screen() -> Result<Option<String>> {
     let tmp = std::env::temp_dir().join(format!("juan-terminal-qr-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    let st = Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&tmp).stdin(Stdio::null()).status().context("screencapture failed")?;
+    let st = platform::command("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&tmp).stdin(Stdio::null()).status().context("screencapture failed")?;
     if !st.success() || !tmp.is_file() {
         return Ok(None);
     }

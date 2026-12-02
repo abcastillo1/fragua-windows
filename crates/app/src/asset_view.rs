@@ -1386,7 +1386,7 @@ fn converted_image(path: &Path) -> PathBuf {
     let out = std::env::temp_dir().join("juan-terminal-images").join(format!("{key}.png"));
     if !out.is_file() {
         let _ = std::fs::create_dir_all(out.parent().unwrap());
-        let ok = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&out).output().is_ok_and(|o| o.status.success());
+        let ok = platform::command("/usr/bin/sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&out).output().is_ok_and(|o| o.status.success());
         if !ok {
             return path.to_path_buf();
         }
