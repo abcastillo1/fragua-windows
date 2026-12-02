@@ -151,6 +151,35 @@ claude …'`, so the protocol is unchanged; it needs a key or agent (no password
 TTY) and Claude Code installed and logged in on the server. The protocol is not a public API:
 fixtures in its current shape pin it, and unknown events are ignored.
 
+## D19 — Remote projects over one persistent SSH connection
+
+**Context.** Working on a server folder needs more than the Servers panel: the explorer,
+editor and terminals have to act on that folder, the way VS Code's Remote-SSH does. The SFTP
+helpers start one `sftp` process per call. On Windows, where OpenSSH has no ControlMaster,
+that means a full login every time: about 3.6 s per folder against a real VPS.
+
+**Decision.**
+- **Connection.** A remote project keeps one `ssh … sh` process per server and sends requests
+  through it one at a time, with end markers (`ssh_remote::connection`). File contents travel
+  as base64. Writes decode into a temp file first and then copy over the file, which keeps its
+  permissions. Each request runs in a subshell. Every operation is one round trip: about
+  300 ms on the same VPS, which equals its ping.
+- **Paths.** The project's `root` is a local mirror path (`state/remote/<id>`) that maps 1:1
+  to the server folder. The tree, open files and saves use mirror paths. Listings and file
+  contents come from the server, and only opened files are cached locally. No other code
+  needed a "remote path" type.
+- **Hosts.** Hosts come from `~/.ssh/config` (aliases; ssh applies the rest of the entry), from
+  saved servers, or as a typed `user@host[:port]`.
+- **Passwords.** ssh asks through `SSH_ASKPASS`, which points to Fragua's own exe. It fetches
+  the password from the running Fragua over a one-time loopback socket with a random token.
+  The password is never in an environment variable, argument or file, and it is never saved.
+  It is answered once, so a wrong password fails instead of looping.
+- **Terminals.** They are the D16 tmux terminals, started in the project folder. Claude chats
+  run on the server (D18).
+
+**Not in v1.** No git panel, project-wide search, LSP or code-quality tools on remote projects.
+The tree refreshes when a folder is expanded (D8: no polling).
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

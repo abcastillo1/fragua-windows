@@ -25,6 +25,7 @@
 - **A VS Code-style Git UI.** Full-file diffs with word-level highlights, staging per change, blame, merge conflict helpers and a 90-day activity heat map.
 - **GitHub from inside.** Actions panel (one row per workflow, filtered by branch), Tags panel that publishes releases.
 - **Dev servers and SSH.** Run/stop dev servers per repo with live ports. Add SSH servers per project with an SFTP browser and SSH terminals.
+- **Remote projects.** Connect to a host from `~/.ssh/config` (or `user@host`), browse the server's folders and open one as a project: file tree, editor, terminals and Claude run on the server, over one persistent SSH connection.
 - **Opens almost anything.** Office, PDF, PPTX, spreadsheets, CSV (table or edit), images with zoom/pan, video. Export Markdown to a branded PDF.
 - **Smart terminal.** xterm mouse reporting, hover previews of paths and images, ⌘-click paths, search, scrollback restored after a restart. Paste an image and it goes straight to Claude.
 - **Focus mode for real.** Projects can have opening hours (locked outside them, with emergency extensions). Websites can be blocked system-wide via `/etc/hosts` or just in Brave, on a schedule, and adult content is blanked.
