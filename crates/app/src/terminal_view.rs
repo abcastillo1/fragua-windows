@@ -93,7 +93,7 @@ fn window(v: &serde_json::Value, name: &str) -> Option<(f32, i64)> {
 }
 
 /// "in 2h 10m" / "in 3d 4h" until a unix timestamp.
-fn resets_in(ts: i64) -> String {
+pub(crate) fn resets_in(ts: i64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let s = (ts - now).max(0);
     if s >= 86_400 {
@@ -333,7 +333,11 @@ impl TerminalView {
             return;
         }
         let (five, week) = (st.five_hour.map(|w| w.0), st.seven_day.map(|w| w.0));
-        crate::claude_account::note_usage(&self.claude_account, five, week);
+        crate::claude_account::note_usage(&self.claude_account, crate::claude_account::Usage { five_hour: st.five_hour, seven_day: st.seven_day });
+        // A session reporting usage is logged in: pick up a login done in this terminal.
+        if !crate::claude_account::is_logged_in(&self.claude_account) {
+            crate::claude_account::refresh();
+        }
         // Offered once per spent window; a new window (reset) clears it.
         if !claude_accounts::limit_reached(&[five, week]) {
             self.limit_next = None;
@@ -504,6 +508,7 @@ impl TerminalView {
             })))
             .child(chip("claude-account", self.claude_account.clone(), matches!(menu, Some(ClaudeMenu::Account(_)))).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
+                crate::claude_account::refresh();
                 this.toggle_menu(ClaudeMenu::Account(crate::claude_account::list()), cx)
             })))
             .child(
