@@ -1200,6 +1200,7 @@ impl Render for TerminalView {
             .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.opacity(0.8))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 // Like Terminal.app/iTerm: dropping files types their shell-quoted paths.
+                cx.stop_propagation();
                 if this.exit_code.is_some() || paths.paths().is_empty() {
                     return;
                 }

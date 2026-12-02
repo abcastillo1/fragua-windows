@@ -3738,6 +3738,7 @@ impl Render for ChatView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.selecting = false))
             .drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.opacity(0.85))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                cx.stop_propagation();
                 this.attachments.extend(paths.paths().iter().cloned());
                 cx.notify();
             }))

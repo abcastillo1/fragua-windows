@@ -4712,6 +4712,7 @@ impl Workspace {
             // Dropped on a Claude chat page, the chat attaches them and stops the event; anywhere
             // else (tab bar, other pages) they open as tabs.
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                cx.stop_propagation();
                 this.open_dropped(paths.paths(), window, cx);
             }))
             .child(bar)
@@ -4979,6 +4980,11 @@ impl Render for Workspace {
         div()
             .id("workspace")
             .key_context("Workspace")
+            // Files dropped anywhere without a handler of its own (sidebar, empty terminal
+            // panel…) open as tabs. Chat pages attach them, terminals type their paths.
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                this.open_dropped(paths.paths(), window, cx);
+            }))
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()
