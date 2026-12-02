@@ -621,29 +621,12 @@ impl ClaudeChat {
 
     fn render_item(&self, ix: usize, item: &Item, cx: &mut Context<Self>) -> gpui::AnyElement {
         match item {
-            Item::User { text, images } => div()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .max_w(px(640.))
-                        .min_w_0()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(10.))
-                        .bg(theme::rgb(theme::HOVER))
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .text_color(theme::rgb(theme::TEXT))
-                        .when(*images > 0, |d| d.child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{images} imagen{}", if *images == 1 { "" } else { "es" }))))
-                        .children(text.lines().map(|l| div().child(if l.is_empty() { " ".to_string() } else { l.to_string() }))),
-                )
-                .into_any_element(),
-            Item::Assistant { text } => div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(crate::claude_chat_md::render(text, &self.links, ix, &self.on_open)).into_any_element(),
+            Item::User { text, images } => user_card(text, *images, None).into_any_element(),
+            Item::Assistant { text } => step(0x8b8d93, div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(crate::claude_chat_md::render(text, &self.links, ix, &self.on_open))).into_any_element(),
             Item::Tool { name, summary, input, result, is_error, .. } => {
                 let open = self.open_tools.contains(&ix);
                 let dot = if result.is_none() { theme::INFO } else if *is_error { 0xe06c75 } else { 0x98c379 };
-                let mut row = div().flex().flex_col().gap(px(4.)).child(
+                let mut row = div().flex().flex_col().gap(px(6.)).child(
                     div()
                         .id(("chat-tool", ix))
                         .flex()
@@ -651,7 +634,6 @@ impl ClaudeChat {
                         .gap(px(7.))
                         .cursor_pointer()
                         .text_size(px(12.5))
-                        .child(div().size(px(7.)).flex_none().rounded_full().bg(theme::rgb(dot)))
                         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(name.clone()))
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(theme::MONO_FONT).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(summary.clone()))
                         .child(gpui::svg().path(if open { "icons/chevron-up.svg" } else { "icons/chevron-down.svg" }).size(px(9.)).text_color(theme::rgb(theme::TEXT_FAINT)))
@@ -663,12 +645,9 @@ impl ClaudeChat {
                         })),
                 );
                 if open {
-                    row = row.child(code_box(tool_detail(name, input)));
-                    if let Some(r) = result {
-                        row = row.child(code_box(clip_lines(r, 40)));
-                    }
+                    row = row.child(tool_io(tool_detail(name, input), result.as_ref().map(|r| clip_lines(r, 40))));
                 }
-                row.into_any_element()
+                step(dot, row).into_any_element()
             }
             Item::Permission { request_id, tool, input, answer, .. } if tool == "AskUserQuestion" => {
                 let qs = questions_of(input);
@@ -1080,6 +1059,102 @@ fn mode_label(mode: &str) -> &'static str {
     }
 }
 
+/// The user's message: a full-width card (as in the VS Code extension). `max_lines`: cut it
+/// (the pinned copy at the top).
+fn user_card(text: &str, images: usize, max_lines: Option<usize>) -> gpui::Div {
+    let lines: Vec<&str> = text.lines().collect();
+    let cut = max_lines.is_some_and(|m| lines.len() > m);
+    let shown = max_lines.map_or(lines.len(), |m| m.min(lines.len()));
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::rgb(theme::BORDER))
+        .bg(theme::rgb(theme::SIDEBAR_BG))
+        .text_size(px(13.))
+        .line_height(px(19.))
+        .text_color(theme::rgb(theme::TEXT))
+        .when(images > 0, |d| {
+            d.child(
+                div().flex().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme::rgb(theme::HOVER))
+                        .text_size(px(11.5))
+                        .text_color(theme::rgb(theme::TEXT_MUTED))
+                        .child(gpui::svg().path("icons/image.svg").size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                        .child(format!("{images} imagen{}", if images == 1 { "" } else { "es" })),
+                ),
+            )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .children(lines[..shown].iter().enumerate().map(|(i, l)| {
+                    let l = if l.is_empty() { " ".to_string() } else if cut && i + 1 == shown { format!("{l} …") } else { l.to_string() };
+                    div().min_w_0().when(max_lines.is_some(), |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).child(l)
+                })),
+        )
+}
+
+/// One step of Claude's answer on the timeline: a dot and a line down the left side.
+fn step(dot: u32, content: impl IntoElement) -> gpui::Div {
+    div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .pl(px(20.))
+        .child(div().absolute().left(px(3.)).top(px(14.)).bottom(px(-14.)).w(px(1.)).bg(theme::rgb(theme::BORDER)))
+        .child(div().absolute().left(px(0.)).top(px(6.)).size(px(7.)).rounded_full().bg(theme::rgb(dot)))
+        .child(content)
+}
+
+/// A tool's input and output, labelled IN / OUT like the VS Code extension.
+fn tool_io(input: String, output: Option<String>) -> gpui::Div {
+    let part = |label: &'static str, text: String| {
+        div()
+            .flex()
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(7.))
+            .child(div().w(px(28.)).flex_none().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(theme::rgb(theme::TEXT_MUTED))
+                    .children(text.lines().map(|l| div().min_w_0().child(if l.is_empty() { " ".to_string() } else { l.to_string() }))),
+            )
+    };
+    let mut card = div().w_full().min_w_0().flex().flex_col().rounded(px(6.)).border_1().border_color(theme::rgb(theme::BORDER)).bg(theme::rgb(theme::SIDEBAR_BG)).child(part("IN", input));
+    if let Some(out) = output {
+        card = card.child(div().h(px(1.)).bg(theme::rgb(theme::BORDER))).child(part("OUT", out));
+    }
+    card
+}
+
+/// The user message to pin at the top: the last one that starts above the visible area, with
+/// `top` = (first visible item, how far it is scrolled past). None while it is still in view.
+fn pinned_question(items: &[Item], top: (usize, gpui::Pixels)) -> Option<usize> {
+    let (first, off) = top;
+    let ix = items.iter().take(first + 1).rposition(|i| matches!(i, Item::User { .. }))?;
+    (ix < first || off > px(24.)).then_some(ix)
+}
+
 fn code_box(text: String) -> gpui::Div {
     div()
         .p(px(8.))
@@ -1181,9 +1256,10 @@ impl Render for ClaudeChat {
         let items: Vec<Item> = self.transcript.items.clone();
         let waiting = self.transcript.busy && !matches!(items.last(), Some(Item::Assistant { .. }));
         let pending = self.transcript.pending_permission().is_some();
-        let mut col = div().flex().flex_col().gap(px(14.)).max_w(px(860.)).w_full().mx_auto();
+        let mut list = div().id("chat-list").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(24.)).py(px(16.));
+        let row = |e: gpui::AnyElement| div().w_full().pb(px(14.)).child(div().max_w(px(860.)).w_full().mx_auto().child(e));
         if items.is_empty() {
-            col = col.child(
+            list = list.child(
                 div()
                     .pt(px(80.))
                     .flex()
@@ -1195,12 +1271,45 @@ impl Render for ClaudeChat {
             );
         }
         for (ix, item) in items.iter().enumerate() {
-            col = col.child(self.render_item(ix, item, cx));
+            list = list.child(row(self.render_item(ix, item, cx)));
         }
         if waiting && !pending {
-            col = col.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Claude está trabajando…"));
+            list = list.child(row(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(theme::rgb(theme::TEXT_MUTED))
+                    .child(div().text_color(theme::rgb(theme::ACCENT)).child("✻"))
+                    .child("Trabajando…")
+                    .into_any_element(),
+            ));
         }
-        let list = div().id("chat-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px(px(24.)).py(px(16.)).child(col);
+        // The question being answered stays at the top while its answer scrolls by (VS Code).
+        let pinned = if items.is_empty() { None } else { pinned_question(&items, self.scroll.logical_scroll_top()) };
+        let mut area = div().relative().flex_1().min_h_0().child(list);
+        if let Some(ix) = pinned
+            && let Item::User { text, images } = &items[ix]
+        {
+            let scroll = self.scroll.clone();
+            area = area.child(
+                div().absolute().top_0().left_0().right_0().px(px(24.)).pt(px(6.)).pb(px(8.)).bg(theme::rgb(theme::EDITOR_BG)).child(
+                    div()
+                        .id("chat-pinned")
+                        .max_w(px(860.))
+                        .w_full()
+                        .mx_auto()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            scroll.scroll_to_top_of_item(ix);
+                            this.stick = false;
+                            cx.notify();
+                        }))
+                        .child(user_card(text, *images, Some(2))),
+                ),
+            );
+        }
         div()
             .id("claude-chat")
             .track_focus(&self.focus)
@@ -1208,12 +1317,14 @@ impl Render for ClaudeChat {
             .flex()
             .flex_col()
             .bg(theme::rgb(theme::EDITOR_BG))
-            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, _| {
+            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| {
                 // Stop following output when the user scrolls up; follow again at the bottom.
                 let (off, max) = (this.scroll.offset().y, this.scroll.max_offset().height);
                 this.stick = -off >= max - px(24.);
+                // The pinned question depends on the scroll position.
+                cx.notify();
             }))
-            .child(list)
+            .child(area)
             .child(self.render_composer(cx))
     }
 }
@@ -1229,6 +1340,18 @@ mod tests {
         assert_eq!(slash_query("/compact keep todos"), None);
         assert_eq!(slash_query("hola /x"), None);
         assert_eq!(slash_query(""), None);
+    }
+
+    #[test]
+    fn pins_the_question_scrolled_out_of_view() {
+        let user = || Item::User { text: "hola".into(), images: 0 };
+        let answer = || Item::Assistant { text: "x".into() };
+        let items = vec![user(), answer(), answer(), user(), answer()];
+        assert_eq!(pinned_question(&items, (0, px(0.))), None);
+        assert_eq!(pinned_question(&items, (1, px(0.))), Some(0));
+        assert_eq!(pinned_question(&items, (3, px(5.))), None);
+        assert_eq!(pinned_question(&items, (3, px(40.))), Some(3));
+        assert_eq!(pinned_question(&items, (4, px(0.))), Some(3));
     }
 
     #[test]
