@@ -48,6 +48,10 @@ pub struct ToolsPanel {
     tsgo: Option<PathBuf>,
     tsgo_busy: bool,
     tsgo_message: Option<(String, bool)>,
+    /// PHP language server (Intelephense).
+    intelephense: Option<PathBuf>,
+    php_busy: bool,
+    php_message: Option<(String, bool)>,
     mcp_tools_open: bool,
     /// What Claude gets, by group, and which are switched off.
     claude: Vec<Group>,
@@ -67,6 +71,9 @@ impl ToolsPanel {
             tsgo: crate::language_servers::locate_tsgo(std::path::Path::new("/nonexistent"), std::path::Path::new("/nonexistent")),
             tsgo_busy: false,
             tsgo_message: None,
+            intelephense: crate::language_servers::locate_intelephense(std::path::Path::new("/nonexistent"), std::path::Path::new("/nonexistent")),
+            php_busy: false,
+            php_message: None,
             mcp_tools_open: false,
             claude: Vec::new(),
             claude_off: Default::default(),
@@ -167,6 +174,45 @@ impl ToolsPanel {
                                 this.tsgo = Some(p);
                             }
                             Err(e) => this.tsgo_message = Some((format!("{e:#}"), true)),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_install_intelephense(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            PromptLevel::Info,
+            "Install the PHP language server (Intelephense)?",
+            Some(&format!(
+                "Runs npm install intelephense into\n{} (≈150 MB with dependencies; needs Node.js). Your repositories are not modified.\n\nThe free features (errors, hover, go to definition) need no licence.",
+                crate::language_servers::app_tools_dir().join("intelephense").display()
+            )),
+            &["Install", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.php_busy = true;
+                this.php_message = None;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let r = cx.background_executor().spawn(async { crate::language_servers::install_intelephense() }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.php_busy = false;
+                        match r {
+                            Ok(p) => {
+                                this.php_message = Some(("Installed. Reopen PHP files to start the server.".into(), false));
+                                this.intelephense = Some(p);
+                            }
+                            Err(e) => this.php_message = Some((format!("{e:#}"), true)),
                         }
                         cx.notify();
                     });
@@ -540,6 +586,41 @@ fn tool_button(id: impl Into<gpui::ElementId>, label: &'static str, primary: boo
         .child(label)
 }
 
+/// Where a language server binary comes from, plus chips for the running instances.
+fn server_rows(mut list: gpui::Stateful<gpui::Div>, label: &'static str, bin: Option<&PathBuf>, running: &[String], idle_hint: &'static str) -> gpui::Stateful<gpui::Div> {
+    let src = bin.map(|p| {
+        if p.starts_with(crate::language_servers::app_tools_dir()) {
+            "app-managed".to_string()
+        } else if p.components().any(|c| c.as_os_str() == "node_modules") {
+            "project node_modules".to_string()
+        } else {
+            "PATH".to_string()
+        }
+    });
+    list = list.child(status_line(label, src.unwrap_or_else(|| "not installed".into()), bin.is_some()));
+    if running.is_empty() {
+        return list.child(div().pl(px(44.)).pr(px(12.)).py(px(2.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(idle_hint));
+    }
+    let mut chips = div().flex().flex_wrap().gap(px(4.)).pl(px(44.)).pr(px(12.)).py(px(4.));
+    for s in running {
+        chips = chips.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .px(px(6.))
+                .h(px(20.))
+                .rounded(px(4.))
+                .bg(theme::rgb(theme::HOVER))
+                .text_size(px(11.))
+                .text_color(theme::rgb(theme::TEXT_MUTED))
+                .child(dot(true))
+                .child(s.clone()),
+        );
+    }
+    list.child(chips)
+}
+
 fn pill(n: usize, fg: u32, bg: u32) -> gpui::Div {
     div().flex_none().px(px(6.)).h(px(16.)).flex().items_center().rounded_full().bg(theme::rgb(bg)).text_size(px(10.5)).text_color(theme::rgb(fg)).child(n.to_string())
 }
@@ -659,40 +740,10 @@ impl Render for ToolsPanel {
             }
         }
 
-        // TypeScript Go.
+        // Language servers.
+        let ts_servers: Vec<String> = self.servers.iter().filter(|s| !s.starts_with(crate::language_servers::PHP_SERVER)).cloned().collect();
         list = list.child(header("TYPESCRIPT", "tsgo · live errors", false));
-        let tsgo_src = self.tsgo.as_ref().map(|p| {
-            if p.starts_with(crate::language_servers::app_tools_dir()) {
-                "app-managed".to_string()
-            } else if p.components().any(|c| c.as_os_str() == "node_modules") {
-                "project node_modules".to_string()
-            } else {
-                "PATH".to_string()
-            }
-        });
-        list = list.child(status_line("tsgo", tsgo_src.unwrap_or_else(|| "not installed".into()), self.tsgo.is_some()));
-        if self.servers.is_empty() {
-            list = list.child(div().pl(px(44.)).pr(px(12.)).py(px(2.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Servers start when you open a TS/JS file."));
-        } else {
-            let mut chips = div().flex().flex_wrap().gap(px(4.)).pl(px(44.)).pr(px(12.)).py(px(4.));
-            for s in &self.servers {
-                chips = chips.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .px(px(6.))
-                        .h(px(20.))
-                        .rounded(px(4.))
-                        .bg(theme::rgb(theme::HOVER))
-                        .text_size(px(11.))
-                        .text_color(theme::rgb(theme::TEXT_MUTED))
-                        .child(dot(true))
-                        .child(s.clone()),
-                );
-            }
-            list = list.child(chips);
-        }
+        list = server_rows(list, "tsgo", self.tsgo.as_ref(), &ts_servers, "Servers start when you open a TS/JS file.");
         if self.tsgo.is_none() {
             list = list.child(
                 div().pl(px(44.)).py(px(6.)).child(tool_button("tsgo-install", "Install tsgo", true).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.confirm_install_tsgo(w, cx)))),
@@ -703,6 +754,21 @@ impl Render for ToolsPanel {
         }
         if let Some(m) = &self.tsgo_message {
             list = list.child(message("tsgo-msg".into(), m));
+        }
+
+        let php_servers: Vec<String> = self.servers.iter().filter(|s| s.starts_with(crate::language_servers::PHP_SERVER)).cloned().collect();
+        list = list.child(header("PHP", "intelephense · live errors", false));
+        list = server_rows(list, "server", self.intelephense.as_ref(), &php_servers, "The server starts when you open a .php file.");
+        if self.intelephense.is_none() {
+            list = list.child(
+                div().pl(px(44.)).py(px(6.)).child(tool_button("php-install", "Install Intelephense", true).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.confirm_install_intelephense(w, cx)))),
+            );
+        }
+        if self.php_busy {
+            list = list.child(div().px(px(24.)).text_size(px(11.5)).text_color(theme::rgb(theme::ACCENT)).child("Installing…"));
+        }
+        if let Some(m) = &self.php_message {
+            list = list.child(message("php-msg".into(), m));
         }
 
         // Moli.

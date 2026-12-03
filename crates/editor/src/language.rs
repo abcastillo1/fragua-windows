@@ -59,6 +59,8 @@ pub enum Language {
     Css,
     Html,
     Vue,
+    /// PHP with embedded HTML (text outside `<?php … ?>` is injected as HTML).
+    Php,
     /// Highlighted with the HTML grammar (tags, attributes, strings, comments).
     Xml,
     /// Hand-written lexer (no grammar shipped): keywords, strings, numbers, comments.
@@ -101,6 +103,7 @@ impl Language {
             "css" | "scss" | "postcss" => Language::Css,
             "html" | "htm" => Language::Html,
             "vue" => Language::Vue,
+            "php" | "phtml" => Language::Php,
             "xml" | "xsd" | "xsl" | "xslt" | "svg" | "plist" | "xaml" | "csproj" | "pom" | "rss" | "atom" => Language::Xml,
             "sql" | "psql" | "pgsql" | "mysql" => Language::Sql,
             "env" | "conf" | "cfg" | "ini" | "properties" | "service" | "desktop" => Language::Config,
@@ -122,6 +125,7 @@ impl Language {
             Language::Css => "CSS",
             Language::Html => "HTML",
             Language::Vue => "Vue",
+            Language::Php => "PHP",
             Language::Xml => "XML",
             Language::Sql => "SQL",
             Language::Config => "Config",
@@ -132,7 +136,7 @@ impl Language {
     /// Line comment prefix, used by toggle-comment.
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Rust | Language::Vue => Some("// "),
+            Language::JavaScript | Language::TypeScript | Language::Tsx | Language::Rust | Language::Vue | Language::Php => Some("// "),
             Language::Toml | Language::Yaml | Language::Bash | Language::Config => Some("# "),
             Language::Sql => Some("-- "),
             _ => None,
@@ -153,6 +157,7 @@ impl Language {
             Language::Css => configs::css(),
             Language::Html => configs::html(),
             Language::Vue => configs::vue(),
+            Language::Php => configs::php(),
             Language::Xml => configs::html(),
             Language::Config => configs::bash(),
             Language::Sql | Language::PlainText => None,
@@ -176,6 +181,7 @@ pub(crate) fn injection_config(name: &str) -> Option<&'static HighlightConfigura
         "markdown" | "md" => configs::markdown(),
         "markdown_inline" => configs::markdown_inline(),
         "vue" => configs::vue(),
+        "php" => configs::php(),
         _ => None,
     }
 }
@@ -278,6 +284,20 @@ mod configs {
     lazy_config!(
         html,
         build(tree_sitter_html::LANGUAGE, "html", tree_sitter_html::HIGHLIGHTS_QUERY, tree_sitter_html::INJECTIONS_QUERY, "")
+    );
+    lazy_config!(
+        php,
+        build(
+            tree_sitter_php::LANGUAGE_PHP,
+            "php",
+            tree_sitter_php::HIGHLIGHTS_QUERY,
+            // The crate exports the PHP injections only; `text` (outside `<?php ?>`) is HTML.
+            &format!(
+                "{}\n((text) @injection.content (#set! injection.language \"html\") (#set! injection.combined))",
+                tree_sitter_php::INJECTIONS_QUERY
+            ),
+            ""
+        )
     );
     lazy_config!(
         vue,

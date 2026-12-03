@@ -337,9 +337,11 @@ pub struct EditorView {
     hover: Option<(usize, Point<Pixels>)>,
     save_task: Option<Task<()>>,
     lint_task: Option<Task<()>>,
-    /// Language servers attached to this file (tsgo, oxlint --lsp).
+    /// Language servers attached to this file (tsgo or intelephense, oxlint --lsp).
     lsp: Vec<std::sync::Arc<lsp_client::LspServer>>,
     lsp_task: Option<Task<()>>,
+    /// One per attached server: re-pulls diagnostics when the server says they're stale.
+    lsp_refresh: Vec<Task<()>>,
     /// Soft wrap long lines to the editor width (⌥Z toggles).
     pub word_wrap: bool,
     /// VS Code-style preview tab: replaced by the next single-click open until it's edited,
@@ -368,6 +370,12 @@ impl Drop for EditorView {
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
+
+/// Diagnostic codes that come from tsgo (`ts(2322)`) or Intelephense (`php(P1009)`), as opposed
+/// to oxlint's CLI run.
+pub(crate) fn is_language_server_code(code: &str) -> bool {
+    code.starts_with("ts(") || code.starts_with("php(")
+}
 
 impl EditorView {
     pub fn new(doc: Document, font_size: f32, cx: &mut Context<Self>) -> Self {
@@ -421,6 +429,7 @@ impl EditorView {
             lint_task: None,
             lsp: Vec::new(),
             lsp_task: None,
+            lsp_refresh: Vec::new(),
             word_wrap: true,
             preview: false,
             spans_gen: 0,
@@ -1341,12 +1350,26 @@ impl EditorView {
             return;
         }
         let _ = server.did_open(&path, crate::language_servers::language_id(&path), self.doc.version() as i64, &self.doc.text());
+        let mut refresh = server.on_refresh();
+        self.lsp_refresh.push(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while refresh.next().await.is_some() {
+                if this.update(cx, |this, cx| this.schedule_lsp_sync(Duration::from_millis(100), cx)).is_err() {
+                    break;
+                }
+            }
+        }));
         self.lsp.push(server);
         self.schedule_lsp_sync(Duration::ZERO, cx);
     }
 
     fn has_oxlint_lsp(&self) -> bool {
         self.lsp.iter().any(|s| s.name == "oxlint")
+    }
+
+    /// The language's own server (tsgo or intelephense): hover and go-to-definition.
+    pub(crate) fn language_lsp(&self) -> Option<std::sync::Arc<lsp_client::LspServer>> {
+        self.lsp.iter().find(|s| s.name != "oxlint").cloned()
     }
 
     /// Send the buffer to the language servers (debounced) and collect fresh diagnostics.
@@ -1387,6 +1410,7 @@ impl EditorView {
                         message: d.message,
                         code: Some(match d.code {
                             Some(c) if name == "tsgo" => format!("ts({c})"),
+                            Some(c) if name == crate::language_servers::PHP_SERVER => format!("php({c})"),
                             Some(c) => c,
                             None => name.clone(),
                         }),
@@ -1396,7 +1420,7 @@ impl EditorView {
                 // Keep CLI-lint results only if oxlint isn't running as a server.
                 let keep_cli = !this.has_oxlint_lsp();
                 let mut merged: Vec<code_quality::Diagnostic> = if keep_cli {
-                    this.diagnostics.iter().filter(|d| !d.code.as_deref().is_some_and(|c| c.starts_with("ts("))).cloned().collect()
+                    this.diagnostics.iter().filter(|d| !d.code.as_deref().is_some_and(is_language_server_code)).cloned().collect()
                 } else {
                     Vec::new()
                 };
@@ -1443,7 +1467,7 @@ impl EditorView {
     }
 
     fn go_to_definition(&mut self, cx: &mut Context<Self>) {
-        let Some(server) = self.lsp.iter().find(|s| s.name == "tsgo").cloned() else { return };
+        let Some(server) = self.language_lsp() else { return };
         let Some(path) = self.doc.path.clone() else { return };
         let (line, col) = self.doc.line_col(self.doc.selection.head);
         // LSP positions are UTF-16 code units.
@@ -1473,7 +1497,7 @@ impl EditorView {
             let result = cx.background_executor().spawn(async move { code_quality::lint(&tool, &[p]) }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(diags) = result {
-                    let mut merged: Vec<code_quality::Diagnostic> = this.diagnostics.iter().filter(|d| d.code.as_deref().is_some_and(|c| c.starts_with("ts("))).cloned().collect();
+                    let mut merged: Vec<code_quality::Diagnostic> = this.diagnostics.iter().filter(|d| d.code.as_deref().is_some_and(is_language_server_code)).cloned().collect();
                     merged.extend(diags.into_iter().filter(|d| d.file == path));
                     this.diagnostics = merged;
                     this.hover = None;

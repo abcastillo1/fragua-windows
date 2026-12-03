@@ -86,6 +86,7 @@ mod tests {
             Language::Css,
             Language::Html,
             Language::Vue,
+            Language::Php,
             Language::Xml,
             Language::Config,
         ] {
@@ -134,6 +135,19 @@ mod tests {
         let k = kinds(Language::Vue, src);
         assert!(k.iter().any(|(t, n)| t == "const" && *n == "keyword"), "{k:?}");
         assert!(k.iter().any(|(t, n)| t.contains("div") && *n == "tag"), "{k:?}");
+    }
+
+    #[test]
+    fn php_code_and_embedded_html() {
+        use std::path::Path;
+        assert_eq!(Language::from_path(Path::new("app/Http/Kernel.php")), Language::Php);
+        assert_eq!(Language::from_path(Path::new("view.phtml")), Language::Php);
+        let src = "<div class=\"x\"><?php\nfunction greet(string $name): string { return \"Hi $name\"; }\n// note\n?></div>\n";
+        let k = kinds(Language::Php, src);
+        assert!(k.iter().any(|(t, n)| t == "function" && *n == "keyword"), "{k:?}");
+        assert!(k.iter().any(|(t, n)| t == "greet" && n.starts_with("function")), "{k:?}");
+        assert!(k.iter().any(|(_, n)| *n == "comment"), "{k:?}");
+        assert!(k.iter().any(|(t, n)| t == "div" && *n == "tag"), "{k:?}");
     }
 
     #[test]

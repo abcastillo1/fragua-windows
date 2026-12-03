@@ -1,6 +1,6 @@
 //! Minimal Language Server Protocol client over stdio: JSON-RPC framing, initialize, document
-//! sync (full text), pull diagnostics and go-to-definition. One reader thread per server; the
-//! server process is killed when the client is dropped.
+//! sync (full text), pull diagnostics, hover and go-to-definition. One reader thread per server;
+//! the server process is killed when the client is dropped.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -15,6 +15,7 @@ use futures::channel::oneshot;
 use serde_json::{Value, json};
 
 type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>>;
+type RefreshSubscribers = Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>>;
 
 pub struct LspServer {
     pub name: String,
@@ -27,6 +28,9 @@ pub struct LspServer {
     pub pull_diagnostics: bool,
     /// Latest pushed diagnostics per URI (servers without pull support).
     pushed: Arc<Mutex<HashMap<String, Value>>>,
+    /// Told when the server says diagnostics are stale (`workspace/diagnostic/refresh`, or
+    /// Intelephense's `indexingEnded`), so open documents pull them again.
+    refresh: RefreshSubscribers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,10 +117,16 @@ impl LspServer {
     /// Spawn `program args…` in `root` and complete the initialize handshake (blocking, with a
     /// timeout). Call from a background thread.
     pub fn start(name: &str, program: &Path, args: &[&str], root: &Path) -> Result<Arc<Self>> {
-        Self::start_with_timeout(name, program, args, root, Duration::from_secs(20))
+        Self::start_with_settings(name, program, args, root, Value::Null)
     }
 
-    pub fn start_with_timeout(name: &str, program: &Path, args: &[&str], root: &Path, init_timeout: Duration) -> Result<Arc<Self>> {
+    /// Like [`start`](Self::start), answering `workspace/configuration` from `settings`
+    /// (e.g. `{"intelephense": {...}}`; a requested section is looked up by its dotted path).
+    pub fn start_with_settings(name: &str, program: &Path, args: &[&str], root: &Path, settings: Value) -> Result<Arc<Self>> {
+        Self::start_with_timeout(name, program, args, root, settings, Duration::from_secs(20))
+    }
+
+    pub fn start_with_timeout(name: &str, program: &Path, args: &[&str], root: &Path, settings: Value, init_timeout: Duration) -> Result<Arc<Self>> {
         use std::os::unix::process::CommandExt;
         let mut child = Command::new(program)
             .args(args)
@@ -132,6 +142,7 @@ impl LspServer {
         let stdout = child.stdout.take().context("no stdout")?;
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let pushed = Arc::new(Mutex::new(HashMap::new()));
+        let refresh: RefreshSubscribers = Arc::new(Mutex::new(Vec::new()));
 
         let mut server = LspServer {
             name: name.to_string(),
@@ -142,6 +153,7 @@ impl LspServer {
             pending: pending.clone(),
             pull_diagnostics: false,
             pushed: pushed.clone(),
+            refresh: refresh.clone(),
         };
 
         // Reader: route responses, answer server requests, record pushed diagnostics.
@@ -155,8 +167,12 @@ impl LspServer {
                         // Server → client request.
                         let result = match method {
                             "workspace/configuration" => {
-                                let n = msg["params"]["items"].as_array().map(|a| a.len()).unwrap_or(1);
-                                Value::Array(vec![json!({}); n])
+                                let items = msg["params"]["items"].as_array().cloned().unwrap_or_else(|| vec![json!({})]);
+                                Value::Array(items.iter().map(|i| configuration_for(&settings, i["section"].as_str())).collect())
+                            }
+                            "workspace/diagnostic/refresh" => {
+                                notify_refresh(&refresh);
+                                Value::Null
                             }
                             _ => Value::Null,
                         };
@@ -177,6 +193,9 @@ impl LspServer {
                             pushed.lock().unwrap().insert(uri.to_string(), msg["params"]["diagnostics"].clone());
                         }
                     }
+                    // Intelephense: the workspace index is complete, so "undefined type/function"
+                    // diagnostics computed before it may be wrong.
+                    (None, Some("indexingEnded")) => notify_refresh(&refresh),
                     _ => {}
                 }
             }
@@ -201,7 +220,7 @@ impl LspServer {
                         "definition": {"linkSupport": true},
                         "hover": {"contentFormat": ["markdown", "plaintext"]}
                     },
-                    "workspace": {"configuration": true, "workspaceFolders": true}
+                    "workspace": {"configuration": true, "workspaceFolders": true, "diagnostics": {"refreshSupport": true}}
                 }
             }),
             init_timeout,
@@ -220,6 +239,13 @@ impl LspServer {
             }
         })?;
         Ok(stdin_writer)
+    }
+
+    /// A stream that yields whenever this server's diagnostics should be pulled again.
+    pub fn on_refresh(&self) -> futures::channel::mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        self.refresh.lock().unwrap().push(tx);
+        rx
     }
 
     fn send(&self, value: &Value) -> Result<()> {
@@ -325,6 +351,20 @@ impl LspServer {
     }
 }
 
+fn notify_refresh(subscribers: &RefreshSubscribers) {
+    subscribers.lock().unwrap().retain(|tx| tx.unbounded_send(()).is_ok());
+}
+
+/// Answer for one `workspace/configuration` item: the section's value in `settings` (dotted
+/// path), or `{}` when unknown — servers then fall back to their defaults.
+fn configuration_for(settings: &Value, section: Option<&str>) -> Value {
+    let found = match section {
+        Some(sec) => sec.split('.').try_fold(settings, |v, key| v.get(key)),
+        None => Some(settings).filter(|v| !v.is_null()),
+    };
+    found.cloned().unwrap_or_else(|| json!({}))
+}
+
 /// Hover result → Markdown. Accepts `MarkupContent`, `MarkedString` and arrays of them.
 pub fn parse_hover(v: &Value) -> Option<String> {
     fn piece(c: &Value) -> Option<String> {
@@ -424,6 +464,28 @@ mod tests {
     }
 
     #[test]
+    fn configuration_sections() {
+        let s = json!({"intelephense": {"telemetry": {"enabled": false}}});
+        assert_eq!(configuration_for(&s, Some("intelephense")), json!({"telemetry": {"enabled": false}}));
+        assert_eq!(configuration_for(&s, Some("intelephense.telemetry")), json!({"enabled": false}));
+        assert_eq!(configuration_for(&s, Some("typescript")), json!({}));
+        assert_eq!(configuration_for(&Value::Null, Some("oxc")), json!({}));
+        assert_eq!(configuration_for(&Value::Null, None), json!({}));
+    }
+
+    #[test]
+    fn refresh_reaches_live_subscribers_only() {
+        let subs: RefreshSubscribers = Arc::new(Mutex::new(Vec::new()));
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (dead, dead_rx) = futures::channel::mpsc::unbounded();
+        drop(dead_rx);
+        subs.lock().unwrap().extend([tx, dead]);
+        notify_refresh(&subs);
+        assert_eq!(rx.try_next().unwrap(), Some(()));
+        assert_eq!(subs.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn drop_kills_whole_process_group() {
         // A fake "server" that spawns a grandchild and never answers initialize.
         let dir = std::env::temp_dir().join(format!("jt-lsp-pg-{}", std::process::id()));
@@ -436,7 +498,7 @@ mod tests {
         let started = std::thread::spawn({
             let script = script.clone();
             let dir = dir.clone();
-            move || LspServer::start_with_timeout("fake", &script, &[], &dir, Duration::from_secs(2)).is_err()
+            move || LspServer::start_with_timeout("fake", &script, &[], &dir, Value::Null, Duration::from_secs(2)).is_err()
         });
         std::thread::sleep(Duration::from_millis(500));
         let grandchild: i32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
