@@ -44,3 +44,6 @@ zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
 calamine = { version = "=0.38.0", features = ["dates"] }
 ureq = "3"
 pulldown-cmark = { version = "=0.13.0", default-features = false, features = ["html"] }
+rusqlite = "=0.39.0"
+aes = "=0.8.4"
+cbc = "=0.1.2"

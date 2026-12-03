@@ -18,6 +18,7 @@ crates/app/src/plugins/
   http/               Cliente HTTP (Postman v2.1 collections / environments, curl)
   clipboard/          Portapapeles (history, favorites, notch shelf, paste from the launcher)
   two_factor/         Códigos 2FA (TOTP)
+  passwords/          Contraseñas (Keychain + Touch ID, autofill in any app; off by default)
   ssh/                Servidores SSH (client in crates/ssh_remote)
   ai_usage/           Métricas de uso de IA (⌘⇧U)
   website_blocker/    Bloqueo de sitios (adult, gambling, YouTube…: /etc/hosts + Brave)
@@ -39,7 +40,8 @@ MCP server, Dock badge, notifications, /etc/hosts).
 
 ## Built-in plugins
 
-All installed and on by default; with everything on, the app behaves exactly as before (same
+All installed and on by default (except **Contraseñas**, which starts off: it needs
+Accessibility and acts in other apps); with everything on, the app behaves exactly as before (same
 shortcuts, notifications and Dock badge). Their version is the app's: they update with Fragua.
 
 | id | Plugin | Settings |
@@ -50,6 +52,7 @@ shortcuts, notifications and Dock badge). Their version is the app's: they updat
 | `http` | Cliente HTTP | Seguir redirecciones · verificar TLS · tiempo máximo |
 | `clipboard` | Portapapeles | Abrir desde el notch · atajo global ⌃⌘V · pegar al elegir · entradas guardadas · días |
 | `2fa` | Códigos 2FA | — |
+| `passwords` | Contraseñas (off by default) | Sugerir al enfocar un campo · atajo global ⌘⇧\\ · ofrecer guardar al iniciar sesión |
 | `ssh` | Servidores SSH | — |
 | `ai-usage` | Métricas de uso de IA | Botón en la barra lateral |
 | `website-blocker` | Bloqueo de sitios | /etc/hosts · Brave (bloqueados, horarios, sin video) · filtro adulto |
@@ -62,9 +65,37 @@ Switching off:
   tools from new Claude sessions. The connection itself closes at the next restart.
 * **2fa / ssh**: hide their sections of the Servers view (ssh also the "+" menu entries and the
   `list_servers` / `ssh_exec` tools).
+* **passwords**: the field watcher idles, no bubbles or save prompts, and ⌘⇧\\ is given back
+  to the system (within ~2 s). Accounts and Keychain items stay.
 * **website-blocker**: switching it (or one of its parts) off takes **24 hours**, like removing
   a site from the list: no impulse unblocking. Switching on is immediate. The lists and
   schedules stay in `settings.toml` (⌘,); project schedules are core and keep working.
+
+### Contraseñas
+
+Accounts (title, username, sites, desktop app bundle ids) in `passwords.json`; passwords only in
+the Keychain (generic passwords, service `fragua-passwords`), written through `security -i`
+with hex data on stdin so they never appear in a process's arguments. Touch ID
+(`LAPolicyDeviceOwnerAuthentication`, falls back to the Mac password) before every fill, reveal,
+copy, edit, delete or update; saving a new login from the browser doesn't ask.
+
+* **Autofill**: a background thread polls the focused element of the app in front through the
+  Accessibility API (`AXManualAccessibility` turns on Chromium/Electron trees). A secure text
+  field, or a username field next to one, opens a non-activating panel under it with the
+  accounts for that page's host (`AXURL` of the web area, AppleScript fallback) or that app's
+  bundle id. Filling focuses each field (`AXFocused`), ⌘A and types Unicode key events.
+* **⌘⇧\\**: picker with search over every account; with no field focused it copies the
+  password as concealed (Fragua's clipboard history skips it) and clears it after 45 s.
+* **Saving**: when a login field gets focus in Brave/Chrome/Edge/Vivaldi, a listener goes into
+  the tab (JavaScript from Apple Events). On submit it keeps username/password in
+  `sessionStorage`; once the password field is gone (logged in / navigated) the watcher reads it
+  back and shows "¿Guardar…?" / "¿Actualizar…?" ("Nunca aquí" per domain).
+* **Import**: Brave/Chrome `Login Data` (all profiles), decrypted with the "… Safe Storage"
+  Keychain key (PBKDF2-SHA1 + AES-128-CBC); or a CSV (Chrome, Apple Passwords, 1Password,
+  Bitwarden). Existing site+username pairs are skipped. iCloud Keychain / Passwords.app items
+  aren't readable by other apps: export them to CSV.
+* Not done: macOS's native AutoFill provider (needs an app extension with Apple's
+  `autofill-credential-provider` entitlement).
 
 ### Google Calendar y Gmail
 

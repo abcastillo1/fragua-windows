@@ -32,6 +32,7 @@ static ICONS: &[(&str, &[u8])] = &[
     ("icons/app-http.svg", include_bytes!("../assets/icons/app-http.svg")),
     ("icons/app-clipboard.svg", include_bytes!("../assets/icons/app-clipboard.svg")),
     ("icons/app-2fa.svg", include_bytes!("../assets/icons/app-2fa.svg")),
+    ("icons/app-passwords.svg", include_bytes!("../assets/icons/app-passwords.svg")),
     ("icons/app-ssh.svg", include_bytes!("../assets/icons/app-ssh.svg")),
     ("icons/app-usage.svg", include_bytes!("../assets/icons/app-usage.svg")),
     ("icons/app-brave.svg", include_bytes!("../assets/icons/app-brave.svg")),

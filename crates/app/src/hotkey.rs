@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn GetApplicationEventTarget() -> EventTargetRef;
     fn InstallEventHandler(target: EventTargetRef, handler: EventHandlerUPP, num_types: usize, list: *const EventTypeSpec, user_data: *mut c_void, out: *mut EventHandlerRef) -> OSStatus;
     fn RegisterEventHotKey(key_code: u32, modifiers: u32, id: EventHotKeyID, target: EventTargetRef, options: u32, out: *mut EventHotKeyRef) -> OSStatus;
+    fn UnregisterEventHotKey(hk: EventHotKeyRef) -> OSStatus;
     fn GetEventParameter(event: EventRef, name: u32, desired_type: u32, actual_type: *mut u32, buffer_size: usize, actual_size: *mut usize, data: *mut c_void) -> OSStatus;
 }
 
@@ -73,6 +74,19 @@ extern "C" fn on_hotkey(_: EventHandlerCallRef, event: EventRef, _: *mut c_void)
 /// Register a system-wide hotkey (Carbon virtual key code + modifier mask). Each press
 /// arrives as `()` on the returned channel (main thread).
 pub fn register(key_code: u32, modifiers: u32, label: &str) -> Result<UnboundedReceiver<()>, String> {
+    register_ref(key_code, modifiers, label).map(|(rx, _)| rx)
+}
+
+/// A registered hotkey that can be given back to the system with `unregister`.
+pub struct Registered(usize);
+
+/// Release the key combination (other apps get it again). Its channel just goes quiet.
+pub fn unregister(r: Registered) {
+    unsafe { UnregisterEventHotKey(r.0 as EventHotKeyRef) };
+}
+
+/// Like `register`, also returning the handle to unregister it.
+pub fn register_ref(key_code: u32, modifiers: u32, label: &str) -> Result<(UnboundedReceiver<()>, Registered), String> {
     unsafe {
         let target = GetApplicationEventTarget();
         INSTALL.call_once(|| {
@@ -95,7 +109,7 @@ pub fn register(key_code: u32, modifiers: u32, label: &str) -> Result<UnboundedR
         if st != 0 {
             return Err(format!("RegisterEventHotKey({label}) failed ({st}); another app may own it"));
         }
-        Ok(rx)
+        Ok((rx, Registered(hk as usize)))
     }
 }
 

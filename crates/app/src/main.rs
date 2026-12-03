@@ -180,6 +180,8 @@ fn main() {
         bind_keys(cx);
         notify::init();
         plugins::brave_fab::fab::init(cx);
+        // Idles while the plugin is off (it's off by default); the hotkey checks it on press.
+        plugins::passwords::init(cx);
         if plugins::enabled(plugins::WHATSAPP) {
             wa_bridge::init(cx);
         }

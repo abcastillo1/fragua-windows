@@ -3487,11 +3487,13 @@ dependencies = [
 name = "juan-terminal"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "anyhow",
  "audiopus_sys",
  "base64 0.22.1",
  "block",
  "calamine",
+ "cbc 0.1.2",
  "chrono",
  "claude_ide",
  "code_quality",
@@ -3512,6 +3514,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "rqrr",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha1_smol",
