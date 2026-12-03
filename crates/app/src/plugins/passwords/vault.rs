@@ -11,7 +11,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -137,7 +137,7 @@ pub fn delete(id: &str) -> Result<()> {
     let mut f = load_file();
     f.entries.retain(|e| e.id != id);
     save_file(&f)?;
-    let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", SERVICE, "-a", id]).stdin(Stdio::null()).output();
+    let _ = crate::sys::command("/usr/bin/security").args(["delete-generic-password", "-s", SERVICE, "-a", id]).stdin(Stdio::null()).output();
     Ok(())
 }
 
@@ -191,7 +191,7 @@ fn store_password(id: &str, pw: &str) -> Result<()> {
 
 /// Run `security -i` commands from stdin (secrets never in argv).
 fn run_security(lines: &str) -> Result<()> {
-    let mut child = Command::new("/usr/bin/security").arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("No se pudo ejecutar security")?;
+    let mut child = crate::sys::command("/usr/bin/security").arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("No se pudo ejecutar security")?;
     child.stdin.take().context("stdin")?.write_all(lines.as_bytes())?;
     let out = child.wait_with_output()?;
     let err = String::from_utf8_lossy(&out.stderr);
@@ -203,7 +203,7 @@ fn run_security(lines: &str) -> Result<()> {
 
 /// The password from the Keychain. Callers ask for Touch ID first (`auth`).
 pub fn password(id: &str) -> Result<String> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", SERVICE, "-a", id, "-w"]).stdin(Stdio::null()).output().context("No se pudo ejecutar security")?;
+    let out = crate::sys::command("/usr/bin/security").args(["find-generic-password", "-s", SERVICE, "-a", id, "-w"]).stdin(Stdio::null()).output().context("No se pudo ejecutar security")?;
     if !out.status.success() {
         bail!("La contraseña no está en el Llavero");
     }

@@ -46,13 +46,8 @@ impl Focusable for UsageView {
 }
 
 fn local_now() -> (i64, i64) {
-    // SAFETY: localtime_r only writes into the struct we pass.
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        (t as i64, tm.tm_gmtoff as i64)
-    }
+    let now = chrono::Local::now();
+    (now.timestamp(), now.offset().local_minus_utc() as i64)
 }
 
 impl UsageView {

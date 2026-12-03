@@ -1,0 +1,2 @@
+// Windows resources: the app icon (id 1: GPUI loads it for the window and the taskbar).
+1 ICON "../../packaging/windows/fragua.ico"

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use anyhow::{Context as _, Result};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 use crate::colors::Palette;
-use crate::theme_pty::{ThemeState, ThemedPty};
+use crate::theme_pty::ThemeState;
 
 /// Grid geometry in cells plus cell size in pixels (used for TIOCSWINSZ pixel fields).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,10 +268,7 @@ impl TerminalSession {
 
         let shell = match config.program {
             Some((program, args)) => tty::Shell::new(program, args),
-            None => {
-                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-                tty::Shell::new(shell, vec!["-l".into()])
-            }
+            None => default_shell(),
         };
 
         let cwd = config.cwd.filter(|p| p.is_dir());
@@ -279,11 +277,15 @@ impl TerminalSession {
             working_directory: cwd,
             drain_on_exit: true,
             env,
+            #[cfg(windows)]
+            escape_args: false,
         };
 
         let pty = tty::new(&options, dims.window_size(), 0).context("failed to open PTY")?;
-        let master_fd = pty.file().as_raw_fd();
-        let child_pid = pty.child().id();
+        #[cfg(unix)]
+        let (master_fd, child_pid) = (pty.file().as_raw_fd(), pty.child().id());
+        #[cfg(windows)]
+        let (master_fd, child_pid) = (-1, pty.child_watcher().pid().map(|p| p.get()).unwrap_or(0));
 
         let (tx, rx) = unbounded();
         let redraw_pending = Arc::new(AtomicBool::new(false));
@@ -299,7 +301,7 @@ impl TerminalSession {
 
         let theme = Arc::new(ThemeState::default());
         theme.light.store(palette.is_light(), Ordering::Relaxed);
-        let pty = ThemedPty::new(pty, theme.clone()).context("failed to wrap PTY")?;
+        let pty = crate::theme_pty::wrap(pty, theme.clone()).context("failed to wrap PTY")?;
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)
             .context("failed to create PTY event loop")?;
         let sender = event_loop.channel();
@@ -713,6 +715,20 @@ impl TerminalSession {
     }
 
     /// Executable path of the foreground process (e.g. to know `claude` is running).
+    #[cfg(not(target_os = "macos"))]
+    pub fn foreground_exe(&self) -> Option<PathBuf> {
+        let _ = self.master_fd;
+        None
+    }
+
+    /// Working directory of the foreground process (macOS only for now).
+    #[cfg(not(target_os = "macos"))]
+    pub fn foreground_cwd(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Executable path of the foreground process (e.g. to know `claude` is running).
+    #[cfg(target_os = "macos")]
     pub fn foreground_exe(&self) -> Option<PathBuf> {
         if self.exited {
             return None;
@@ -729,6 +745,7 @@ impl TerminalSession {
     }
 
     /// Working directory of the foreground process in this terminal (macOS `proc_pidinfo`).
+    #[cfg(target_os = "macos")]
     pub fn foreground_cwd(&self) -> Option<PathBuf> {
         if self.exited {
             return None;
@@ -741,6 +758,32 @@ impl TerminalSession {
     }
 }
 
+#[cfg(windows)]
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        // Closing the ConPTY ends the shell and its console children.
+        let _ = self.sender.send(Msg::Shutdown);
+    }
+}
+
+/// Login shell of the user: `$SHELL -l` on Unix; PowerShell (7 if installed) on Windows.
+fn default_shell() -> tty::Shell {
+    #[cfg(windows)]
+    {
+        let pwsh = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()))
+            .unwrap_or(false);
+        let shell = if pwsh { "pwsh.exe".to_string() } else { "powershell.exe".to_string() };
+        tty::Shell::new(shell, vec!["-NoLogo".into()])
+    }
+    #[cfg(not(windows))]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        tty::Shell::new(shell, vec!["-l".into()])
+    }
+}
+
+#[cfg(unix)]
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         // Order matters. If the reader stops first, programs that print on exit (claude, vim…)
@@ -776,6 +819,7 @@ impl Drop for TerminalSession {
     }
 }
 
+#[cfg(unix)]
 fn signal_groups(groups: &[i32], sig: i32) {
     for g in groups {
         // SAFETY: plain kill(2) on a process group we created (setsid in the PTY child).
@@ -783,9 +827,11 @@ fn signal_groups(groups: &[i32], sig: i32) {
     }
 }
 
+#[cfg(unix)]
 /// `<libproc.h>`: list only the members of a process group.
 const PROC_PGRP_ONLY: u32 = 2;
 
+#[cfg(unix)]
 /// True while any member of process group `pgid` is alive and not a zombie.
 fn group_alive(pgid: i32) -> bool {
     // Count members via proc_listpids(PROC_PGRP_ONLY) and skip zombies.
@@ -799,6 +845,7 @@ fn group_alive(pgid: i32) -> bool {
     pids.into_iter().filter(|p| *p > 0).any(|p| !is_zombie(p))
 }
 
+#[cfg(unix)]
 fn is_zombie(pid: i32) -> bool {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
@@ -808,6 +855,7 @@ fn is_zombie(pid: i32) -> bool {
     r != size || info.pbi_status == 5
 }
 
+#[cfg(unix)]
 fn pid_cwd(pid: i32) -> Option<PathBuf> {
     use std::ffi::CStr;
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };

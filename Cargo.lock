@@ -3499,6 +3499,7 @@ dependencies = [
  "code_quality",
  "core-foundation 0.10.0",
  "editor",
+ "embed-resource",
  "futures",
  "git_engine",
  "gpui",

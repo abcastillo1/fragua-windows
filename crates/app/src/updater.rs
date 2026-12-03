@@ -12,7 +12,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -55,7 +55,8 @@ fn set_status(s: Status) {
 /// Start the check (in the background, a few seconds after launch so it never competes with
 /// startup) and repaint the windows when its result arrives.
 pub fn init(cx: &mut App) {
-    if cfg!(debug_assertions) {
+    // In-app updates replace a macOS app bundle; on Windows the new installer is run by hand.
+    if cfg!(debug_assertions) || !cfg!(target_os = "macos") {
         return;
     }
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -100,7 +101,7 @@ fn check() -> anyhow::Result<Option<Status>> {
     git(&dir, &["fetch", "--quiet", REPO_URL, "main"])?;
     // Up to date when main is already contained in the commit this build came from (also
     // when the clone has local commits on top of it).
-    let ancestor = Command::new("git").arg("-C").arg(&dir).args(["merge-base", "--is-ancestor", "FETCH_HEAD", built]).stdin(Stdio::null()).status()?;
+    let ancestor = crate::sys::command("git").arg("-C").arg(&dir).args(["merge-base", "--is-ancestor", "FETCH_HEAD", built]).stdin(Stdio::null()).status()?;
     match ancestor.code() {
         Some(0) => return Ok(None),
         Some(1) => {}
@@ -117,7 +118,7 @@ fn check() -> anyhow::Result<Option<Status>> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).output()?;
+    let out = crate::sys::command("git").arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).output()?;
     anyhow::ensure!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -173,14 +174,18 @@ fn start(target: Target) {
         let script = dir.join("update.sh");
         std::fs::write(&script, SCRIPT)?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path())?;
-        let mut cmd = Command::new("/bin/zsh");
+        let mut cmd = crate::sys::command("/bin/zsh");
         cmd.arg(&script);
         match &target {
             Target::Source(d) => cmd.arg("source").arg(d),
             Target::Release { app, dmg_url } => cmd.arg("release").arg(app).arg(dmg_url),
         };
-        use std::os::unix::process::CommandExt;
-        Ok(cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0).spawn()?)
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        Ok(cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?)
     };
     match run() {
         Ok(mut child) => {
@@ -215,7 +220,7 @@ pub fn sidebar_card(_cx: &App) -> Option<gpui::AnyElement> {
             Some((
                 "Ver log",
                 Box::new(|| {
-                    let _ = Command::new("open").arg("-e").arg(log_path()).spawn();
+                    let _ = crate::sys::command("open").arg("-e").arg(log_path()).spawn();
                 }),
             )),
             false,

@@ -5,15 +5,35 @@
 //! - After `CSI ? 2031 h`, every theme switch sends that report unprompted (Claude Code's "auto"
 //!   theme, neovim, … repaint in place). `CSI ? 2031 l` turns it off.
 
+use std::io;
+#[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(unix)]
 use alacritty_terminal::event::{OnResize, WindowSize};
-use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite, Pty};
+use alacritty_terminal::tty::Pty;
+#[cfg(unix)]
+use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
+#[cfg(unix)]
 use polling::{Event, PollMode, Poller};
+
+/// Wrap the PTY so theme queries get answered (Unix). On Windows the ConPTY is used as is:
+/// programs fall back to their own light/dark detection.
+#[cfg(unix)]
+pub fn wrap(inner: Pty, state: Arc<ThemeState>) -> io::Result<ThemedPty> {
+    ThemedPty::new(inner, state)
+}
+
+#[cfg(windows)]
+pub fn wrap(inner: Pty, _state: Arc<ThemeState>) -> io::Result<Pty> {
+    Ok(inner)
+}
 
 /// Theme state shared between the session (UI thread) and the PTY reader thread.
 #[derive(Default)]
@@ -29,12 +49,14 @@ impl ThemeState {
     }
 }
 
+#[cfg(unix)]
 /// `Pty` whose reader watches the output for the sequences above.
 pub struct ThemedPty {
     inner: Pty,
     reader: ScanReader,
 }
 
+#[cfg(unix)]
 impl ThemedPty {
     pub fn new(mut inner: Pty, state: Arc<ThemeState>) -> io::Result<Self> {
         let fd = inner.reader().as_raw_fd();
@@ -54,6 +76,7 @@ impl ThemedPty {
     }
 }
 
+#[cfg(unix)]
 pub struct ScanReader {
     file: File,
     reply: File,
@@ -61,6 +84,7 @@ pub struct ScanReader {
     state: Arc<ThemeState>,
 }
 
+#[cfg(unix)]
 impl Read for ScanReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.file.read(buf)?;
@@ -77,6 +101,7 @@ impl Read for ScanReader {
     }
 }
 
+#[cfg(unix)]
 impl EventedReadWrite for ThemedPty {
     type Reader = ScanReader;
     type Writer = File;
@@ -102,18 +127,21 @@ impl EventedReadWrite for ThemedPty {
     }
 }
 
+#[cfg(unix)]
 impl EventedPty for ThemedPty {
     fn next_child_event(&mut self) -> Option<ChildEvent> {
         self.inner.next_child_event()
     }
 }
 
+#[cfg(unix)]
 impl OnResize for ThemedPty {
     fn on_resize(&mut self, size: WindowSize) {
         self.inner.on_resize(size)
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, PartialEq)]
 enum Found {
     Query,
@@ -121,6 +149,7 @@ enum Found {
 }
 
 /// Minimal CSI recognizer for `ESC [ ? params final`; survives sequences split across reads.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Default)]
 struct Scanner {
     state: u8, // 0 ground, 1 after ESC, 2 after ESC [, 3 in private params

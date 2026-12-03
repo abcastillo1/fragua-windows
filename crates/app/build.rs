@@ -7,6 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    // Windows: embed the app icon (Explorer, taskbar, window).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=fragua.rc");
+        println!("cargo:rerun-if-changed=../../packaging/windows/fragua.ico");
+        let _ = embed_resource::compile("fragua.rc", embed_resource::NONE);
+    }
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..").canonicalize().unwrap();
     println!("cargo:rustc-env=FRAGUA_SOURCE_DIR={}", root.display());
 

@@ -11,7 +11,9 @@
 //! A background thread polls the focused element of the app in front (cheap when it doesn't
 //! change) and tells the main thread when a login field gets or loses focus.
 
+#[cfg_attr(not(target_os = "macos"), path = "auth_stub.rs")]
 pub mod auth;
+#[cfg_attr(not(target_os = "macos"), path = "ax_stub.rs")]
 pub mod ax;
 pub mod browser;
 pub mod import;

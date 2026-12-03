@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    KeyBinding, Render, SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
+    Render, SharedString, StyledText, Subscription, Window, actions, div, prelude::*,
     px, uniform_list, UniformListScrollHandle, ScrollStrategy,
 };
 use project_search::{IndexedFile, fuzzy_filter};
@@ -19,10 +19,10 @@ actions!(quick_open, [SelectNext, SelectPrevious]);
 pub fn bind_keys(cx: &mut App) {
     let c = Some("QuickOpen");
     cx.bind_keys([
-        KeyBinding::new("down", SelectNext, c),
-        KeyBinding::new("up", SelectPrevious, c),
-        KeyBinding::new("ctrl-n", SelectNext, c),
-        KeyBinding::new("ctrl-p", SelectPrevious, c),
+        crate::kb("down", SelectNext, c),
+        crate::kb("up", SelectPrevious, c),
+        crate::kb("ctrl-n", SelectNext, c),
+        crate::kb("ctrl-p", SelectPrevious, c),
     ]);
 }
 

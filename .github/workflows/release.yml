@@ -1,6 +1,8 @@
-# On every pushed tag (vX.Y.Z): build "Fragua.app" for Apple Silicon, pack it in a .dmg
-# and attach it to that tag's GitHub release (created here if it doesn't exist yet).
-name: Release DMG
+# On every pushed tag (vX.Y.Z): build "Fragua.app" for Apple Silicon (.dmg) and the Windows
+# x64 installer (Inno Setup .exe), and attach both to that tag's GitHub release (created here
+# if it doesn't exist yet). Run by hand to (re)build an existing tag, optionally from another
+# ref (e.g. attach a first Windows installer built from main to the latest tag).
+name: Release
 
 on:
   push:
@@ -10,6 +12,15 @@ on:
       tag:
         description: "Existing tag to build (e.g. v0.2.1)"
         required: true
+      ref:
+        description: "Commit/branch to build instead of the tag (optional, e.g. main)"
+        required: false
+        default: ""
+      platforms:
+        description: "What to build"
+        type: choice
+        options: [all, macos, windows]
+        default: all
 
 permissions:
   contents: write
@@ -20,6 +31,7 @@ concurrency:
 
 jobs:
   dmg:
+    if: github.event_name == 'push' || github.event.inputs.platforms != 'windows'
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -28,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ github.event.inputs.ref || github.event.inputs.tag || github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -57,5 +69,55 @@ jobs:
       - name: Upload to release
         run: |
           gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+            || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
+            || gh release view "$TAG" >/dev/null
           gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
+
+  windows:
+    if: github.event_name == 'push' || github.event.inputs.platforms != 'macos'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.event.inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+
+      - name: Build Fragua.exe
+        shell: bash
+        env:
+          # audiopus_sys ships a CMakeLists older than CMake 4 accepts.
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+        run: |
+          FRAGUA_VERSION="${TAG#v}" cargo build --release -p juan-terminal
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          $version = $env:TAG.TrimStart('v')
+          $name = "Fragua-$($env:TAG)-x64-setup"
+          & $iscc "/DAppVersion=$version" "/DSourceExe=..\..\target\release\juan-terminal.exe" "/DOutputName=$name" packaging\windows\fragua.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "target\installer\$name.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.exe" | Out-File -Encoding ascii -NoNewline "$exe.sha256"
+          Get-Content "$exe.sha256"
+          "SETUP=$exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Upload to release
+        shell: bash
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
+            || gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" "$SETUP" "$SETUP.sha256" --clobber

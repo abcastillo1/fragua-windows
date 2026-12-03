@@ -5,7 +5,7 @@
 //! `juan-terminal-totp`, account = entry id), never in plain files.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -229,7 +229,7 @@ pub fn decode_qr_file(path: &Path) -> Result<String> {
 pub fn scan_screen() -> Result<Option<String>> {
     let tmp = std::env::temp_dir().join(format!("juan-terminal-qr-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    let st = Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&tmp).stdin(Stdio::null()).status().context("screencapture failed")?;
+    let st = crate::sys::command("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&tmp).stdin(Stdio::null()).status().context("screencapture failed")?;
     if !st.success() || !tmp.is_file() {
         return Ok(None);
     }
@@ -276,7 +276,7 @@ pub fn save_accounts(accounts: &[Account]) -> Result<()> {
 }
 
 pub fn store_secret(id: &str, secret: &[u8]) -> Result<()> {
-    let out = Command::new("/usr/bin/security")
+    let out = crate::sys::command("/usr/bin/security")
         .args(["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", id, "-l", "Fragua 2FA", "-w", &base32_encode(secret)])
         .stdin(Stdio::null())
         .output()
@@ -288,7 +288,7 @@ pub fn store_secret(id: &str, secret: &[u8]) -> Result<()> {
 }
 
 pub fn load_secret(id: &str) -> Result<Vec<u8>> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id, "-w"]).stdin(Stdio::null()).output().context("Couldn't run security")?;
+    let out = crate::sys::command("/usr/bin/security").args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id, "-w"]).stdin(Stdio::null()).output().context("Couldn't run security")?;
     if !out.status.success() {
         bail!("Secret not found in the Keychain");
     }
@@ -296,7 +296,7 @@ pub fn load_secret(id: &str) -> Result<Vec<u8>> {
 }
 
 pub fn delete_secret(id: &str) {
-    let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id]).stdin(Stdio::null()).output();
+    let _ = crate::sys::command("/usr/bin/security").args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id]).stdin(Stdio::null()).output();
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 
@@ -102,7 +102,7 @@ fn add(logins: Vec<Login>, mut report: Report) -> Result<Report> {
 // ---- Brave / Chrome ----------------------------------------------------------------------------
 
 fn safe_storage_key(b: Browser) -> Result<[u8; 16]> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-w", "-s", b.keychain_service()]).stdin(Stdio::null()).output().context("No se pudo ejecutar security")?;
+    let out = crate::sys::command("/usr/bin/security").args(["find-generic-password", "-w", "-s", b.keychain_service()]).stdin(Stdio::null()).output().context("No se pudo ejecutar security")?;
     if !out.status.success() {
         bail!("No se pudo leer “{}” del Llavero (¿lo rechazaste?)", b.keychain_service());
     }

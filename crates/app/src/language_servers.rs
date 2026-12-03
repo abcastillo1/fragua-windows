@@ -72,7 +72,7 @@ pub fn install_tsgo() -> anyhow::Result<PathBuf> {
     let dir = app_tools_dir().join("tsgo");
     std::fs::create_dir_all(&dir)?;
     let npm = code_quality::which("npm").ok_or_else(|| anyhow::anyhow!("npm not found on PATH"))?;
-    let out = std::process::Command::new(npm)
+    let out = crate::sys::command(npm)
         .arg("install")
         .arg("--prefix")
         .arg(&dir)

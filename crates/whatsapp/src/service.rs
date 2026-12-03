@@ -665,9 +665,7 @@ impl WhatsApp {
     }
 
     fn start_ipc(&self) {
-        let path = ipc::socket_path(&self.shared.dir);
-        let _ = std::fs::remove_file(&path);
-        let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) else { return };
+        let Ok(listener) = ipc::bind(&self.shared.dir) else { return };
         let shared = self.shared.clone();
         let handle = self.rt.handle().clone();
         std::thread::Builder::new()
@@ -682,7 +680,7 @@ impl WhatsApp {
     }
 }
 
-fn serve_ipc(stream: std::os::unix::net::UnixStream, shared: &Arc<Shared>, handle: &tokio::runtime::Handle) {
+fn serve_ipc(stream: ipc::Stream, shared: &Arc<Shared>, handle: &tokio::runtime::Handle) {
     use std::io::{BufRead, BufReader, Write};
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,

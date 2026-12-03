@@ -330,7 +330,7 @@ fn icon_data_uri(path: &std::path::Path) -> Option<String> {
         std::fs::read(path).ok().filter(|b| b.len() < 200_000).map(|b| format!("data:image/svg+xml;base64,{}", b64(&b)))
     } else {
         let tmp = std::env::temp_dir().join(format!("fragua-fab-icon-{}.png", std::process::id()));
-        let ok = std::process::Command::new("sips").args(["-Z", "48", "-s", "format", "png"]).arg(path).arg("--out").arg(&tmp).output().is_ok_and(|o| o.status.success());
+        let ok = crate::sys::command("sips").args(["-Z", "48", "-s", "format", "png"]).arg(path).arg("--out").arg(&tmp).output().is_ok_and(|o| o.status.success());
         let bytes = ok.then(|| std::fs::read(&tmp).ok()).flatten();
         let _ = std::fs::remove_file(&tmp);
         bytes.map(|b| format!("data:image/png;base64,{}", b64(&b)))
@@ -390,6 +390,12 @@ fn make_job(m: &Value, default_model: &str, pick: Option<crate::brave::Pick>) ->
     Some(Job { project, prompt_file, model })
 }
 
+#[cfg(not(target_os = "macos"))]
+fn brave_frontmost() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 /// Is Brave the app in front? (The button only matters, and AppleScript only runs, then.)
 #[allow(unexpected_cfgs)] // objc 0.2 macros
 fn brave_frontmost() -> bool {

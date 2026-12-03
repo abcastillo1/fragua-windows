@@ -64,7 +64,7 @@ mod tests {
         let mut s = StayAwake::default();
         s.set(true);
         assert!(s.is_active());
-        let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+        let out = crate::sys::command("pmset").args(["-g", "assertions"]).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("Fragua is in the foreground"));
         s.set(false);
         assert!(!s.is_active());

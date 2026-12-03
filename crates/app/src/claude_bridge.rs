@@ -80,6 +80,10 @@ pub fn set_dock_count(owner: u64, n: usize) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn set_dock_badge(_label: String) {}
+
+#[cfg(target_os = "macos")]
 #[allow(unexpected_cfgs)] // objc 0.2 macros
 fn set_dock_badge(label: String) {
     use objc::runtime::Object;

@@ -287,6 +287,10 @@ pub fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("JUAN_TERMINAL_STATE_DIR") {
         return PathBuf::from(dir);
     }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("Fragua");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
     home.join("Library/Application Support/juan-terminal")
 }

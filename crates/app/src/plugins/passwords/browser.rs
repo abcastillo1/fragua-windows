@@ -7,7 +7,6 @@
 //! polled (`Tracker`): what's typed is also kept on our side, so a login that sends you to
 //! another site (`login.…` → `app.…`, where that `sessionStorage` isn't visible) is offered too.
 
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -74,7 +73,7 @@ pub static JS_BLOCKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(
 
 fn js(app: &str, code: &str) -> Result<String, String> {
     let script = format!("on run argv\n tell application \"{app}\" to return execute active tab of front window javascript (item 1 of argv)\nend run");
-    let out = Command::new("osascript").arg("-e").arg(script).arg(code).output().map_err(|e| e.to_string())?;
+    let out = crate::sys::command("osascript").arg("-e").arg(script).arg(code).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         if let Ok(mut b) = JS_BLOCKED.lock()
             && b.as_deref() == Some(app)

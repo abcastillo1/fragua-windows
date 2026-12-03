@@ -5,7 +5,10 @@
 //! Response: {"ok":true,"message":"…"} / {"ok":false,"error":"…"}
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+#[cfg(windows)]
+pub use std::net::{TcpListener as Listener, TcpStream as Stream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,8 +44,40 @@ pub fn socket_path(dir: &Path) -> PathBuf {
     dir.join("whatsapp.sock")
 }
 
+/// App side: listen for MCP requests. A Unix socket; on Windows a loopback TCP port whose
+/// number is written to the `whatsapp.sock` file.
+pub fn bind(dir: &Path) -> std::io::Result<Listener> {
+    let path = socket_path(dir);
+    let _ = std::fs::remove_file(&path);
+    #[cfg(unix)]
+    {
+        Listener::bind(&path)
+    }
+    #[cfg(windows)]
+    {
+        let l = Listener::bind("127.0.0.1:0")?;
+        std::fs::write(&path, l.local_addr()?.port().to_string())?;
+        Ok(l)
+    }
+}
+
+fn connect(dir: &Path) -> std::io::Result<Stream> {
+    #[cfg(unix)]
+    {
+        Stream::connect(socket_path(dir))
+    }
+    #[cfg(windows)]
+    {
+        let port: u16 = std::fs::read_to_string(socket_path(dir))?
+            .trim()
+            .parse()
+            .map_err(|_| std::io::Error::other("bad port"))?;
+        Stream::connect(("127.0.0.1", port))
+    }
+}
+
 fn roundtrip(dir: &Path, body: serde_json::Value, timeout: Duration) -> Result<String, String> {
-    let mut stream = UnixStream::connect(socket_path(dir))
+    let mut stream = connect(dir)
         .map_err(|_| "Fragua no está abierto o WhatsApp no está conectado en la app.".to_string())?;
     stream.set_read_timeout(Some(timeout)).ok();
     stream.write_all(format!("{body}\n").as_bytes()).map_err(|e| e.to_string())?;

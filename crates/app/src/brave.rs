@@ -4,20 +4,26 @@
 //! needs Fragua to have the Screen Recording permission.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+#[cfg(target_os = "macos")]
 use core_foundation::array::{CFArray, CFArrayRef};
+#[cfg(target_os = "macos")]
 use core_foundation::base::{CFType, TCFType};
+#[cfg(target_os = "macos")]
 use core_foundation::boolean::CFBoolean;
+#[cfg(target_os = "macos")]
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+#[cfg(target_os = "macos")]
 use core_foundation::number::CFNumber;
+#[cfg(target_os = "macos")]
 use core_foundation::string::CFString;
 use serde_json::{Value, json};
 
 const APP: &str = "Brave Browser";
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
@@ -26,6 +32,10 @@ unsafe extern "C" {
 pub const INSTRUCTIONS: &str = " The user's own Brave browser (with their logins) is reachable through brave_tabs, brave_open, brave_screenshot, brave_eval_js and brave_pick_element (the user points at an element): use them when the user asks to look at, check or screenshot something in their browser or a page that needs their session. Prefer the local dev server URL for their own app as said above.";
 
 pub fn tools() -> Vec<Value> {
+    // Brave is driven through AppleScript: no tools elsewhere.
+    if cfg!(not(target_os = "macos")) {
+        return Vec::new();
+    }
     let target = json!({
         "window": {"type": "integer", "description": "Window index from brave_tabs (1 = frontmost). Default 1."},
         "tab": {"type": "integer", "description": "Tab index inside the window (from brave_tabs). Default: the active tab."},
@@ -94,7 +104,7 @@ fn text(s: impl Into<String>) -> Value {
 
 /// Runs an AppleScript; `argv` reaches the script as `item n of argv` (no quoting needed).
 fn osascript(script: &str, argv: &[&str]) -> Result<String, String> {
-    let out = Command::new("osascript").arg("-e").arg(script).args(argv).output().map_err(|e| format!("osascript: {e}"))?;
+    let out = crate::sys::command("osascript").arg("-e").arg(script).args(argv).output().map_err(|e| format!("osascript: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
     } else {
@@ -213,6 +223,7 @@ fn eval_js(args: &Value) -> Result<String, String> {
     })
 }
 
+#[cfg(target_os = "macos")]
 /// CGWindowID of the Brave window titled `title` (falls back to the frontmost normal Brave window).
 fn brave_window_id(title: &str) -> Option<(u32, bool)> {
     let raw = unsafe { CGWindowListCopyWindowInfo(0, 0) };
@@ -257,7 +268,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let path: PathBuf = dir.join(format!("brave-{ts}.png"));
-    let out = Command::new("screencapture").args(["-x", "-o", &format!("-l{id}")]).arg(&path).output().map_err(|e| format!("screencapture: {e}"))?;
+    let out = crate::sys::command("screencapture").args(["-x", "-o", &format!("-l{id}")]).arg(&path).output().map_err(|e| format!("screencapture: {e}"))?;
     if !out.status.success() || !path.exists() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!(
@@ -265,7 +276,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
         ));
     }
     // Retina captures are huge; Claude downsizes anyway, so shrink to a long edge of 1600 px.
-    let _ = Command::new("sips").args(["-Z", "1600"]).arg(&path).output();
+    let _ = crate::sys::command("sips").args(["-Z", "1600"]).arg(&path).output();
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     Ok(vec![
         text(format!("Brave window {window}: {title} — {url}\nSaved: {}", path.display())),
@@ -411,7 +422,7 @@ pub(crate) fn js_in(target: &str, code: &str) -> Result<String, String> {
 
 /// Bring Fragua back to the front (works from the MCP helper process too).
 pub fn activate_self() {
-    let _ = Command::new("osascript").args(["-e", "tell application id \"dev.juan-terminal.app\" to activate"]).output();
+    let _ = crate::sys::command("osascript").args(["-e", "tell application id \"dev.juan-terminal.app\" to activate"]).output();
 }
 
 /// Let the user pick an element in the active Brave tab (blocks until click, Esc, cancel or
@@ -457,9 +468,9 @@ pub fn pick_element(timeout: Duration) -> Result<Option<Pick>, String> {
         let path = dir.join(format!("pick-{ts}.png"));
         // The overlay is gone already; give the page a frame to repaint.
         std::thread::sleep(Duration::from_millis(120));
-        let ok = Command::new("screencapture").args(["-x", &format!("-R{x},{y},{w},{h}")]).arg(&path).status().is_ok_and(|s| s.success());
+        let ok = crate::sys::command("screencapture").args(["-x", &format!("-R{x},{y},{w},{h}")]).arg(&path).status().is_ok_and(|s| s.success());
         (ok && path.exists()).then(|| {
-            let _ = Command::new("sips").args(["-Z", "1600"]).arg(&path).output();
+            let _ = crate::sys::command("sips").args(["-Z", "1600"]).arg(&path).output();
             path
         })
     });
@@ -512,5 +523,11 @@ fn pick_summary(v: &Value, shot: Option<&std::path::Path>) -> String {
 /// Put a PNG on the clipboard (Claude Code reads it on Ctrl-V).
 pub fn png_to_clipboard(path: &std::path::Path) -> bool {
     let script = "on run argv\n set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)\nend run";
-    Command::new("osascript").arg("-e").arg(script).arg(path).status().is_ok_and(|s| s.success())
+    crate::sys::command("osascript").arg("-e").arg(script).arg(path).status().is_ok_and(|s| s.success())
+}
+
+/// Windows: Brave is driven through AppleScript on the Mac only.
+#[cfg(not(target_os = "macos"))]
+fn brave_window_id(_title: &str) -> Option<(u32, bool)> {
+    None
 }

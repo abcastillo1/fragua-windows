@@ -277,7 +277,7 @@ pub fn make_thumb(src: &Path, w: u32, h: u32) -> Option<PathBuf> {
     let (tw, th) = (((iw * k).ceil() as u32).max(1), ((ih * k).ceil() as u32).max(1));
     std::fs::create_dir_all(out.parent()?).ok()?;
     let tmp = out.with_extension("tmp.png");
-    let ok = std::process::Command::new("/usr/bin/sips")
+    let ok = crate::sys::command("/usr/bin/sips")
         .args(["-s", "format", "png", "-z", &th.to_string(), &tw.to_string()])
         .arg(src)
         .arg("--out")
@@ -528,9 +528,12 @@ pub fn paste(text: String, cx: &mut App) {
 
 // ---- macOS -------------------------------------------------------------------------------
 
+#[cfg(target_os = "macos")]
 use objc::runtime::Object;
+#[cfg(target_os = "macos")]
 use objc::{class, msg_send, sel, sel_impl};
 
+#[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -540,15 +543,17 @@ unsafe extern "C" {
     fn CFRelease(cf: *const std::ffi::c_void);
 }
 
+#[cfg(target_os = "macos")]
 pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
 /// System Settings › Privacy & Security › Accessibility.
 pub fn open_accessibility_settings() {
-    let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
+    crate::sys::open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn post_cmd_v() {
     const KVK_V: u16 = 9;
     const CMD: u64 = 1 << 20;
@@ -566,10 +571,12 @@ unsafe fn post_cmd_v() {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn general() -> *mut Object {
     unsafe { msg_send![class!(NSPasteboard), generalPasteboard] }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn change_count() -> i64 {
     unsafe {
         let pb = general();
@@ -580,11 +587,13 @@ unsafe fn change_count() -> i64 {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn ns_string(s: &str) -> *mut Object {
     let c = std::ffi::CString::new(s).unwrap_or_default();
     unsafe { msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()] }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn rust_string(ns: *mut Object) -> Option<String> {
     if ns.is_null() {
         return None;
@@ -603,6 +612,7 @@ pub enum Copied {
     Files(Vec<String>),
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn ns_data_bytes(data: *mut Object) -> Option<Vec<u8>> {
     if data.is_null() {
         return None;
@@ -614,6 +624,7 @@ unsafe fn ns_data_bytes(data: *mut Object) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// (what was copied, app in front, its bundle path), or None for concealed copies (password
 /// managers) and types we don't keep.
 unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
@@ -690,6 +701,7 @@ unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Put file URLs on the pasteboard (pastes the files in Finder, attaches them in mail…).
 unsafe fn write_files(files: &[String]) {
     unsafe {
@@ -709,6 +721,7 @@ unsafe fn write_files(files: &[String]) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Pid of the app in front (to paste back into it).
 pub fn frontmost_pid() -> Option<i32> {
     unsafe {
@@ -725,6 +738,7 @@ pub fn frontmost_pid() -> Option<i32> {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe fn activate_pid(pid: i32) {
     unsafe {
         let app: *mut Object = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
@@ -737,12 +751,12 @@ unsafe fn activate_pid(pid: i32) {
 
 /// Reveal in Finder.
 pub fn reveal(path: &Path) {
-    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+    crate::sys::reveal(path);
 }
 
 /// Open with the default app (files) or browser (links).
 pub fn open(target: &str) {
-    let _ = std::process::Command::new("/usr/bin/open").arg(target).spawn();
+    crate::sys::open(target);
 }
 
 /// "5 min", "2 h", "ayer"… (cards).
@@ -796,3 +810,28 @@ mod tests {
         assert_eq!(classify("Minneapolis 55410"), Kind::Text);
     }
 }
+
+// ---- Windows: the clipboard history isn't wired up yet (nothing is captured) ------------
+
+#[cfg(not(target_os = "macos"))]
+pub fn accessibility_trusted() -> bool {
+    false
+}
+#[cfg(not(target_os = "macos"))]
+unsafe fn post_cmd_v() {}
+#[cfg(not(target_os = "macos"))]
+unsafe fn change_count() -> i64 {
+    0
+}
+#[cfg(not(target_os = "macos"))]
+unsafe fn read_pasteboard() -> Option<(Copied, String, String)> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+unsafe fn write_files(_files: &[String]) {}
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_pid() -> Option<i32> {
+    None
+}
+#[cfg(not(target_os = "macos"))]
+unsafe fn activate_pid(_pid: i32) {}

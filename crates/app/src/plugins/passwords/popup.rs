@@ -80,6 +80,10 @@ fn anchored(frame: (f64, f64, f64, f64), h: f32, cx: &App) -> Bounds<Pixels> {
     Bounds::new(point(px(ox), px(oy)), size(px(W), px(h)))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn float_everywhere(_window: &Window) {}
+
+#[cfg(target_os = "macos")]
 /// Show on every Space, also over full-screen apps (where the login field may be).
 #[allow(unexpected_cfgs)] // objc 0.2 macros
 fn float_everywhere(window: &Window) {

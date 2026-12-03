@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use gpui::{ClickEvent, Context, PromptLevel, Render, SharedString, Task, Timer, Window, div, prelude::*, px};
@@ -46,7 +45,7 @@ pub fn app_name(exe: &str, fallback: &str) -> String {
 /// pid → (ppid, exe) for every process.
 fn process_table() -> HashMap<i32, (i32, String)> {
     let mut t = HashMap::new();
-    if let Ok(o) = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,ppid=,comm="]).output() {
+    if let Ok(o) = crate::sys::command("/bin/ps").args(["-A", "-ww", "-o", "pid=,ppid=,comm="]).output() {
         for line in String::from_utf8_lossy(&o.stdout).lines() {
             let mut it = line.trim_start().splitn(2, char::is_whitespace);
             let (Some(pid), Some(rest)) = (it.next(), it.next()) else { continue };
@@ -122,7 +121,7 @@ pub fn scan() -> anyhow::Result<Vec<Listener>> {
 
 /// `app_pid`: the Fragua process whose descendants count as "ours".
 pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
-    let out = Command::new("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output()?;
+    let out = crate::sys::command("/usr/sbin/lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output()?;
     // lsof exits 1 when nothing matches.
     let map = parse_lsof(&String::from_utf8_lossy(&out.stdout));
     if map.is_empty() {
@@ -130,7 +129,7 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
     }
     let pids: Vec<String> = map.keys().map(|p| p.to_string()).collect();
     let mut commands: HashMap<i32, String> = HashMap::new();
-    if let Ok(ps) = Command::new("/bin/ps").args(["-ww", "-o", "pid=,args=", "-p", &pids.join(",")]).output() {
+    if let Ok(ps) = crate::sys::command("/bin/ps").args(["-ww", "-o", "pid=,args=", "-p", &pids.join(",")]).output() {
         for line in String::from_utf8_lossy(&ps.stdout).lines() {
             let line = line.trim_start();
             if let Some((pid, args)) = line.split_once(' ') {
@@ -141,7 +140,7 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
         }
     }
     let mut cwds: HashMap<i32, PathBuf> = HashMap::new();
-    if let Ok(o) = Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-F", "pn", "-p", &pids.join(",")]).output() {
+    if let Ok(o) = crate::sys::command("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-F", "pn", "-p", &pids.join(",")]).output() {
         let mut pid = None;
         for line in String::from_utf8_lossy(&o.stdout).lines() {
             if let Some(p) = line.strip_prefix('p') {
@@ -168,13 +167,13 @@ pub fn scan_for(app_pid: i32) -> anyhow::Result<Vec<Listener>> {
 }
 
 fn alive(pid: i32) -> bool {
-    unsafe { libc::kill(pid, 0) == 0 }
+    crate::sys::pid_alive(pid)
 }
 
 /// SIGTERM, then SIGKILL if it's still alive after ~1.5 s.
 pub fn kill(pid: i32) -> anyhow::Result<()> {
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        anyhow::bail!("kill {pid}: {}", std::io::Error::last_os_error());
+    if let Err(e) = crate::sys::terminate(pid) {
+        anyhow::bail!("kill {pid}: {e}");
     }
     for _ in 0..15 {
         std::thread::sleep(Duration::from_millis(100));
@@ -182,7 +181,7 @@ pub fn kill(pid: i32) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    crate::sys::force_kill(pid);
     Ok(())
 }
 
@@ -548,7 +547,7 @@ mod tests {
         let me = std::process::id() as i32;
         assert!(found.iter().any(|x| x.pid == me && x.ports.iter().any(|p| p.0 == port)), "port {port} not found");
         // A child of this process counts as "ours".
-        let mut child = Command::new("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
+        let mut child = crate::sys::command("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
         let cpid = child.id() as i32;
         let ok = (0..50).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
@@ -558,7 +557,7 @@ mod tests {
         kill(child.id() as i32).unwrap();
         let _ = child.wait();
         // Kill a child that listens.
-        let mut child = Command::new("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
+        let mut child = crate::sys::command("/usr/bin/python3").args(["-c", "import socket,time;s=socket.socket();s.bind(('127.0.0.1',0));s.listen();time.sleep(30)"]).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(500));
         kill(child.id() as i32).unwrap();
         assert!(child.wait().is_ok());

@@ -44,7 +44,7 @@ pub fn list_files(roots: &[Root]) -> Vec<IndexedFile> {
 }
 
 fn git_ls_files(root: &Root, out: &mut Vec<IndexedFile>) -> anyhow::Result<()> {
-    let output = Command::new("git")
+    let output = no_window_command("git")
         .arg("-C")
         .arg(&root.path)
         .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
@@ -345,7 +345,7 @@ mod tests {
 
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        let git = |args: &[&str]| no_window_command("git").arg("-C").arg(&repo).args(args).output().unwrap();
         git(&["init", "-q"]);
         fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
         fs::write(repo.join("ignored.txt"), "hello").unwrap();
@@ -398,4 +398,16 @@ mod tests {
         assert_eq!(fs::read_to_string(&f).unwrap(), "Y bar X\r\nY\nfoo_baz Y");
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// `Command::new` that never flashes a console window on Windows.
+fn no_window_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
 }

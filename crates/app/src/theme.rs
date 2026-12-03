@@ -26,6 +26,10 @@ pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn set_native_appearance(_light: bool) {}
+
+#[cfg(target_os = "macos")]
 /// Native chrome (menus, context menus, file dialogs, scrollers) follows the app theme.
 #[allow(unexpected_cfgs)] // objc 0.2 macros
 fn set_native_appearance(light: bool) {
@@ -43,8 +47,14 @@ fn set_native_appearance(light: bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
+#[cfg(target_os = "macos")]
 pub const UI_FONT: &str = ".SystemUIFont";
+#[cfg(not(target_os = "macos"))]
+pub const MONO_FONT: &str = "Consolas";
+#[cfg(not(target_os = "macos"))]
+pub const UI_FONT: &str = "Segoe UI";
 pub const TERM_LINE_HEIGHT: f32 = 1.3;
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 /// Code editor text renders this much larger than the base font size.

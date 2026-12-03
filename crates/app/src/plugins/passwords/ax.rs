@@ -67,7 +67,7 @@ pub fn open_settings() {
     if unsafe { AXIsProcessTrustedWithOptions(opts.as_CFTypeRef()) } {
         return;
     }
-    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
+    let _ = crate::sys::command("open").arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
 }
 
 /// An accessibility element (retained).
@@ -295,7 +295,7 @@ pub fn js_browser(bundle: &str) -> Option<&'static str> {
 fn applescript_url(bundle: &str) -> Option<String> {
     let app = browser_app_name(bundle)?;
     let script = if app == "Safari" { "tell application \"Safari\" to return URL of front document".to_string() } else { format!("tell application \"{app}\" to return URL of active tab of front window") };
-    let out = std::process::Command::new("osascript").args(["-e", &script]).output().ok()?;
+    let out = crate::sys::command("osascript").args(["-e", &script]).output().ok()?;
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !s.is_empty()).then_some(s)
 }

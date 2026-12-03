@@ -257,15 +257,21 @@ fn write_lockfile(inner: &Inner) -> anyhow::Result<()> {
         "workspaceFolders": folders,
         "ideName": IDE_NAME,
         "transport": "ws",
-        "runningInWindows": false,
+        "runningInWindows": cfg!(windows),
         "authToken": inner.token,
     });
     let dir = inner.lockfile.parent().expect("lockfile has a parent");
     std::fs::create_dir_all(dir)?;
     let tmp = inner.lockfile.with_extension("lock.tmp");
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(body.to_string().as_bytes())?;
     }
     std::fs::rename(tmp, &inner.lockfile)?;

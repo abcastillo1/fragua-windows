@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 fn keychain_set(account: &str, value: &str) -> Result<()> {
-    let out = Command::new("/usr/bin/security")
+    let out = crate::sys::command("/usr/bin/security")
         .args(["add-generic-password", "-U", "-s", SERVICE, "-a", account, "-l", "Fragua Google", "-w", value])
         .stdin(Stdio::null())
         .output()
@@ -37,12 +37,12 @@ fn keychain_set(account: &str, value: &str) -> Result<()> {
 }
 
 fn keychain_get(account: &str) -> Option<String> {
-    let out = Command::new("/usr/bin/security").args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"]).stdin(Stdio::null()).output().ok()?;
+    let out = crate::sys::command("/usr/bin/security").args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"]).stdin(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 fn keychain_delete(account: &str) {
-    let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", SERVICE, "-a", account]).stdin(Stdio::null()).output();
+    let _ = crate::sys::command("/usr/bin/security").args(["delete-generic-password", "-s", SERVICE, "-a", account]).stdin(Stdio::null()).output();
 }
 
 fn state_file() -> std::path::PathBuf {
@@ -161,7 +161,7 @@ pub fn login() -> Result<String> {
         enc(&redirect),
         enc(SCOPES)
     );
-    let _ = Command::new("/usr/bin/open").arg(&url).spawn();
+    crate::sys::open(&url);
     CANCEL.store(false, Ordering::Relaxed);
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(300);

@@ -23,7 +23,7 @@ impl HttpConfig {
 /// Move a stored collection / environment to the Trash.
 pub fn trash(path: &Path) -> anyhow::Result<()> {
     let script = format!("tell application \"Finder\" to delete POSIX file \"{}\"", path.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
-    let out = std::process::Command::new("osascript").args(["-e", &script]).output()?;
+    let out = crate::sys::command("osascript").args(["-e", &script]).output()?;
     anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(())
 }
@@ -113,7 +113,7 @@ impl Render for HttpConfig {
                     .child(button("http-cfg-folder", "icons/finder.svg", "Carpeta").on_click(|_, _, _| {
                         let d = store::dir();
                         let _ = std::fs::create_dir_all(&d);
-                        let _ = std::process::Command::new("/usr/bin/open").arg(d).spawn();
+                        crate::sys::open(d);
                     })),
             )
             .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("También puedes arrastrar archivos .postman_collection.json o .postman_environment.json a la ventana."))
