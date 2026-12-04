@@ -74,6 +74,8 @@ struct Info {
 /// Swipe-to-reply: how far the bubble follows (px) and the distance that triggers the reply.
 const SWIPE_MAX: f32 = 90.;
 const SWIPE_REPLY: f32 = 60.;
+/// WhatsApp lets you edit a sent message for 15 minutes.
+const EDIT_WINDOW_SECS: i64 = 15 * 60;
 /// Bubble-sized preview of a PDF's first page (top part), above its file card.
 const DOC_PREVIEW_W: f32 = 280.;
 const DOC_PREVIEW_H: f32 = 150.;
@@ -244,6 +246,8 @@ pub struct ChatView {
     composer: Entity<TextArea>,
     attachments: Vec<PathBuf>,
     reply_to: Option<Rc<ChatMessage>>,
+    /// One of my messages whose text is in the composer to be edited.
+    editing: Option<Rc<ChatMessage>>,
     menu: Option<Menu>,
     forward: Option<Forward>,
     stickers_open: bool,
@@ -348,6 +352,7 @@ impl ChatView {
             TextAreaEvent::Cancel => {
                 this.info = None;
                 this.reply_to = None;
+                this.cancel_edit(cx);
                 this.stickers_open = false;
                 cx.notify();
             }
@@ -386,6 +391,7 @@ impl ChatView {
             composer,
             attachments: Vec::new(),
             reply_to: None,
+            editing: None,
             menu: None,
             forward: None,
             stickers_open: false,
@@ -652,10 +658,52 @@ impl ChatView {
         cx.notify();
     }
 
+    /// My text messages can be edited for 15 minutes after sending, like on the phone.
+    fn can_edit(m: &ChatMessage) -> bool {
+        m.from_me && m.kind == MsgKind::Text && whatsapp::store::now() - m.ts < EDIT_WINDOW_SECS
+    }
+
+    /// Put `m`'s text in the composer; sending then replaces it instead of sending a new one.
+    fn start_edit(&mut self, m: Rc<ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = WhatsApp::global().editable_text(&m.chat, &m.id).unwrap_or_else(|| m.text.clone());
+        self.interacted(cx);
+        self.reply_to = None;
+        self.attachments.clear();
+        self.editing = Some(m);
+        self.composer.update(cx, |c, cx| c.set_text(&text, cx));
+        window.focus(&self.composer.focus_handle(cx));
+        cx.notify();
+    }
+
+    /// Leave edit mode and empty the composer (it held the message being edited).
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.composer.update(cx, |c, cx| c.set_text("", cx));
+            cx.notify();
+        }
+    }
+
     fn send(&mut self, cx: &mut Context<Self>) {
         self.interacted(cx);
         let text = self.composer.read(cx).content.trim().to_string();
         let wa = WhatsApp::global();
+        if let Some(m) = self.editing.take() {
+            let old = wa.editable_text(&m.chat, &m.id).unwrap_or_else(|| m.text.clone());
+            if text.is_empty() {
+                // Nothing to send: keep editing rather than wiping the message.
+                self.editing = Some(m);
+                return;
+            }
+            if text != old.trim() {
+                wa.edit_message(&m.chat, &m.id, &text);
+            }
+            if self.last_typing_sent.take().is_some() {
+                wa.typing(&self.jid, false);
+            }
+            self.composer.update(cx, |c, cx| c.set_text("", cx));
+            cx.notify();
+            return;
+        }
         let quote = self.reply_to.as_ref().map(|m| m.id.clone());
         if !self.attachments.is_empty() {
             let files = std::mem::take(&mut self.attachments);
@@ -2804,6 +2852,7 @@ impl ChatView {
             return;
         }
         self.interacted(cx);
+        self.cancel_edit(cx);
         self.reply_to = Some(m);
         window.focus(&self.composer.focus_handle(cx));
         cx.notify();
@@ -2997,11 +3046,19 @@ impl ChatView {
             }))
             .when(m.kind != MsgKind::Revoked, |d| d.child(emojis))
             .child(item("m-reply", "Responder".into()).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.cancel_edit(cx);
                 this.reply_to = Some(m_reply.clone());
                 this.menu = None;
                 w.focus(&this.composer.focus_handle(cx));
                 cx.notify();
             })));
+        if Self::can_edit(&m) {
+            let m_edit = m.clone();
+            list = list.child(item("m-edit", "Editar".into()).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.menu = None;
+                this.start_edit(m_edit.clone(), w, cx);
+            })));
+        }
         if m.kind != MsgKind::Revoked {
             list = list.child(item("m-forward", "Reenviar…".into()).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                 this.menu = None;
@@ -3309,6 +3366,30 @@ impl ChatView {
                 )
                 .into_any_element();
         }
+        let editing = self.editing.as_ref().map(|m| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mx(px(12.))
+                .mb(px(6.))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .bg(theme::rgb(theme::SIDEBAR_BG))
+                .child(div().w(px(3.)).h(px(40.)).bg(theme::rgb(wa_ui::GREEN)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(11.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(wa_ui::GREEN)).child("Editando mensaje"))
+                        .child(div().text_size(px(12.)).truncate().text_color(theme::rgb(theme::TEXT_MUTED)).child(m.preview())),
+                )
+                .child(round("edit-x", "icons/close.svg", "Cancelar edición").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.cancel_edit(cx);
+                })))
+        });
         let reply = self.reply_to.as_ref().map(|r| {
             div()
                 .flex()
@@ -3405,6 +3486,7 @@ impl ChatView {
             .flex_col()
             .pt(px(6.))
             .children(self.render_stickers(cx))
+            .children(editing)
             .children(reply)
             .children(chips)
             .child(
