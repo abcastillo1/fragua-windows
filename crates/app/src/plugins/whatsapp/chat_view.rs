@@ -672,6 +672,20 @@ impl ChatView {
         self.list.scroll_to(ListOffset { item_ix: top.item_ix + added, offset_in_item: top.offset_in_item });
     }
 
+    /// Scroll the messages a step (arrow keys) or a screenful (page keys); reaching the top
+    /// loads older ones like the wheel does.
+    fn scroll_keys(&mut self, down: bool, page: bool, cx: &mut Context<Self>) {
+        let max = self.list.max_offset_for_scrollbar().height;
+        let cur = -self.list.scroll_px_offset_for_scrollbar().y;
+        let step = if page { (self.list.viewport_bounds().size.height * 0.85).max(px(80.)) } else { px(70.) };
+        let to = if down { (cur + step).min(max) } else { (cur - step).max(px(0.)) };
+        self.list.set_offset_from_scrollbar(gpui::point(px(0.), -to));
+        if !down && to <= px(1.) {
+            self.load_older(cx);
+        }
+        cx.notify();
+    }
+
     /// Nothing older on this computer: ask the phone (once per oldest message).
     fn ask_phone(&mut self, cx: &mut Context<Self>) {
         let Some(oldest) = self.items.iter().find_map(|i| match i {
@@ -4075,6 +4089,29 @@ impl Render for ChatView {
             .size_full()
             .bg(theme::rgb(wa_ui::CHAT_BG))
             .on_action(cx.listener(|this, _: &SearchInChat, w, cx| this.open_search(w, cx)))
+            // ↑ / ↓ scroll the messages while the composer is empty (with text they move the
+            // cursor); Re Pág / Av Pág always scroll a screenful.
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                let k = &e.keystroke;
+                if k.modifiers.modified() || this.menu.is_some() || this.forward.is_some() || this.zoom.is_some() || this.info.is_some() {
+                    return;
+                }
+                let (down, page) = match k.key.as_str() {
+                    "up" => (false, false),
+                    "down" => (true, false),
+                    "pageup" => (false, true),
+                    "pagedown" => (true, true),
+                    _ => return,
+                };
+                if !page {
+                    let c = this.composer.read(cx);
+                    if !c.content.is_empty() || c.popup || this.search.is_some() {
+                        return;
+                    }
+                }
+                this.scroll_keys(down, page, cx);
+                cx.stop_propagation();
+            }))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && (this.info.is_some() || this.zoom.is_some()) {
                     if this.zoom.take().is_none() {
