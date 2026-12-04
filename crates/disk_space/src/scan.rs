@@ -1,6 +1,6 @@
 //! Folder sizes and the search for regenerable folders.
 //!
-//! Plain `read_dir` walks with an explicit stack (no recursion depth limit to hit), cancellable
+//! Plain `read_dir` walks with an explicit stack shared by a few threads, cancellable
 //! through an `AtomicBool`. Symlinks and Windows junctions are counted as themselves and never
 //! followed: `AppData` and old Windows profiles are full of junctions that point back up the
 //! tree, and following them would count folders twice (or loop).
@@ -8,6 +8,7 @@
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::SystemTime;
 
 use crate::rules::{self, Kind, Places, Safety};
@@ -71,8 +72,23 @@ fn stored_bytes(meta: &Metadata) -> u64 {
     }
 }
 
+/// Threads for one measurement: disk reads overlap well on SSDs; more than 8 only adds
+/// contention.
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8)
+}
+
+/// Bytes, files and newest modification counted by one worker.
+#[derive(Default)]
+struct Tally {
+    bytes: u64,
+    files: u64,
+    newest: Option<SystemTime>,
+}
+
 /// Total size of `path`. Unreadable entries are skipped. Returns what was counted so far if
-/// `cancel` is set.
+/// `cancel` is set. Folders are walked by several threads sharing one stack: a worker that
+/// finds no folder to take waits until the others push more or all are done.
 pub fn measure(path: &Path, cancel: &AtomicBool) -> Entry {
     let mut out = Entry { path: path.to_path_buf(), ..Default::default() };
     let Ok(meta) = std::fs::symlink_metadata(path) else { return out };
@@ -83,26 +99,64 @@ pub fn measure(path: &Path, cancel: &AtomicBool) -> Entry {
         return out;
     }
     out.is_dir = true;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() && !is_link(&m) {
-                stack.push(e.path());
-                continue;
-            }
-            out.bytes += stored_bytes(&m);
-            out.files += 1;
-            if let Ok(t) = m.modified() {
-                out.newest = Some(out.newest.map_or(t, |n| n.max(t)));
-            }
-        }
+    // (folders to read, workers reading one right now)
+    let shared = (Mutex::new((vec![path.to_path_buf()], 0usize)), Condvar::new());
+    let tallies: Vec<Tally> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers()).map(|_| s.spawn(|| walk_worker(&shared, cancel))).collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    for t in tallies {
+        out.bytes += t.bytes;
+        out.files += t.files;
+        out.newest = out.newest.max(t.newest);
     }
     out
+}
+
+fn walk_worker(shared: &(Mutex<(Vec<PathBuf>, usize)>, Condvar), cancel: &AtomicBool) -> Tally {
+    let (lock, cv) = shared;
+    let mut t = Tally::default();
+    loop {
+        let dir = {
+            let Ok(mut g) = lock.lock() else { return t };
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    cv.notify_all();
+                    return t;
+                }
+                if let Some(d) = g.0.pop() {
+                    g.1 += 1;
+                    break d;
+                }
+                if g.1 == 0 {
+                    cv.notify_all();
+                    return t;
+                }
+                let Ok(next) = cv.wait(g) else { return t };
+                g = next;
+            }
+        };
+        let mut found = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let Ok(m) = e.metadata() else { continue };
+                if m.is_dir() && !is_link(&m) {
+                    found.push(e.path());
+                    continue;
+                }
+                t.bytes += stored_bytes(&m);
+                t.files += 1;
+                if let Ok(time) = m.modified() {
+                    t.newest = t.newest.max(Some(time));
+                }
+            }
+        }
+        if let Ok(mut g) = lock.lock() {
+            g.0.extend(found);
+            g.1 -= 1;
+        }
+        cv.notify_all();
+    }
 }
 
 /// The direct children of `dir`, each measured, biggest first. `on_progress` gets the
