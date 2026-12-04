@@ -1043,13 +1043,16 @@ async fn replay_deleted_chats(shared: &Arc<Shared>, client: &Arc<Client>) {
     if shared.store.meta(KEY).is_some() {
         return;
     }
+    // The outcome is kept in `meta` (there is no log file) to tell why chats didn't go away.
+    shared.store.set_meta("deleted_chats_replay_status", "running");
     match client.resync_app_state_collection(whatsapp_rust::WAPatchName::RegularHigh).await {
         Ok(r) if r.all_synced() => {
             shared.store.set_meta(KEY, "1");
+            shared.store.set_meta("deleted_chats_replay_status", "ok");
             shared.emit(Update::Chats);
         }
-        Ok(_) => log::warn!("whatsapp: replay deleted chats: not fully synced, will retry next launch"),
-        Err(e) => log::warn!("whatsapp: replay deleted chats: {e}"),
+        Ok(r) => shared.store.set_meta("deleted_chats_replay_status", &format!("incomplete: {r:?}")),
+        Err(e) => shared.store.set_meta("deleted_chats_replay_status", &format!("error: {e}")),
     }
 }
 
