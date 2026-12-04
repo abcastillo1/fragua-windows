@@ -429,7 +429,7 @@ impl Default for ToolsPanel {
 }
 
 /// iOS-style on/off switch.
-fn switch(on: bool) -> gpui::Div {
+pub(crate) fn switch(on: bool) -> gpui::Div {
     div()
         .flex_none()
         .w(px(26.))

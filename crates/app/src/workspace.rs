@@ -285,6 +285,7 @@ pub struct Workspace {
     /// Launcher action waiting for its project to become active.
     pending_launch: Option<(String, crate::launcher::ProjectAction)>,
     tools_panel: Option<Entity<ToolsPanel>>,
+    pub(crate) mcp_panel: Option<Entity<crate::mcp_panel::McpPanel>>,
     pub(crate) diff: Option<Entity<DiffView>>,
     pub(crate) diff_active: bool,
     /// File index per project (built on demand with `git ls-files`, never watched).
@@ -422,6 +423,7 @@ impl Workspace {
             pending_git_repos: None,
             pending_launch: None,
             tools_panel: None,
+            mcp_panel: None,
             diff: None,
             diff_active: false,
             index: HashMap::new(),
@@ -1257,7 +1259,7 @@ impl Workspace {
         sp
     }
 
-    fn project_repos(&self) -> Vec<(String, PathBuf)> {
+    pub(crate) fn project_repos(&self) -> Vec<(String, PathBuf)> {
         self.active_project().map(|p| p.repositories.iter().filter(|r| r.path.is_dir()).map(|r| (r.name.clone(), r.path.clone())).collect()).unwrap_or_default()
     }
 

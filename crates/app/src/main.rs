@@ -31,6 +31,7 @@ mod hover_preview;
 mod language_servers;
 mod launcher;
 mod markdown_live;
+mod mcp_panel;
 mod moli;
 mod plugins;
 // Built-in plugins live in `plugins/<plugin>/`; re-exported here so `crate::<module>` paths

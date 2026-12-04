@@ -217,9 +217,169 @@ pub fn is_enabled(group: &Group, off: &BTreeSet<String>) -> bool {
     }
 }
 
+/// Where an MCP server is configured (Claude Code's `-s` scopes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum McpScope {
+    /// `~/.claude.json` → `mcpServers`: every project.
+    User,
+    /// `~/.claude.json` → `projects.<repo>.mcpServers`: only that repo, only you.
+    Local,
+    /// `<repo>/.mcp.json`: checked into the repo.
+    Project,
+}
+
+impl McpScope {
+    pub fn flag(self) -> &'static str {
+        match self {
+            McpScope::User => "user",
+            McpScope::Local => "local",
+            McpScope::Project => "project",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            McpScope::User => "global",
+            McpScope::Local => "local",
+            McpScope::Project => ".mcp.json",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct McpServer {
+    pub name: String,
+    pub scope: McpScope,
+    /// Repo the server belongs to (local / project scope).
+    pub repo: Option<PathBuf>,
+    /// What it runs: the command line or the URL.
+    pub target: String,
+}
+
+impl McpServer {
+    pub fn id(&self) -> String {
+        format!("mcp:{}", self.name)
+    }
+}
+
+fn target_of(v: &Value) -> String {
+    if let Some(url) = v.get("url").and_then(|u| u.as_str()) {
+        return url.to_string();
+    }
+    let mut parts: Vec<String> = v.get("command").and_then(|c| c.as_str()).map(|c| vec![c.to_string()]).unwrap_or_default();
+    if let Some(args) = v.get("args").and_then(|a| a.as_array()) {
+        parts.extend(args.iter().filter_map(|a| a.as_str().map(String::from)));
+    }
+    parts.join(" ")
+}
+
+/// Every MCP server Claude Code would load for these repos (ours excluded), user scope first.
+pub fn mcp_servers(repos: &[PathBuf]) -> Vec<McpServer> {
+    let mut out: Vec<McpServer> = Vec::new();
+    let mut push = |map: Option<&Value>, scope: McpScope, repo: Option<&PathBuf>| {
+        for (name, v) in map.and_then(|m| m.as_object()).into_iter().flatten() {
+            if name == "juan-terminal" || out.iter().any(|s| &s.name == name && s.scope == scope && s.repo.as_ref() == repo) {
+                continue;
+            }
+            out.push(McpServer { name: name.clone(), scope, repo: repo.cloned(), target: target_of(v) });
+        }
+    };
+    if let Some(cfg) = std::fs::read_to_string(home().join(".claude.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        push(cfg.get("mcpServers"), McpScope::User, None);
+        for r in repos {
+            push(cfg.get("projects").and_then(|p| p.get(r.to_string_lossy().as_ref())).and_then(|p| p.get("mcpServers")), McpScope::Local, Some(r));
+        }
+    }
+    for r in repos {
+        if let Some(v) = std::fs::read_to_string(r.join(".mcp.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+            push(v.get("mcpServers"), McpScope::Project, Some(r));
+        }
+    }
+    out
+}
+
+/// Switch an MCP server on/off for Claude sessions started in Fragua.
+pub fn set_mcp_enabled(name: &str, enabled: bool) -> std::io::Result<()> {
+    let g = Group { id: format!("mcp:{name}"), name: name.into(), desc: String::new(), kind: Kind::Mcp, items: vec![name.into()] };
+    set_enabled(&g, enabled)
+}
+
+fn run_claude(args: &[String], cwd: &Path) -> anyhow::Result<String> {
+    let claude = crate::moli::claude_bin().ok_or_else(|| anyhow::anyhow!("`claude` not found in PATH"))?;
+    let out = crate::sys::command(claude).args(args).current_dir(cwd).stdin(std::process::Stdio::null()).output()?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        let err = text(&out.stderr);
+        anyhow::bail!("{}", if err.is_empty() { text(&out.stdout) } else { err })
+    }
+}
+
+/// `claude mcp remove -s <scope> <name>` (run in the repo for local/project scope).
+pub fn remove_mcp(server: &McpServer) -> anyhow::Result<()> {
+    let cwd = server.repo.clone().unwrap_or_else(home);
+    run_claude(&["mcp".into(), "remove".into(), "-s".into(), server.scope.flag().into(), server.name.clone()], &cwd)?;
+    // Forget its off switch, so a reinstall under the same name starts on.
+    let mut set = disabled();
+    if set.remove(&server.id()) {
+        let _ = save(&set);
+        refresh_settings();
+    }
+    Ok(())
+}
+
+/// The `claude` arguments that install a server: a full `claude mcp add …` pasted as is, a URL
+/// (HTTP transport) or a command line (stdio).
+pub fn add_args(name: &str, target: &str, scope: McpScope) -> Result<Vec<String>, String> {
+    let target = target.trim();
+    let name = name.trim();
+    if let Some(rest) = target.strip_prefix("claude ") {
+        let args = shlex::split(rest).ok_or("Unbalanced quotes in the command")?;
+        if args.first().map(String::as_str) != Some("mcp") || args.get(1).map(String::as_str) != Some("add") && args.get(1).map(String::as_str) != Some("add-json") {
+            return Err("Only `claude mcp add …` commands can be pasted here".into());
+        }
+        return Ok(args);
+    }
+    if name.is_empty() {
+        return Err("Give the server a name".into());
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+        return Err("Name: letters, numbers, - _ . only".into());
+    }
+    if target.is_empty() {
+        return Err("Give a URL or the command that starts the server".into());
+    }
+    let mut args: Vec<String> = ["mcp", "add", "-s", scope.flag()].map(String::from).to_vec();
+    if target.starts_with("http://") || target.starts_with("https://") {
+        let transport = if target.trim_end_matches('/').ends_with("/sse") { "sse" } else { "http" };
+        args.extend(["--transport".into(), transport.into(), name.into(), target.into()]);
+    } else {
+        let cmd = shlex::split(target).filter(|c| !c.is_empty()).ok_or("Unbalanced quotes in the command")?;
+        args.extend([name.to_string(), "--".into()]);
+        args.extend(cmd);
+    }
+    Ok(args)
+}
+
+/// Install a server with `claude mcp add` (in the repo for local/project scope).
+pub fn add_mcp(args: &[String], repo: Option<&Path>) -> anyhow::Result<String> {
+    let cwd = repo.map(Path::to_path_buf).unwrap_or_else(home);
+    run_claude(args, &cwd)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::mcp_prefix;
+    use super::{McpScope, add_args, mcp_prefix};
+
+    #[test]
+    fn add_commands() {
+        assert_eq!(add_args("ctx", "https://mcp.example.com/mcp", McpScope::User).unwrap(), ["mcp", "add", "-s", "user", "--transport", "http", "ctx", "https://mcp.example.com/mcp"]);
+        assert_eq!(add_args("fs", "npx -y @mcp/fs \"/a b\"", McpScope::Local).unwrap(), ["mcp", "add", "-s", "local", "fs", "--", "npx", "-y", "@mcp/fs", "/a b"]);
+        assert_eq!(add_args("", "claude mcp add x -- y", McpScope::User).unwrap(), ["mcp", "add", "x", "--", "y"]);
+        assert!(add_args("", "npx x", McpScope::User).is_err());
+        assert!(add_args("a", "claude rm -rf", McpScope::User).is_err());
+    }
 
     #[test]
     fn prefix() {

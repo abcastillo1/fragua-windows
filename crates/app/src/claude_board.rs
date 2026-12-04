@@ -228,7 +228,7 @@ impl Workspace {
             .pb(px(8.))
             .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("CLAUDE SESSIONS"))
             .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(summary.join(" · ")));
-        let mut list = div().id("claude-board").flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(16.)).flex_1().min_h_0().overflow_y_scroll();
+        let mut list = div().flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(14.));
         if rows.is_empty() {
             list = list.child(
                 div()
@@ -243,7 +243,10 @@ impl Workspace {
         for (i, r) in rows.into_iter().enumerate() {
             list = list.child(self.render_session_card(i, r, now, cx));
         }
-        div().flex().flex_col().size_full().child(header).child(list).into_any_element()
+        let repos: Vec<std::path::PathBuf> = self.project_repos().into_iter().map(|(_, p)| p).collect();
+        let mcp = self.mcp_panel.get_or_insert_with(|| cx.new(|_| crate::mcp_panel::McpPanel::new())).clone();
+        mcp.update(cx, |m, _| m.set_repos(repos));
+        div().id("claude-board").flex().flex_col().size_full().overflow_y_scroll().child(header).child(list).child(mcp).into_any_element()
     }
 
     fn render_session_card(&self, i: usize, r: Row, now: Instant, cx: &mut Context<Self>) -> gpui::AnyElement {
