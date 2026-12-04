@@ -123,6 +123,17 @@ folders and OS folders whatever the UI asks. Walks never follow symlinks or Wind
 (profiles are full of junctions that loop back) and stop at a recognised folder. One scan per
 click, no watchers (D8); the page streams results through a channel and cancels on close.
 
+## D21 — Disk space also shows memory, installed programs and startup items
+The page has tabs: Disco, Memoria, Programas, Arranque and Opinión de Claude. Each reads its data
+when first shown or on "Actualizar" (one process snapshot, one registry walk), never on a timer.
+The registry is read through the Win32 API in `platform` (not `reg.exe`, whose output is in the
+console code page and mangles accents). Startup items are switched off the way Task Manager
+does it, with the `Explorer\StartupApproved` flag (first byte `03`), so the program's own entry
+is untouched and switching back on restores it; items for every user need admin rights and
+are sent to Task Manager instead of elevating. "Desinstalar" runs the program's registered
+uninstaller (two clicks). The opinion sends Claude names, sizes, memory figures and the disk
+findings (no file contents) and shows its Markdown plan.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

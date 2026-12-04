@@ -671,6 +671,207 @@ pub fn volumes() -> Vec<std::path::PathBuf> {
     }
 }
 
+/// Physical memory as (total, available) bytes.
+pub fn memory_status() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: dwLength set as the API requires; struct owned here.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some((m.ullTotalPhys, m.ullAvailPhys))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let sysctl = |k: &str| Command::new("/usr/sbin/sysctl").args(["-n", k]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok());
+        let total = sysctl("hw.memsize")?;
+        let page = sysctl("hw.pagesize").unwrap_or(16384);
+        let vm = Command::new("/usr/bin/vm_stat").output().ok()?;
+        let pages = |label: &str| String::from_utf8_lossy(&vm.stdout).lines().find(|l| l.starts_with(label)).and_then(|l| l.rsplit(':').next()).and_then(|v| v.trim().trim_end_matches('.').parse::<u64>().ok()).unwrap_or(0);
+        Some((total, (pages("Pages free") + pages("Pages inactive") + pages("Pages purgeable")) * page))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = |label: &str| info.lines().find(|l| l.starts_with(label)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok());
+        Some((kb("MemTotal:")? * 1024, kb("MemAvailable:")? * 1024))
+    }
+}
+
+/// Every process the user can see as (pid, exe name, resident memory in bytes).
+pub fn process_memory() -> Vec<(u32, String, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
+        processes()
+            .into_iter()
+            .filter_map(|(pid, _, name)| {
+                // SAFETY: handle checked and closed; counters sized as the API requires.
+                unsafe {
+                    let mut h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+                    if h.is_null() {
+                        h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                    }
+                    if h.is_null() {
+                        return None;
+                    }
+                    let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+                    c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                    let ok = K32GetProcessMemoryInfo(h, &mut c, c.cb) != 0;
+                    CloseHandle(h);
+                    ok.then(|| (pid, name, c.WorkingSetSize as u64))
+                }
+            })
+            .collect()
+    }
+    #[cfg(unix)]
+    {
+        let Ok(out) = Command::new("/bin/ps").args(["-axo", "pid=,rss=,comm="]).output() else { return Vec::new() };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                let pid = it.next()?.parse().ok()?;
+                let rss: u64 = it.next()?.parse().ok()?;
+                let comm = it.collect::<Vec<_>>().join(" ");
+                let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
+                Some((pid, name, rss * 1024))
+            })
+            .collect()
+    }
+}
+
+/// A registry value, as far as the callers need it.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum RegValue {
+    Str(String),
+    Dword(u32),
+    Binary(Vec<u8>),
+    Other,
+}
+
+/// Registry hives the callers read.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hive {
+    CurrentUser,
+    LocalMachine,
+}
+
+#[cfg(windows)]
+mod registry {
+    use super::{Hive, RegValue, wide};
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, ERROR_NO_MORE_ITEMS};
+    use windows_sys::Win32::System::Registry::*;
+
+    struct Key(HKEY);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: opened by RegOpenKeyExW / RegCreateKeyExW below.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    fn root(h: Hive) -> HKEY {
+        match h {
+            Hive::CurrentUser => HKEY_CURRENT_USER,
+            Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+        }
+    }
+
+    fn open(h: Hive, path: &str, access: u32) -> Option<Key> {
+        let p = wide(std::ffi::OsStr::new(path));
+        let mut k: HKEY = std::ptr::null_mut();
+        // SAFETY: NUL-terminated path; out handle owned by Key.
+        (unsafe { RegOpenKeyExW(root(h), p.as_ptr(), 0, access | KEY_WOW64_64KEY, &mut k) } == ERROR_SUCCESS).then_some(Key(k))
+    }
+
+    pub fn subkeys(h: Hive, path: &str) -> Vec<String> {
+        let Some(k) = open(h, path, KEY_READ) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut buf = [0u16; 512];
+        for i in 0.. {
+            let mut len = buf.len() as u32;
+            // SAFETY: buffer and length valid for the call.
+            let r = unsafe { RegEnumKeyExW(k.0, i, buf.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+            if r == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if r == ERROR_SUCCESS {
+                out.push(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+        }
+        out
+    }
+
+    pub fn values(h: Hive, path: &str) -> Vec<(String, RegValue)> {
+        let Some(k) = open(h, path, KEY_READ) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut name = [0u16; 16384];
+        let mut data = vec![0u8; 64 * 1024];
+        for i in 0.. {
+            let (mut nlen, mut dlen, mut ty) = (name.len() as u32, data.len() as u32, 0u32);
+            // SAFETY: buffers and lengths valid for the call.
+            let r = unsafe { RegEnumValueW(k.0, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut ty, data.as_mut_ptr(), &mut dlen) };
+            if r == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if r != ERROR_SUCCESS {
+                continue; // value bigger than 64 KiB: not one of ours
+            }
+            let d = &data[..dlen as usize];
+            let v = match ty {
+                REG_SZ | REG_EXPAND_SZ => {
+                    let w: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                    RegValue::Str(String::from_utf16_lossy(&w).trim_end_matches('\0').to_string())
+                }
+                REG_DWORD if d.len() >= 4 => RegValue::Dword(u32::from_le_bytes([d[0], d[1], d[2], d[3]])),
+                REG_BINARY => RegValue::Binary(d.to_vec()),
+                _ => RegValue::Other,
+            };
+            out.push((String::from_utf16_lossy(&name[..nlen as usize]), v));
+        }
+        out
+    }
+
+    pub fn set_binary(h: Hive, path: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let p = wide(std::ffi::OsStr::new(path));
+        let n = wide(std::ffi::OsStr::new(name));
+        let mut k: HKEY = std::ptr::null_mut();
+        // SAFETY: NUL-terminated strings; handle closed by Key.
+        let r = unsafe { RegCreateKeyExW(root(h), p.as_ptr(), 0, std::ptr::null(), 0, KEY_SET_VALUE | KEY_WOW64_64KEY, std::ptr::null(), &mut k, std::ptr::null_mut()) };
+        if r != ERROR_SUCCESS {
+            return Err(std::io::Error::from_raw_os_error(r as i32));
+        }
+        let k = Key(k);
+        // SAFETY: data pointer and length valid for the call.
+        let r = unsafe { RegSetValueExW(k.0, n.as_ptr(), 0, REG_BINARY, bytes.as_ptr(), bytes.len() as u32) };
+        if r == ERROR_SUCCESS { Ok(()) } else { Err(std::io::Error::from_raw_os_error(r as i32)) }
+    }
+}
+
+/// Names of the subkeys of `path` (64-bit view).
+#[cfg(windows)]
+pub fn registry_subkeys(hive: Hive, path: &str) -> Vec<String> {
+    registry::subkeys(hive, path)
+}
+
+/// Values of `path` (64-bit view); empty if the key doesn't exist or can't be read.
+#[cfg(windows)]
+pub fn registry_values(hive: Hive, path: &str) -> Vec<(String, RegValue)> {
+    registry::values(hive, path)
+}
+
+/// Write a binary value, creating the key if needed. Writing under `LocalMachine` needs admin.
+#[cfg(windows)]
+pub fn registry_set_binary(hive: Hive, path: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+    registry::set_binary(hive, path, name, bytes)
+}
+
 /// The user's home folder (`$HOME` on Unix, the profile folder on Windows, where `HOME` is
 /// usually unset when the app is opened from Explorer).
 pub fn home_dir() -> std::path::PathBuf {
@@ -836,6 +1037,23 @@ mod tests {
         assert!(found.iter().any(|(pid, p, a)| *pid == std::process::id() && *p == port && a == "127.0.0.1"), "{port} not in {found:?}");
         let me = processes().into_iter().find(|p| p.0 == std::process::id()).expect("own process listed");
         assert!(me.2.to_ascii_lowercase().ends_with(".exe"));
+    }
+
+    #[test]
+    fn memory_and_processes_are_readable() {
+        let (total, avail) = memory_status().expect("memory");
+        assert!(total > 0 && avail <= total);
+        let me = std::process::id();
+        assert!(process_memory().iter().any(|(pid, _, bytes)| *pid == me && *bytes > 0));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn registry_reads_uninstall_and_run_keys() {
+        // The Uninstall key exists on every Windows install; reading must not fail or panic.
+        let keys = registry_subkeys(Hive::LocalMachine, r"Software\Microsoft\Windows\CurrentVersion\Uninstall");
+        assert!(!keys.is_empty());
+        let _ = registry_values(Hive::CurrentUser, r"Software\Microsoft\Windows\CurrentVersion\Run");
     }
 
     #[test]

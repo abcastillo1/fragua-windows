@@ -3,8 +3,9 @@ name = "disk_space"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Disk usage scan, rules for regenerable folders (build output, package caches) and the AI advice prompt. UI-agnostic."
+description = "Disk usage scan, rules for regenerable folders, memory per program, installed programs, startup items and the AI advice prompts. UI-agnostic."
 
 [dependencies]
+platform = { path = "../platform" }
 serde.workspace = true
 serde_json = "=1.0.154"

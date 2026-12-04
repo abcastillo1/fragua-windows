@@ -1,6 +1,6 @@
-//! "Espacio en disco" tab: free space per drive, folders that can go (build output, package
-//! caches), folders to review, and an explorer of the biggest entries in any folder. Each row
-//! can ask Claude what it is.
+//! "Espacio en disco" tab. Its Disco tab lives here: free space per drive, folders that can go
+//! (build output, package caches), folders to review, and an explorer of the biggest entries in
+//! any folder, each row able to ask Claude what it is. The other tabs are `machine.rs`.
 //!
 //! Scans and deletions run on plain threads and report through one channel, read by a single
 //! task on the page: nothing polls, and closing the tab sets `cancel`, which every walk checks.
@@ -14,8 +14,9 @@ use disk_space::rules::Places;
 use disk_space::{Action, Entry, Finding, Kind, Safety, human_size, remove, scan};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{ClickEvent, Context, FocusHandle, Focusable, FontWeight, Render, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Render, Window, div, prelude::*, px};
 
+use super::machine::{MachineView, Tab};
 use crate::plugins::detail::{button, primary_button};
 use crate::theme;
 
@@ -81,6 +82,9 @@ pub struct DiskSpacePage {
     exploring: bool,
     freed: u64,
     message: Option<String>,
+    tab: Tab,
+    /// Memoria / Programas / Arranque / Opinión, created the first time one is opened.
+    machine: Option<Entity<MachineView>>,
 }
 
 impl Drop for DiskSpacePage {
@@ -118,9 +122,52 @@ impl DiskSpacePage {
             exploring: false,
             freed: 0,
             message: None,
+            tab: Tab::Disk,
+            machine: None,
         };
         page.refresh_volumes();
         page
+    }
+
+    fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab != Tab::Disk {
+            let page = cx.entity().downgrade();
+            let machine = self.machine.get_or_insert_with(|| cx.new(|cx| MachineView::new(page, cx))).clone();
+            machine.update(cx, |m, cx| m.show(tab, cx));
+        }
+        cx.notify();
+    }
+
+    /// Drives and what the disk search found, for the whole-machine opinion.
+    pub(super) fn report_inputs(&self) -> (Vec<(String, u64, u64)>, Vec<(String, String, u64)>) {
+        let drives = self.volumes.iter().map(|(p, f, t)| (p.display().to_string(), *f, *t)).collect();
+        let findings = self.clean.iter().chain(self.review.iter()).map(|i| (i.kind.map_or("Carpeta", Kind::label).to_string(), i.entry.path.display().to_string(), i.entry.bytes)).collect();
+        (drives, findings)
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = div().flex().px(px(24.)).border_b_1().border_color(theme::rgb(theme::BORDER));
+        for (ix, tab) in Tab::ALL.into_iter().enumerate() {
+            let on = tab == self.tab;
+            bar = bar.child(
+                div()
+                    .id(("disk-tab", ix))
+                    .px(px(2.))
+                    .mr(px(18.))
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(theme::rgb(if on { theme::ACCENT } else { theme::APP_BG }))
+                    .text_size(px(12.5))
+                    .text_color(theme::rgb(if on { theme::TEXT } else { theme::TEXT_MUTED }))
+                    .child(tab.label())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tab(tab, cx))),
+            );
+        }
+        bar
     }
 
     fn refresh_volumes(&mut self) {
@@ -436,6 +483,10 @@ impl Focusable for DiskSpacePage {
 
 impl Render for DiskSpacePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().id("disk-page").track_focus(&self.focus).size_full().flex().flex_col().bg(theme::rgb(theme::APP_BG)).child(self.tab_bar(cx));
+        if let (true, Some(machine)) = (self.tab != Tab::Disk, self.machine.clone()) {
+            return root.child(div().flex_1().min_h_0().child(machine));
+        }
         let clean_total: u64 = self.clean.iter().map(|i| i.entry.bytes).sum::<u64>() + self.small.1;
         let review_total: u64 = self.review.iter().map(|i| i.entry.bytes).sum();
         let status = if self.scanning {
@@ -487,6 +538,6 @@ impl Render for DiskSpacePage {
             Some(path) => body.child(self.section(List::Explore, format!("EXPLORAR · {}{}", path.display(), if self.exploring { " · midiendo…" } else { "" }), "Carpeta vacía.", cx)),
             None => body.child(div().px(px(10.)).pt(px(10.)).text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Toca una unidad arriba para ver qué carpetas ocupan más espacio.")),
         };
-        div().id("disk-page").track_focus(&self.focus).size_full().flex().flex_col().bg(theme::rgb(theme::APP_BG)).child(header).child(div().id("disk-body").flex_1().min_h_0().overflow_y_scroll().child(body))
+        root.child(header).child(div().id("disk-body").flex_1().min_h_0().overflow_y_scroll().child(body))
     }
 }

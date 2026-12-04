@@ -1,4 +1,4 @@
-//! "Preguntar a Claude" about a folder: `claude -p` with a metadata-only prompt
+//! Asking Claude from the Disk space page: `claude -p` with a metadata-only prompt
 //! (`disk_space::advice`), no tools and no MCP servers, one turn.
 
 use std::io::Write;
@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 
-use disk_space::advice::{self, Advice};
+use disk_space::advice::{self, Advice, MachineReport};
 
 fn os_name() -> &'static str {
     if cfg!(windows) {
@@ -18,11 +18,9 @@ fn os_name() -> &'static str {
     }
 }
 
-/// Blocking (a few seconds to measure, ~10 s for Claude): run it off the main thread.
-pub fn ask(path: &Path, cancel: &AtomicBool) -> Result<Advice, String> {
+/// `prompt` → Claude's answer as text. Blocking (~5–20 s): run it off the main thread.
+fn run(prompt: &str) -> Result<String, String> {
     let claude = crate::moli::claude_bin().ok_or("No encontré `claude` instalado.")?;
-    let summary = advice::summarize(path, cancel);
-    let prompt = advice::prompt(&summary, os_name(), std::time::SystemTime::now());
     let mut child = platform::command(claude)
         .args(["-p", "--output-format", "text", "--max-turns", "1", "--strict-mcp-config"])
         .current_dir(std::env::temp_dir())
@@ -35,10 +33,22 @@ pub fn ask(path: &Path, cancel: &AtomicBool) -> Result<Advice, String> {
         stdin.write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() {
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || text.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("claude falló: {}", if err.trim().is_empty() { text.trim() } else { err.trim() }));
+        return Err(format!("claude falló: {}", if err.trim().is_empty() { text.as_str() } else { err.trim() }));
     }
+    Ok(text)
+}
+
+/// "Preguntar a Claude" about one folder.
+pub fn ask(path: &Path, cancel: &AtomicBool) -> Result<Advice, String> {
+    let summary = advice::summarize(path, cancel);
+    let text = run(&advice::prompt(&summary, os_name(), std::time::SystemTime::now()))?;
     advice::parse(&text).ok_or_else(|| "Claude no respondió en el formato esperado.".into())
+}
+
+/// "Analizar con Claude": a Markdown plan from the whole-machine report.
+pub fn ask_machine(report: &MachineReport) -> Result<String, String> {
+    run(&advice::machine_prompt(report, os_name()))
 }

@@ -91,6 +91,14 @@ folder's metadata (no file contents) to `claude -p` and shows what it is, whethe
 and how it comes back. See D20. `cargo run -p disk_space --example report -- <folders>` prints
 the same list without the app.
 
+Other tabs: **Memoria** (RAM per program, processes grouped by name), **Programas** (installed
+programs by size, with the drive they are on; "Desinstalar" runs their uninstaller),
+**Arranque** (what starts at login; "Quitar del arranque" sets Task Manager's StartupApproved
+flag; items for every user open Task Manager) and **Opinión de Claude** (a plan from all of the
+above plus the Disco search). Each tab reads its data when opened. `cargo run -p disk_space
+--example machine` prints memory, programs and startup items (`-- prompt`: the opinion prompt).
+See D21.
+
 ### Cliente HTTP
 
 Collections and environments are Postman v2.1 JSON in `<state>/http/` (fields Fragua doesn't

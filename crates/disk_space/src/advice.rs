@@ -1,8 +1,8 @@
-//! Asking Claude about a folder no rule recognises.
+//! Asking Claude: about a folder no rule recognises ([`prompt`], answered with a small JSON
+//! object), and about the whole machine ([`machine_prompt`], answered with a Markdown plan).
 //!
-//! The prompt carries metadata only: the path, total size, file count, age, the biggest
-//! entries inside and the most common file extensions. No file is read. The answer is a small
-//! JSON object; anything else is treated as "no answer".
+//! Prompts carry metadata only: paths, sizes, counts, dates, program names and memory figures.
+//! No file is read.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::human_size;
 use crate::scan::{self, Entry};
+use crate::system::{Installed, ProgramMemory, StartupItem};
 
 /// What Claude thinks of a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -122,6 +123,69 @@ Si dudas, \"revisar\". Escribe en español, frases cortas.\n",
     p
 }
 
+/// Everything the whole-machine opinion looks at.
+#[derive(Clone, Debug, Default)]
+pub struct MachineReport {
+    /// `(drive, free, total)`.
+    pub drives: Vec<(String, u64, u64)>,
+    /// `(total, available)`.
+    pub memory: Option<(u64, u64)>,
+    pub programs_memory: Vec<ProgramMemory>,
+    /// What the disk search found: `(what, path, bytes)`. Empty if no search ran.
+    pub findings: Vec<(String, String, u64)>,
+    pub installed: Vec<Installed>,
+    pub startup: Vec<StartupItem>,
+}
+
+/// The prompt for the "Opinión de Claude" tab: a prioritised plan in Markdown.
+pub fn machine_prompt(r: &MachineReport, os: &str) -> String {
+    let mut p = String::new();
+    p.push_str("Eres un técnico que ayuda a una persona a dejar su computadora liviana: liberar disco (sobre todo la unidad del sistema), bajar el uso de RAM y quitar lo que no necesita, sin perder nada importante.\n");
+    p.push_str(&format!("Sistema operativo: {os}.\n\n## Unidades\n"));
+    for (d, free, total) in &r.drives {
+        p.push_str(&format!("- {d} {} libres de {} ({} usados)\n", human_size(*free), human_size(*total), human_size(total - free)));
+    }
+    if let Some((total, avail)) = r.memory {
+        p.push_str(&format!("\n## Memoria\n{} en total, {} libres ahora. Programas que más usan:\n", human_size(total), human_size(avail)));
+        for m in r.programs_memory.iter().take(25) {
+            p.push_str(&format!("- {} — {} ({} procesos)\n", m.name, human_size(m.bytes), m.processes));
+        }
+    }
+    if r.findings.is_empty() {
+        p.push_str("\n## Disco\nNo se hizo la búsqueda de carpetas; básate en el resto.\n");
+    } else {
+        p.push_str("\n## Carpetas encontradas en disco\n");
+        for (what, path, bytes) in r.findings.iter().take(40) {
+            p.push_str(&format!("- {} — {what} — {path}\n", human_size(*bytes)));
+        }
+    }
+    p.push_str("\n## Programas instalados (los más grandes)\n");
+    for i in r.installed.iter().take(60) {
+        let size = i.bytes.map(human_size).unwrap_or_else(|| "tamaño desconocido".into());
+        let drive = i.drive().map(|d| format!(" en {d}")).unwrap_or_default();
+        let publisher = if i.publisher.is_empty() { String::new() } else { format!(" ({})", i.publisher) };
+        p.push_str(&format!("- {} — {size}{drive}{publisher}\n", i.name));
+    }
+    if !r.startup.is_empty() {
+        p.push_str("\n## Se abren al iniciar sesión\n");
+        for s in &r.startup {
+            let state = if s.enabled { "activo" } else { "desactivado" };
+            let scope = if s.place.needs_admin() { " (de todo el equipo)" } else { "" };
+            p.push_str(&format!("- {} — {state}{scope}\n", s.name));
+        }
+    }
+    p.push_str(
+        "\nCon SOLO estos datos (no ejecutes nada ni leas archivos), escribe en español un plan en Markdown, de lo que más libera a lo que menos:\n\
+1. **Borrar ya**: lo que se puede quitar sin riesgo, con cuánto libera.\n\
+2. **Mover a otra unidad**: qué conviene sacar de la unidad del sistema y cómo (ajuste del programa, reinstalar en otra unidad, cambiar la carpeta de sincronización).\n\
+3. **Desinstalar si no lo usas**: programas duplicados o que no parecen de trabajo.\n\
+4. **RAM y arranque**: qué cerrar o quitar del inicio y por qué.\n\
+Sé concreto: nombra la carpeta o el programa, los GB y el paso exacto. No repitas los datos sin opinar. \
+Avisa cuando algo pueda ser de la empresa (antivirus, agentes de administración remota) para no tocarlo. Frases cortas, sin introducción.\n",
+    );
+    p
+}
+
 /// The advice in Claude's answer: the first `{…}` object that parses.
 pub fn parse(text: &str) -> Option<Advice> {
     let start = text.find('{')?;
@@ -137,6 +201,26 @@ mod tests {
     use super::*;
     use crate::testdir::TestDir;
     use std::time::Duration;
+
+    #[test]
+    fn machine_prompt_has_every_section_and_caps_long_lists() {
+        use crate::system::StartupPlace;
+        let r = MachineReport {
+            drives: vec![("C:".into(), 100 << 30, 447 << 30)],
+            memory: Some((16 << 30, 5 << 30)),
+            programs_memory: (0..40).map(|i| ProgramMemory { name: format!("p{i}"), processes: 1, bytes: 1 << 20 }).collect(),
+            findings: vec![("Papelera de reciclaje".into(), r"C:\$Recycle.Bin".into(), 14 << 30)],
+            installed: vec![Installed { name: "Steam".into(), bytes: Some(1 << 30), location: Some(r"C:\Steam".into()), ..Default::default() }],
+            startup: vec![StartupItem { name: "Discord".into(), command: String::new(), place: StartupPlace::UserRun, enabled: false }],
+        };
+        let p = machine_prompt(&r, "Windows");
+        assert!(p.contains("- C: 100 GB libres de 447 GB"));
+        assert!(p.contains("- p24 —") && !p.contains("- p25 —"), "memory list capped at 25");
+        assert!(p.contains("14.0 GB — Papelera de reciclaje"));
+        assert!(p.contains("- Steam — 1.0 GB en C:"));
+        assert!(p.contains("- Discord — desactivado"));
+        assert!(!machine_prompt(&MachineReport::default(), "Windows").contains("Se abren al iniciar"));
+    }
 
     #[test]
     fn parse_accepts_fenced_or_bare_json() {

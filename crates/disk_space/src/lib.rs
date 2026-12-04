@@ -7,6 +7,8 @@
 //! * [`advice`]: the prompt that asks Claude about a folder no rule knows, and its answer. Only
 //!   names, sizes and dates go into the prompt, never file contents.
 //! * [`remove`]: deletion with a guard against roots (drive, home, system folders).
+//! * [`system`]: the rest of the machine: memory per program, installed programs and what
+//!   starts with Windows (switched off the way Task Manager does it).
 //!
 //! UI-agnostic: the app runs these on a background thread and shows the results.
 
@@ -14,6 +16,7 @@ pub mod advice;
 pub mod remove;
 pub mod rules;
 pub mod scan;
+pub mod system;
 
 pub use rules::{Action, Kind, Safety};
 pub use scan::{Entry, Finding};
