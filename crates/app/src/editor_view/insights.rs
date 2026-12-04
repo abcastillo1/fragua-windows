@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use editor::conflicts::{self, Conflict, Resolution};
-use editor::{Language, highlight};
+use editor::{HighlightSpan, Language, highlight};
 use git_engine::BlameLine;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, HighlightStyle, Pixels, Point, SharedString, StyledText, Timer, div,
@@ -293,7 +293,7 @@ impl EditorView {
 
     // ---- LSP hover --------------------------------------------------------------------------
 
-    /// Pointer moved over the text (no diagnostic there): ask the TypeScript server about the
+    /// Pointer moved over the text (no diagnostic there): ask the language server about the
     /// word under it after a short pause.
     pub(super) fn hover_lsp_at(&mut self, pos: Option<usize>, at: Point<Pixels>, cx: &mut Context<Self>) {
         let word = pos.and_then(|p| word_at(&self.doc, p));
@@ -306,7 +306,7 @@ impl EditorView {
         }
         self.ins.lsp_hover_task = None;
         let Some(word) = word else { return };
-        let Some(server) = self.lsp.iter().find(|s| s.name == "tsgo").cloned() else { return };
+        let Some(server) = self.language_lsp() else { return };
         let Some(path) = self.doc.path.clone() else { return };
         let (line, col) = self.doc.line_col(word.start);
         let character: usize = self.doc.line(line).chars().take(col).map(|c| c.len_utf16()).sum();
@@ -340,8 +340,7 @@ impl EditorView {
         for b in blocks {
             match b {
                 MdPiece::Code { lang, code } => {
-                    let language = fence_language(&lang);
-                    let spans = highlight(language, &code);
+                    let (code, spans) = highlight_fence(fence_language(&lang), code);
                     let hl = spans.iter().filter(|s| s.start < s.end && s.end <= code.len()).map(|s| {
                         (s.start..s.end, HighlightStyle { color: Some(theme::rgb(theme::syntax_color(editor::HIGHLIGHT_NAMES[s.kind as usize]))), ..Default::default() })
                     });
@@ -468,6 +467,27 @@ fn clean_inline(t: &str) -> String {
         .replace("\n\n\n", "\n\n")
 }
 
+/// Highlight a hover code block. Intelephense signatures start with `<?php`: highlighted as PHP,
+/// shown without the tag.
+fn highlight_fence(language: Language, code: String) -> (String, Vec<HighlightSpan>) {
+    if language != Language::Php {
+        let spans = highlight(language, &code);
+        return (code, spans);
+    }
+    let body = match code.strip_prefix("<?php") {
+        Some(rest) => rest.trim_start_matches(['\r', '\n']).to_string(),
+        None => code,
+    };
+    let src = format!("<?php\n{body}");
+    let off = src.len() - body.len();
+    let spans = highlight(language, &src)
+        .into_iter()
+        .filter(|s| s.start >= off)
+        .map(|s| HighlightSpan { start: s.start - off, end: s.end - off, kind: s.kind })
+        .collect();
+    (body, spans)
+}
+
 fn fence_language(lang: &str) -> Language {
     let ext = match lang {
         "typescript" | "ts" => "ts",
@@ -514,6 +534,16 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert!(matches!(&p[0], MdPiece::Code { lang, code } if lang == "typescript" && code == "function f(a: number): void"));
         assert!(matches!(&p[1], MdPiece::Text(t) if t.contains("Does things.") && t.contains("@param a — the input")));
+    }
+
+    #[test]
+    fn php_hover_hides_open_tag_but_keeps_highlighting() {
+        let (code, spans) = highlight_fence(fence_language("php"), "<?php\nfunction greet(string $name): string".into());
+        assert_eq!(code, "function greet(string $name): string");
+        let kinds: Vec<(&str, &str)> = spans.iter().map(|s| (&code[s.start..s.end], editor::HIGHLIGHT_NAMES[s.kind as usize])).collect();
+        assert!(kinds.contains(&("function", "keyword")), "{kinds:?}");
+        assert!(kinds.contains(&("string", "type.builtin")), "{kinds:?}");
+        assert!(spans.iter().all(|s| s.end <= code.len()), "{kinds:?}");
     }
 
     #[test]

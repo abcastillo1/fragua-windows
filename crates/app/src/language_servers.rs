@@ -1,4 +1,5 @@
-//! Language servers per project: TypeScript Go (`tsgo --lsp --stdio`) and `oxlint --lsp`.
+//! Language servers per project: TypeScript Go (`tsgo --lsp --stdio`), Intelephense for PHP
+//! (`intelephense --stdio`) and `oxlint --lsp`.
 //! Started lazily when the first relevant file is opened; all are stopped (processes killed)
 //! when the project is switched, because the map and the editors holding them are dropped.
 
@@ -15,8 +16,22 @@ use crate::workspace::Workspace;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServerKind {
     TypeScript,
+    Php,
     Oxlint,
 }
+
+impl ServerKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ServerKind::TypeScript => "tsgo",
+            ServerKind::Php => PHP_SERVER,
+            ServerKind::Oxlint => "oxlint",
+        }
+    }
+}
+
+/// Name the PHP language server is registered under (diagnostic codes become `php(P1009)`).
+pub const PHP_SERVER: &str = "intelephense";
 
 enum Slot {
     Starting(Vec<WeakEntity<EditorView>>),
@@ -40,10 +55,7 @@ impl LanguageServers {
             .iter()
             .filter(|(_, s)| matches!(s, Slot::Ready(_)))
             .map(|((kind, root), _)| {
-                let name = match kind {
-                    ServerKind::TypeScript => "tsgo",
-                    ServerKind::Oxlint => "oxlint",
-                };
+                let name = kind.name();
                 format!("{name} · {}", root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
             })
             .collect();
@@ -86,6 +98,60 @@ pub fn install_tsgo() -> anyhow::Result<PathBuf> {
     Ok(bin)
 }
 
+/// Intelephense: project-local (`node_modules/.bin`), then the app-managed install, then PATH.
+/// It's a Node script; Node comes from the login-shell PATH the app imports at startup.
+pub fn locate_intelephense(root: &Path, repo: &Path) -> Option<PathBuf> {
+    [root.join("node_modules"), repo.join("node_modules"), app_tools_dir().join("intelephense/node_modules")]
+        .into_iter()
+        .map(|nm| nm.join(".bin/intelephense"))
+        .find(|p| p.is_file())
+        .or_else(|| code_quality::which("intelephense"))
+}
+
+pub fn install_intelephense() -> anyhow::Result<PathBuf> {
+    let dir = app_tools_dir().join("intelephense");
+    std::fs::create_dir_all(&dir)?;
+    let npm = code_quality::which("npm").ok_or_else(|| anyhow::anyhow!("npm not found on PATH (Intelephense needs Node.js)"))?;
+    let out = std::process::Command::new(npm)
+        .arg("install")
+        .arg("--prefix")
+        .arg(&dir)
+        .args(["--no-audit", "--no-fund", "intelephense"])
+        .output()?;
+    if !out.status.success() {
+        anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let bin = dir.join("node_modules/.bin/intelephense");
+    anyhow::ensure!(bin.is_file(), "intelephense was not installed");
+    Ok(bin)
+}
+
+/// Settings Intelephense asks for (`workspace/configuration`, section "intelephense").
+/// Everything else keeps its defaults; telemetry is off.
+pub fn intelephense_settings() -> serde_json::Value {
+    serde_json::json!({ "intelephense": { "telemetry": { "enabled": false } } })
+}
+
+pub fn is_php(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "php" | "phtml"))
+}
+
+/// PHP project root for a file: nearest folder with composer.json, within the repo; otherwise
+/// the repo itself (plain PHP sites without Composer still get a workspace index).
+pub fn php_root(file: &Path, repo: &Path) -> PathBuf {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d.join("composer.json").is_file() {
+            return d.to_path_buf();
+        }
+        if d == repo {
+            break;
+        }
+        dir = d.parent();
+    }
+    repo.to_path_buf()
+}
+
 /// TypeScript project root for a file: nearest folder with tsconfig/jsconfig, within the repo.
 pub fn ts_root(file: &Path, repo: &Path) -> Option<PathBuf> {
     let mut dir = file.parent();
@@ -113,7 +179,15 @@ pub fn ts_language_id(path: &Path) -> Option<&'static str> {
 }
 
 pub fn language_id(path: &Path) -> &'static str {
-    ts_language_id(path).unwrap_or_else(|| if path.extension().is_some_and(|e| e == "vue") { "vue" } else { "plaintext" })
+    ts_language_id(path).unwrap_or_else(|| {
+        if is_php(path) {
+            "php"
+        } else if path.extension().is_some_and(|e| e == "vue") {
+            "vue"
+        } else {
+            "plaintext"
+        }
+    })
 }
 
 impl Workspace {
@@ -141,13 +215,11 @@ impl Workspace {
             None => {}
         }
         self.lsp.slots.insert(key.clone(), Slot::Starting(vec![view.downgrade()]));
-        let name = match kind {
-            ServerKind::TypeScript => "tsgo",
-            ServerKind::Oxlint => "oxlint",
-        };
+        let name = kind.name();
+        let settings = if kind == ServerKind::Php { intelephense_settings() } else { serde_json::Value::Null };
         cx.spawn(async move |this, cx| {
             let r = root.clone();
-            let result = cx.background_executor().spawn(async move { LspServer::start(name, &program, &args, &r) }).await;
+            let result = cx.background_executor().spawn(async move { LspServer::start_with_settings(name, &program, &args, &r, settings) }).await;
             let _ = this.update(cx, |this, cx| {
                 let waiters = match this.lsp.slots.remove(&key) {
                     Some(Slot::Starting(w)) => w,
@@ -186,10 +258,39 @@ impl Workspace {
                 }
             }
         }
+        if is_php(&path) {
+            let root = php_root(&path, repo);
+            if let Some(bin) = locate_intelephense(&root, repo) {
+                self.ensure_server(ServerKind::Php, root, bin, vec!["--stdio"], view, cx);
+            }
+        }
         if code_quality::lintable(&path) {
             if let Some(ox) = &tools.oxlint {
                 self.ensure_server(ServerKind::Oxlint, ox.cwd.clone(), ox.bin.clone(), vec!["--lsp"], view, cx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn php_files_and_roots() {
+        assert!(is_php(Path::new("app/Models/User.php")));
+        assert!(is_php(Path::new("views/home.PHTML")));
+        assert!(!is_php(Path::new("index.ts")));
+        assert_eq!(language_id(Path::new("a.php")), "php");
+        assert_eq!(language_id(Path::new("a.ts")), "typescript");
+
+        let repo = std::env::temp_dir().join(format!("fragua-php-root-{}", std::process::id()));
+        let api = repo.join("services/api");
+        std::fs::create_dir_all(api.join("app/Http")).unwrap();
+        std::fs::write(api.join("composer.json"), "{}").unwrap();
+        assert_eq!(php_root(&api.join("app/Http/Kernel.php"), &repo), api);
+        std::fs::create_dir_all(repo.join("legacy")).unwrap();
+        assert_eq!(php_root(&repo.join("legacy/index.php"), &repo), repo);
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 }

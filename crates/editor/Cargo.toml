@@ -21,3 +21,4 @@ tree-sitter-bash.workspace = true
 tree-sitter-css.workspace = true
 tree-sitter-html.workspace = true
 tree-sitter-vue-next.workspace = true
+tree-sitter-php.workspace = true

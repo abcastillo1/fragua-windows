@@ -57,7 +57,11 @@ fn diag_to_ide(d: &code_quality::Diagnostic) -> claude_ide::Diagnostic {
             code_quality::Severity::Warning => "Warning",
             code_quality::Severity::Advice => "Information",
         },
-        source: if code.as_deref().is_some_and(|c| c.starts_with("ts")) { "tsgo".into() } else { "oxlint".into() },
+        source: match code.as_deref() {
+            Some(c) if c.starts_with("ts") => "tsgo".into(),
+            Some(c) if c.starts_with("php(") => crate::language_servers::PHP_SERVER.into(),
+            _ => "oxlint".into(),
+        },
         code,
     }
 }
