@@ -517,6 +517,32 @@ pub fn trash(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Empty the Trash / Recycle Bin. On Windows only the bin of the drive holding `drive` (every
+/// drive's when `None`); macOS and Linux have one Trash per user and empty it whole.
+pub fn empty_trash(drive: Option<&Path>) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW};
+        let root = drive.map(|d| wide(d.as_os_str()));
+        // SAFETY: NUL-terminated path or null (all drives); no owner window.
+        let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), root.as_ref().map_or(std::ptr::null(), |r| r.as_ptr()), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
+        // S_OK, or E_UNEXPECTED when the bin was already empty.
+        if hr == 0 || hr == 0x8000FFFFu32 as i32 { Ok(()) } else { Err(io::Error::other(format!("Emptying the Recycle Bin failed ({hr:#x})"))) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = drive;
+        let out = Command::new("/usr/bin/osascript").args(["-e", "tell application \"Finder\" to empty trash"]).output()?;
+        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = drive;
+        let out = Command::new("gio").args(["trash", "--empty"]).output()?;
+        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+    }
+}
+
 /// Store a secret in the OS credential store (macOS Keychain / Windows Credential Manager),
 /// under `service` + `account`. `label` is what the user sees in Keychain Access.
 pub fn secret_set(service: &str, account: &str, label: &str, value: &str) -> io::Result<()> {

@@ -1,8 +1,10 @@
 //! What a folder is and whether it can go.
 //!
 //! Two sources: folders recognised by their name plus a marker next to them (`target` beside a
-//! `Cargo.toml`, `node_modules` beside a `package.json`, …), and well-known cache locations
-//! in the user's home (pip, npm, Gradle, NuGet, Yarn, Cargo, the temp folder).
+//! `Cargo.toml`, `node_modules` beside a `package.json`, …), and well-known locations: package
+//! caches (pip, npm, Gradle, NuGet, Yarn, Cargo), the temp folder, Android emulator images,
+//! editor caches, Spotify's cache, the Recycle Bin, leftovers of Windows upgrades and synced
+//! folders (Nextcloud, OneDrive…) that would be better on another drive.
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +16,20 @@ pub enum Safety {
     /// Might hold something the user wants (emulator images, a generic cache, old files):
     /// shown, but removed to the Trash and only after asking.
     Review,
+}
+
+/// What the page offers for a kind of folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Removed for good: it comes back by itself.
+    Delete,
+    /// Moved to the Trash: may hold something the user wants.
+    Trash,
+    /// The Recycle Bin of that drive is emptied (its folder can't just be deleted).
+    EmptyRecycleBin,
+    /// Not removable from an app (owned by the system, or a sync client's folder): what to do
+    /// instead.
+    Manual(&'static str),
 }
 
 /// A kind of folder the rules know.
@@ -36,13 +52,32 @@ pub enum Kind {
     TempFolder,
     AndroidAvd,
     UserCache,
+    AndroidSystemImages,
+    AndroidSdkTemp,
+    EditorCache,
+    SpotifyCache,
+    RecycleBin,
+    WindowsUpgrade,
+    SyncedFolder,
 }
 
 impl Kind {
     pub fn safety(self) -> Safety {
         match self {
-            Kind::AndroidAvd | Kind::UserCache => Safety::Review,
+            Kind::AndroidAvd | Kind::UserCache | Kind::WindowsUpgrade | Kind::SyncedFolder => Safety::Review,
             _ => Safety::Regenerable,
+        }
+    }
+
+    pub fn action(self) -> Action {
+        match self {
+            Kind::RecycleBin => Action::EmptyRecycleBin,
+            Kind::WindowsUpgrade => Action::Manual(
+                "Windows no deja borrarla desde una app. Abre «Liberador de espacio en disco» › «Limpiar archivos del sistema» y marca «Archivos temporales de instalación de Windows» e «Instalaciones anteriores de Windows».",
+            ),
+            Kind::SyncedFolder => Action::Manual("No la borres: es tu carpeta sincronizada. En la app de sincronización (Nextcloud, OneDrive, Dropbox…) cambia la carpeta a otra unidad con más espacio."),
+            k if k.safety() == Safety::Regenerable => Action::Delete,
+            _ => Action::Trash,
         }
     }
 
@@ -65,6 +100,13 @@ impl Kind {
             Kind::TempFolder => "Archivos temporales",
             Kind::AndroidAvd => "Emuladores de Android",
             Kind::UserCache => "Cachés de programas (.cache)",
+            Kind::AndroidSystemImages => "Imágenes de emuladores Android (system-images)",
+            Kind::AndroidSdkTemp => "Descargas a medias del SDK de Android",
+            Kind::EditorCache => "Caché del editor (VS Code, Cursor…)",
+            Kind::SpotifyCache => "Caché de Spotify",
+            Kind::RecycleBin => "Papelera de reciclaje",
+            Kind::WindowsUpgrade => "Restos de una actualización de Windows",
+            Kind::SyncedFolder => "Carpeta sincronizada en esta unidad",
         }
     }
 
@@ -88,6 +130,13 @@ impl Kind {
             Kind::TempFolder => "Temporales de programas; lo que esté en uso no se borra.",
             Kind::AndroidAvd => "Discos de los emuladores: borrarlos pierde apps y datos instalados en ellos.",
             Kind::UserCache => "Cachés de varios programas; casi siempre se recrean, pero conviene mirar qué hay.",
+            Kind::AndroidSystemImages => "Una imagen por versión de Android (varios GB cada una); solo hacen falta las de los emuladores que usas.",
+            Kind::AndroidSdkTemp => "Paquetes del SDK que se bajaron y no se terminaron de instalar.",
+            Kind::EditorCache => "Informes de fallos, extensiones descargadas y cachés del editor; se recrean.",
+            Kind::SpotifyCache => "Música guardada en caché mientras escuchas; se vuelve a bajar. Cierra Spotify antes.",
+            Kind::RecycleBin => "Lo que ya borraste sigue ocupando espacio hasta vaciar la Papelera.",
+            Kind::WindowsUpgrade => "Copia de la instalación anterior y archivos de una actualización; Windows ya no los necesita si todo funciona.",
+            Kind::SyncedFolder => "Archivos sincronizados con la nube que ocupan espacio en esta unidad.",
         }
     }
 
@@ -105,6 +154,12 @@ impl Kind {
             Kind::TempFolder => "no hace falta",
             Kind::AndroidAvd => "crear el emulador de nuevo en Android Studio",
             Kind::UserCache => "depende del programa",
+            Kind::AndroidSystemImages => "Android Studio › SDK Manager, al crear un emulador",
+            Kind::AndroidSdkTemp => "no hace falta",
+            Kind::EditorCache => "solo, al usar el editor",
+            Kind::SpotifyCache => "solo, al escuchar",
+            Kind::RecycleBin | Kind::WindowsUpgrade => "no vuelve",
+            Kind::SyncedFolder => "la nube la conserva",
         }
     }
 }
@@ -137,23 +192,28 @@ pub fn classify_dir(path: &Path) -> Option<Kind> {
 
 /// Folders never walked into when looking for regenerable folders: version control, the OS's
 /// own trees, other mounted volumes (macOS `/Volumes`) and per-user app data (its caches are
-/// found by location, [`Places::known_caches`]).
+/// found by location, [`Places::known_folders`]).
 pub fn skip_walk(name: &str) -> bool {
     matches!(
         name,
         ".git" | ".hg" | ".svn"
-            | "$RECYCLE.BIN" | "$Recycle.Bin" | "System Volume Information" | "Windows" | "Windows.old" | "$WinREAgent" | "Recovery" | "PerfLogs"
+            | "$RECYCLE.BIN" | "$Recycle.Bin" | "System Volume Information" | "Windows" | "Windows.old" | "$WINDOWS.~BT" | "$Windows.~WS" | "$WinREAgent" | "Recovery" | "PerfLogs"
             | "Program Files" | "Program Files (x86)" | "ProgramData" | "AppData"
             | "Library" | "System" | "private" | "dev" | "proc" | "sys" | "Volumes"
     )
 }
 
-/// Where the well-known caches live for this user.
+/// Where the well-known folders live for this user.
 pub struct Places {
     pub home: PathBuf,
     /// `%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS, `~/.cache` elsewhere.
     pub local_data: PathBuf,
+    /// `%APPDATA%` on Windows, `~/Library/Application Support` on macOS, `~/.config` elsewhere.
+    pub app_data: PathBuf,
     pub temp: PathBuf,
+    /// Drive roots (Recycle Bins, Windows upgrade leftovers). [`Places::current`] only knows the
+    /// system drive; the app passes every mounted one.
+    pub drives: Vec<PathBuf>,
 }
 
 impl Places {
@@ -166,14 +226,39 @@ impl Places {
         } else {
             std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache"))
         };
-        Places { home, local_data, temp: std::env::temp_dir() }
+        let app_data = if cfg!(windows) {
+            std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Roaming"))
+        } else if cfg!(target_os = "macos") {
+            home.join("Library/Application Support")
+        } else {
+            home.join(".config")
+        };
+        let system = std::env::var_os("SystemDrive").map(|d| PathBuf::from(format!("{}\\", d.to_string_lossy()))).unwrap_or_else(|| PathBuf::from("/"));
+        Places { home, local_data, app_data, temp: std::env::temp_dir(), drives: vec![system] }
     }
 
-    /// Cache folders that exist. Candidates go from the most specific path to the broadest, and
+    /// Children of `dir` whose name starts with `prefix`.
+    fn starting_with(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(prefix)).map(|e| e.path()).collect()
+    }
+
+    /// The Android SDK, wherever the OS puts it by default.
+    fn android_sdk(&self) -> PathBuf {
+        if cfg!(windows) {
+            self.local_data.join("Android").join("Sdk")
+        } else if cfg!(target_os = "macos") {
+            self.home.join("Library").join("Android").join("sdk")
+        } else {
+            self.home.join("Android").join("Sdk")
+        }
+    }
+
+    /// Known folders that exist. Candidates go from the most specific path to the broadest, and
     /// one overlapping a folder already taken is skipped, so no byte is counted twice.
-    pub fn known_caches(&self) -> Vec<(PathBuf, Kind)> {
-        let (h, l) = (&self.home, &self.local_data);
-        let candidates = [
+    pub fn known_folders(&self) -> Vec<(PathBuf, Kind)> {
+        let (h, l, a) = (&self.home, &self.local_data, &self.app_data);
+        let sdk = self.android_sdk();
+        let mut candidates = vec![
             (l.join("pip").join("cache"), Kind::PipCache),
             (l.join("pip"), Kind::PipCache),
             (h.join(".cache").join("pip"), Kind::PipCache),
@@ -189,7 +274,32 @@ impl Places {
             (h.join(".android").join("avd"), Kind::AndroidAvd),
             (h.join(".cache"), Kind::UserCache),
             (self.temp.clone(), Kind::TempFolder),
+            (sdk.join("system-images"), Kind::AndroidSystemImages),
+            (sdk.join(".temp"), Kind::AndroidSdkTemp),
+            (sdk.join(".downloadIntermediates"), Kind::AndroidSdkTemp),
+            (l.join("Spotify").join("Data"), Kind::SpotifyCache),
+            (l.join("com.spotify.client"), Kind::SpotifyCache),
+            (h.join(".Trash"), Kind::RecycleBin),
         ];
+        // Store version of Spotify: Packages/SpotifyAB.SpotifyMusic_<id>/LocalCache.
+        for pkg in Self::starting_with(&l.join("Packages"), "SpotifyAB.SpotifyMusic_") {
+            candidates.push((pkg.join("LocalCache"), Kind::SpotifyCache));
+        }
+        // VS Code and its forks keep the same layout under the app data folder.
+        for editor in ["Code", "Code - Insiders", "Cursor", "Windsurf", "VSCodium"] {
+            for cache in ["Crashpad", "CachedExtensionVSIXs", "CachedData", "Cache", "Code Cache", "GPUCache", "logs"] {
+                candidates.push((a.join(editor).join(cache), Kind::EditorCache));
+            }
+        }
+        for prefix in ["Nextcloud", "OneDrive", "Dropbox", "Google Drive", "iCloudDrive"] {
+            candidates.extend(Self::starting_with(h, prefix).into_iter().map(|p| (p, Kind::SyncedFolder)));
+        }
+        for drive in &self.drives {
+            candidates.push((drive.join("$Recycle.Bin"), Kind::RecycleBin));
+            for leftover in ["$WINDOWS.~BT", "$Windows.~WS", "Windows.old"] {
+                candidates.push((drive.join(leftover), Kind::WindowsUpgrade));
+            }
+        }
         let mut taken: Vec<(PathBuf, Kind)> = Vec::new();
         for (p, kind) in candidates {
             if p.is_dir() && !taken.iter().any(|(t, _)| t.starts_with(&p) || p.starts_with(t)) {
@@ -255,13 +365,43 @@ mod tests {
         t.dir("local/pip/cache/http");
         t.dir("home/.gradle/caches");
         t.dir("home/.cache/pip");
-        let places = Places { home: home.clone(), local_data: local.clone(), temp: t.dir("tmp") };
-        let found = places.known_caches();
+        let places = Places { home: home.clone(), local_data: local.clone(), app_data: t.dir("roaming"), temp: t.dir("tmp"), drives: vec![] };
+        let found = places.known_folders();
         let paths: Vec<_> = found.iter().map(|(p, _)| p.clone()).collect();
         assert!(paths.contains(&local.join("pip").join("cache")));
         assert!(!paths.contains(&local.join("pip")), "pip parent dropped when pip/cache exists: {paths:?}");
         assert!(paths.contains(&home.join(".gradle").join("caches")));
         assert!(paths.contains(&home.join(".cache").join("pip")));
         assert!(!paths.iter().any(|p| p.ends_with("avd")), "missing folders are skipped");
+    }
+
+    #[test]
+    fn machine_wide_folders_and_their_actions() {
+        let t = TestDir::new();
+        let home = t.dir("home");
+        let local = t.dir("local");
+        let roaming = t.dir("roaming");
+        let drive = t.dir("drive");
+        t.file("local/Packages/SpotifyAB.SpotifyMusic_abc/LocalCache/Spotify/Data/x", 10);
+        t.file("roaming/Cursor/Crashpad/r.dmp", 10);
+        t.file("home/Nextcloud2/doc.txt", 10);
+        t.file("drive/$Recycle.Bin/S-1/x", 10);
+        t.file("drive/$WINDOWS.~BT/x", 10);
+        let sdk = if cfg!(windows) { local.join("Android/Sdk") } else if cfg!(target_os = "macos") { home.join("Library/Android/sdk") } else { home.join("Android/Sdk") };
+        std::fs::create_dir_all(sdk.join("system-images/android-33")).unwrap();
+        let places = Places { home: home.clone(), local_data: local.clone(), app_data: roaming.clone(), temp: t.dir("tmp"), drives: vec![drive.clone()] };
+        let found = places.known_folders();
+        let kind_of = |p: PathBuf| found.iter().find(|(f, _)| *f == p).map(|(_, k)| *k);
+        assert_eq!(kind_of(local.join("Packages/SpotifyAB.SpotifyMusic_abc/LocalCache")), Some(Kind::SpotifyCache));
+        assert_eq!(kind_of(roaming.join("Cursor").join("Crashpad")), Some(Kind::EditorCache));
+        assert_eq!(kind_of(home.join("Nextcloud2")), Some(Kind::SyncedFolder));
+        assert_eq!(kind_of(drive.join("$Recycle.Bin")), Some(Kind::RecycleBin));
+        assert_eq!(kind_of(drive.join("$WINDOWS.~BT")), Some(Kind::WindowsUpgrade));
+        assert_eq!(kind_of(sdk.join("system-images")), Some(Kind::AndroidSystemImages));
+        assert_eq!(Kind::RecycleBin.action(), Action::EmptyRecycleBin);
+        assert!(matches!(Kind::WindowsUpgrade.action(), Action::Manual(_)));
+        assert!(matches!(Kind::SyncedFolder.action(), Action::Manual(_)));
+        assert_eq!(Kind::AndroidSystemImages.action(), Action::Delete);
+        assert_eq!(Kind::AndroidAvd.action(), Action::Trash);
     }
 }

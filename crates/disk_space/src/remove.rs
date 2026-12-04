@@ -63,7 +63,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn places(home: &Path) -> Places {
-        Places { home: home.to_path_buf(), local_data: home.join("AppData").join("Local"), temp: home.join("AppData").join("Local").join("Temp") }
+        Places { home: home.to_path_buf(), local_data: home.join("AppData").join("Local"), app_data: home.join("AppData").join("Roaming"), temp: home.join("AppData").join("Local").join("Temp"), drives: vec![] }
     }
 
     #[test]

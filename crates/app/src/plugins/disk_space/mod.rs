@@ -9,7 +9,8 @@ pub const ABOUT: &str = r#"## Qué hace
 Encuentra lo que llena el disco y te ayuda a liberar espacio sin perder nada importante.
 
 - **Se puede borrar**: carpetas que vuelven solas — compilaciones (`target`, `build`, `bin/obj`, `.next`), `node_modules` y cachés de pip, npm, Yarn, Gradle, Maven, NuGet, Cargo y temporales. Se borran de verdad (no ocupan la Papelera) y se recrean con el próximo build o install.
-- **Revisar**: cosas que pueden tener datos tuyos (emuladores de Android, `.cache`). Van a la Papelera.
+- **También**: imágenes de emuladores Android, cachés de VS Code / Cursor y de Spotify, y la Papelera de cada unidad (botón «Vaciar Papelera»).
+- **Revisar**: cosas que pueden tener datos tuyos (emuladores de Android, `.cache`). Van a la Papelera. Los restos de actualizaciones de Windows y las carpetas sincronizadas (Nextcloud, OneDrive…) no se borran desde aquí: te dice cómo liberarlas.
 - **Explorar**: lo que más ocupa dentro de cualquier unidad o carpeta.
 - **Preguntar a Claude**: para una carpeta que no conoces, Claude dice qué es, si conviene borrarla y cómo vuelve. Solo recibe nombres, tamaños y fechas; nunca el contenido de los archivos.
 

@@ -10,7 +10,7 @@ fn main() {
     let roots: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     let cancel = AtomicBool::new(false);
     let mut found = Vec::new();
-    scan::find_caches(&Places::current(), &cancel, |f| found.push(f));
+    scan::find_known(&Places::current(), &cancel, |f| found.push(f));
     scan::find_in_projects(&roots, 4, &cancel, |f| found.push(f));
     found.sort_by(|a, b| b.entry.bytes.cmp(&a.entry.bytes));
     for f in &found {

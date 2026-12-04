@@ -15,7 +15,7 @@ pub mod remove;
 pub mod rules;
 pub mod scan;
 
-pub use rules::{Kind, Safety};
+pub use rules::{Action, Kind, Safety};
 pub use scan::{Entry, Finding};
 
 /// `1536` → `"1.5 KB"`; binary units, one decimal under 100.

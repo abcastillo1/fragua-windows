@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use disk_space::advice::{Advice, Verdict};
 use disk_space::rules::Places;
-use disk_space::{Entry, Finding, Kind, Safety, human_size, remove, scan};
+use disk_space::{Action, Entry, Finding, Kind, Safety, human_size, remove, scan};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{ClickEvent, Context, FocusHandle, Focusable, FontWeight, Render, Window, div, prelude::*, px};
@@ -49,9 +49,9 @@ impl Item {
         Item { entry, kind, armed: false, deleting: false, asking: false, advice: None }
     }
 
-    /// Regenerable folders are deleted for good; anything else goes to the Trash.
-    fn permanent(&self) -> bool {
-        self.kind.is_some_and(|k| k.safety() == Safety::Regenerable)
+    /// What its button does; a folder no rule knows goes to the Trash.
+    fn action(&self) -> Action {
+        self.kind.map_or(Action::Trash, Kind::action)
     }
 }
 
@@ -100,7 +100,8 @@ impl DiskSpacePage {
             }
         })
         .detach();
-        let places = Arc::new(Places::current());
+        // Every drive, for its Recycle Bin and Windows upgrade leftovers.
+        let places = Arc::new(Places { drives: platform::volumes(), ..Places::current() });
         let mut page = DiskSpacePage {
             focus: cx.focus_handle(),
             places,
@@ -214,7 +215,7 @@ impl DiskSpacePage {
         let (tx, cancel, places) = (self.tx.clone(), self.cancel.clone(), self.places.clone());
         std::thread::spawn(move || {
             // Caches first: they sit in skipped folders (AppData, Library) and are the quick wins.
-            scan::find_caches(&places, &cancel, |f| {
+            scan::find_known(&places, &cancel, |f| {
                 let _ = tx.unbounded_send(Msg::Found(f));
             });
             scan::find_in_projects(&drives, DRIVE_DEPTH, &cancel, |f| {
@@ -262,9 +263,14 @@ impl DiskSpacePage {
             return;
         }
         item.deleting = true;
-        let (bytes, permanent, tx) = (item.entry.bytes, item.permanent(), self.tx.clone());
+        let (bytes, action, tx) = (item.entry.bytes, item.action(), self.tx.clone());
         std::thread::spawn(move || {
-            let res = if permanent { remove::delete(&path, &places) } else { platform::trash(&path).map(|_| 0).map_err(|e| e.to_string()) };
+            let res = match action {
+                Action::Delete => remove::delete(&path, &places),
+                Action::Trash => platform::trash(&path).map(|_| 0).map_err(|e| e.to_string()),
+                Action::EmptyRecycleBin => platform::empty_trash(path.parent()).map(|_| 0).map_err(|e| e.to_string()),
+                Action::Manual(_) => Err("Esto se hace fuera de Fragua.".into()),
+            };
             let _ = tx.unbounded_send(Msg::Deleted(path, bytes, res));
         });
         cx.notify();
@@ -338,10 +344,16 @@ impl DiskSpacePage {
             "Borrando…".to_string()
         } else if item.armed {
             format!("Confirmar ({})", human_size(item.entry.bytes))
-        } else if item.permanent() {
-            "Borrar".into()
         } else {
-            "A la Papelera".into()
+            match item.action() {
+                Action::Delete => "Borrar".into(),
+                Action::EmptyRecycleBin => "Vaciar Papelera".into(),
+                Action::Trash | Action::Manual(_) => "A la Papelera".into(),
+            }
+        };
+        let manual = match item.action() {
+            Action::Manual(how) => Some(how),
+            _ => None,
         };
         let enter = (which == List::Explore && item.entry.is_dir).then(|| path.clone());
         let (p_del, p_ask, p_open) = (path.clone(), path.clone(), path.clone());
@@ -365,13 +377,15 @@ impl DiskSpacePage {
                 )
                 .child(button((id_open, ix), "icons/finder.svg", "Abrir").on_click(move |_, _, _| platform::reveal(&p_open)))
                 .when(item.entry.is_dir, |d| d.child(button((id_ask, ix), "icons/claude-spark.svg", if item.asking { "Preguntando…" } else { "Preguntar a Claude" }).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.ask(p_ask.clone(), cx)))))
-                .child(if item.armed || item.permanent() {
+                .when(manual.is_none(), |d| d.child(if item.armed || item.action() != Action::Trash {
                     primary_button((id_del, ix), delete_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.delete(p_del.clone(), cx)))
                 } else {
                     button((id_del, ix), "icons/archive.svg", delete_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.delete(p_del.clone(), cx)))
-                }),
+                })),
         );
-        if which != List::Explore && item.armed {
+        if let Some(how) = manual {
+            col = col.child(div().pl(px(86.)).text_size(px(11.5)).text_color(theme::rgb(theme::MODIFIED)).child(how));
+        } else if which != List::Explore && item.armed {
             if let Some(k) = item.kind {
                 col = col.child(div().pl(px(86.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{} Vuelve con: {}.", k.reason(), k.regenerate())));
             }

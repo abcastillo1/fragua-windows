@@ -204,9 +204,9 @@ pub fn find_in_projects(roots: &[PathBuf], max_depth: usize, cancel: &AtomicBool
     }
 }
 
-/// The well-known caches of this user that exist, measured.
-pub fn find_caches(places: &Places, cancel: &AtomicBool, mut on_found: impl FnMut(Finding)) {
-    for (path, kind) in places.known_caches() {
+/// The well-known folders of this user and drives that exist, measured.
+pub fn find_known(places: &Places, cancel: &AtomicBool, mut on_found: impl FnMut(Finding)) {
+    for (path, kind) in places.known_folders() {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
