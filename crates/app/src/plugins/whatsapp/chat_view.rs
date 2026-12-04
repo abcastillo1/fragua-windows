@@ -21,6 +21,8 @@ use crate::theme;
 use crate::wa_ui;
 
 const PAGE: usize = 60;
+/// How long "Cargando mensajes anteriores…" waits for the phone.
+const PHONE_WAIT_SECS: u64 = 15;
 /// Emoji picker contents, by category.
 const EMOJIS: &[(&str, &str)] = &[
     ("Caras", "😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 😉 😊 😇 🥰 😍 🤩 😘 😗 😚 😋 😛 😜 🤪 😝 🤑 🤗 🤭 🤫 🤔 🤐 🤨 😐 😑 😶 😏 😒 🙄 😬 😮‍💨 🤥 😌 😔 😪 🤤 😴 😷 🤒 🤕 🤢 🤮 🥵 🥶 🥴 😵 🤯 🤠 🥳 😎 🤓 🧐 😕 😟 🙁 😮 😯 😲 😳 🥺 🥹 😦 😧 😨 😰 😥 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 💀 💩 🤡 👻 👽 🤖 😺 😸 😹 😻 🙈 🙉 🙊"),
@@ -258,6 +260,11 @@ pub struct ChatView {
     sb_drag: Option<Pixels>,
     oldest: Option<i64>,
     has_more: bool,
+    /// Oldest loaded message we asked the phone for older history of (once per message), and
+    /// when: "Cargando…" shows on top meanwhile.
+    phone_asked: Option<(String, std::time::Instant)>,
+    /// Item count when we last checked whether the messages fill the view.
+    fill_checked: usize,
     composer: Entity<TextArea>,
     attachments: Vec<PathBuf>,
     reply_to: Option<Rc<ChatMessage>>,
@@ -403,6 +410,8 @@ impl ChatView {
             sb_drag: None,
             oldest: None,
             has_more: true,
+            phone_asked: None,
+            fill_checked: 0,
             composer,
             attachments: Vec::new(),
             reply_to: None,
@@ -483,6 +492,12 @@ impl ChatView {
     fn on_update(&mut self, u: Update, cx: &mut Context<Self>) {
         match u {
             Update::Messages(c) if c == self.jid => {
+                // Older messages arrived from the phone: splice them in on top.
+                if self.phone_asked.is_some() && !self.has_more && !self.wa.store().messages(&self.jid, self.oldest, 1).is_empty() {
+                    self.has_more = true;
+                    self.phone_asked = None;
+                    self.load_older(cx);
+                }
                 self.unread_pending = true;
                 // The info sheet refreshes with the (debounced) reload: a prefetch of many photos
                 // would otherwise re-query it once per download.
@@ -637,6 +652,7 @@ impl ChatView {
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
         if !self.has_more {
+            self.ask_phone(cx);
             return;
         }
         let store = self.wa.store();
@@ -645,6 +661,7 @@ impl ChatView {
             self.has_more = false;
         }
         if older.is_empty() {
+            self.ask_phone(cx);
             return;
         }
         let top = self.list.logical_scroll_top();
@@ -653,6 +670,33 @@ impl ChatView {
         self.reload(cx);
         let added = self.items.len().saturating_sub(before);
         self.list.scroll_to(ListOffset { item_ix: top.item_ix + added, offset_in_item: top.offset_in_item });
+    }
+
+    /// Nothing older on this computer: ask the phone (once per oldest message).
+    fn ask_phone(&mut self, cx: &mut Context<Self>) {
+        let Some(oldest) = self.items.iter().find_map(|i| match i {
+            Item::Msg(m) => Some(m.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        if self.phone_asked.as_ref().is_some_and(|(id, _)| *id == oldest.id) {
+            return;
+        }
+        self.phone_asked = Some((oldest.id.clone(), std::time::Instant::now()));
+        self.wa.fetch_older(&self.jid, &oldest, 50);
+        // Hide "Cargando…" if the phone never answers (off, or nothing older).
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_secs(PHONE_WAIT_SECS)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Waiting for the phone's older messages (shown on top of the list).
+    fn waiting_phone(&self) -> bool {
+        self.phone_asked.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(PHONE_WAIT_SECS))
     }
 
     fn interacted(&mut self, cx: &mut Context<Self>) {
@@ -3990,6 +4034,14 @@ impl Render for ChatView {
             None => "escribiendo…".to_string(),
         });
         let subtitle = typing.clone().unwrap_or_else(|| if self.is_group { "Grupo".into() } else { whatsapp::store::phone_label(&self.jid) });
+        // The loaded messages don't fill the view (nothing to scroll up to): load more, from
+        // this computer or the phone, once per change in what's loaded.
+        let vp = self.list.viewport_bounds().size.height;
+        if vp > px(0.) && !self.items.is_empty() && self.fill_checked != self.items.len() && self.list.max_offset_for_scrollbar().height <= px(0.) {
+            self.fill_checked = self.items.len();
+            cx.defer_in(window, |this, _, cx| this.load_older(cx));
+        }
+        let loading_older = self.waiting_phone();
         let weak = cx.entity().downgrade();
         let messages = list(self.list.clone(), move |ix, _, cx| weak.update(cx, |this, cx| this.render_item(ix, cx)).unwrap_or_else(|_| div().into_any_element()))
             .flex_1()
@@ -4150,6 +4202,20 @@ impl Render for ChatView {
                     // Room under the last message for the floating composer.
                     .child(messages.pb(px(self.composer_h.get() + 6.)))
                     .child(self.scrollbar(cx).absolute().top_0().right_0().bottom(px(self.composer_h.get() + 6.)).w(px(12.)))
+                    .when(loading_older, |d| {
+                        d.child(
+                            div().absolute().top(px(10.)).left_0().right_0().flex().justify_center().child(
+                                div()
+                                    .px(px(12.))
+                                    .py(px(5.))
+                                    .rounded_full()
+                                    .bg(theme::rgb(theme::SIDEBAR_BG))
+                                    .text_size(px(12.5))
+                                    .text_color(theme::rgb(theme::TEXT_MUTED))
+                                    .child("Cargando mensajes anteriores del teléfono…"),
+                            ),
+                        )
+                    })
                     .child({
                         let composer_h = self.composer_h.clone();
                         div()

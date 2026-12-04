@@ -638,6 +638,18 @@ impl WhatsApp {
         res
     }
 
+    /// Ask the phone for up to `count` messages of `chat` older than `oldest`: linked devices
+    /// only get recent history. They come back as a history sync ([`Update::Messages`]).
+    pub fn fetch_older(&self, chat: &str, oldest: &crate::model::ChatMessage, count: i32) {
+        let (Some(client), Some(jid)) = (self.shared.client(), parse_jid(chat)) else { return };
+        let (id, from_me, ts_ms) = (oldest.id.clone(), oldest.from_me, oldest.ts * 1000);
+        self.rt.spawn(async move {
+            if let Err(e) = client.fetch_message_history(&jid, &id, from_me, ts_ms, count).await {
+                log::warn!("whatsapp fetch_older: {e}");
+            }
+        });
+    }
+
     /// Download the media of a message into the cache (no-op if already there / in flight).
     pub fn download(&self, chat: &str, id: &str) {
         let key = (chat.to_string(), id.to_string());
@@ -1241,6 +1253,10 @@ async fn on_history(shared: &Arc<Shared>, client: &Arc<Client>, h: &LazyHistoryS
                 MsgStatus::None
             };
             store_parsed(shared, &chat, &id, &sender, from_me, ts, status, false, msg).await;
+        }
+        // An open chat picks up older messages (asked for with `fetch_older`).
+        if !conv.messages.is_empty() {
+            shared.emit(Update::Messages(chat.clone()));
         }
     }
     shared.emit(Update::Chats);
