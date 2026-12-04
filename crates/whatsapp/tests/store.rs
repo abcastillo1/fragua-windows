@@ -176,3 +176,25 @@ fn mentions_show_names() {
     assert_eq!(shown, vec![("@Jose", true), ("@Ana", false), ("@Beto", false), ("@44444444444444", false)]);
     assert_eq!(st.chats()[0].last_text, m.text, "chat list shows names too");
 }
+
+#[test]
+fn deleted_chat_stays_deleted() {
+    let st = Store::open(&tmp()).unwrap();
+    let c = "573000000009@s.whatsapp.net";
+    let msg = |id: &str, ts: i64| NewMessage { chat: c.into(), id: id.into(), sender: c.into(), ts, kind: Some(MsgKind::Text), text: "hola".into(), ..Default::default() };
+    st.upsert_chat(c, &ChatMeta { archived: Some(true), last_ts: Some(100), ..Default::default() });
+    st.insert_message(&msg("a", 100));
+    st.delete_chat(c, Some(100));
+    assert!(st.chat(c).is_none() && st.archived_chats().is_empty());
+    // A late history sync and the archive flag don't bring it back.
+    st.upsert_chat(c, &ChatMeta { archived: Some(true), last_ts: Some(100), ..Default::default() });
+    st.upsert_chat(c, &ChatMeta { archived: Some(true), ..Default::default() });
+    assert!(!st.insert_message(&msg("a", 100)));
+    assert!(st.chat(c).is_none() && st.archived_count() == 0);
+    // A new message after the deletion does, like on the phone.
+    assert!(st.insert_message(&msg("b", 200)));
+    assert_eq!(st.chats().len(), 1);
+    // Replaying the old deletion keeps the newer message.
+    st.delete_chat(c, Some(100));
+    assert_eq!(st.message(c, "b").map(|m| m.id), Some("b".into()));
+}

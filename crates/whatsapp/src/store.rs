@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+-- Chats deleted on WhatsApp, with the time of the last message the deletion covers. History
+-- sync and archive/pin updates can arrive after the deletion; anything up to `upto` is dropped
+-- so the chat stays deleted. A newer message brings it back, like on the phone.
+CREATE TABLE IF NOT EXISTS deleted_chats (
+    jid TEXT PRIMARY KEY,
+    upto INTEGER NOT NULL
+);
 ";
 
 /// A message as written by the service (one row of `messages`).
@@ -364,6 +371,13 @@ impl Store {
 
     pub fn upsert_chat(&self, jid: &str, meta: &ChatMeta) {
         let db = self.db();
+        // A deleted chat is only created again by something newer than the deletion.
+        if let Some(upto) = Self::deleted_upto(&db, jid) {
+            let exists = db.query_row("SELECT 1 FROM chats WHERE jid=?1", [jid], |_| Ok(())).optional().ok().flatten().is_some();
+            if !exists && meta.last_ts.unwrap_or(0) <= upto {
+                return;
+            }
+        }
         let _ = db.execute("INSERT OR IGNORE INTO chats(jid,is_group) VALUES(?1,?2)", params![jid, jid.ends_with("@g.us")]);
         if let Some(n) = meta.name.as_deref().filter(|n| !n.is_empty() && !phone_like(n)) {
             let _ = db.execute("UPDATE chats SET name=?2 WHERE jid=?1", params![jid, n]);
@@ -388,11 +402,31 @@ impl Store {
         }
     }
 
-    pub fn delete_chat(&self, jid: &str) {
+    /// Delete a chat (here or synced from the phone), archived or not. `upto` is the time of the
+    /// last message the deletion covers (None = everything): newer messages, sent after the
+    /// deletion, are kept, and the chat is only removed when nothing is left. The deletion is
+    /// remembered so a late history sync or archive update doesn't bring the chat back.
+    pub fn delete_chat(&self, jid: &str, upto: Option<i64>) {
         let db = self.db();
-        let _ = db.execute("DELETE FROM chats WHERE jid=?1", [jid]);
-        let _ = db.execute("DELETE FROM messages WHERE chat=?1", [jid]);
-        let _ = db.execute("DELETE FROM reactions WHERE chat=?1", [jid]);
+        let upto = upto.unwrap_or(i64::MAX);
+        let _ = db.execute("INSERT INTO deleted_chats(jid,upto) VALUES(?1,?2) ON CONFLICT(jid) DO UPDATE SET upto=MAX(upto,?2)", params![jid, upto]);
+        let _ = db.execute("DELETE FROM reactions WHERE chat=?1 AND target IN (SELECT id FROM messages WHERE chat=?1 AND ts<=?2)", params![jid, upto]);
+        let _ = db.execute("DELETE FROM messages WHERE chat=?1 AND ts<=?2", params![jid, upto]);
+        let left: Option<(i64, String)> =
+            db.query_row("SELECT ts, id FROM messages WHERE chat=?1 ORDER BY ts DESC LIMIT 1", [jid], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+        match left {
+            None => {
+                let _ = db.execute("DELETE FROM chats WHERE jid=?1", [jid]);
+                let _ = db.execute("DELETE FROM reactions WHERE chat=?1", [jid]);
+            }
+            Some((ts, id)) => {
+                let _ = db.execute("UPDATE chats SET last_ts=?2, last_id=?3, archived=0 WHERE jid=?1", params![jid, ts, id]);
+            }
+        }
+    }
+
+    fn deleted_upto(db: &Connection, jid: &str) -> Option<i64> {
+        db.query_row("SELECT upto FROM deleted_chats WHERE jid=?1", [jid], |r| r.get(0)).optional().ok().flatten()
     }
 
     pub fn clear_chat(&self, jid: &str) {
@@ -568,6 +602,10 @@ impl Store {
         let db = self.db();
         let exists: bool = db.query_row("SELECT 1 FROM messages WHERE chat=?1 AND id=?2", params![m.chat, m.id], |_| Ok(true)).optional().ok().flatten().unwrap_or(false);
         let kind = m.kind.unwrap_or(MsgKind::Other);
+        if !exists && Self::deleted_upto(&db, &m.chat).is_some_and(|upto| m.ts <= upto) {
+            // Part of a chat deleted on WhatsApp (e.g. a history sync that arrived late).
+            return false;
+        }
         if exists {
             // History can deliver a message we already got live: keep our status/seen, fill blanks.
             let _ = db.execute(
