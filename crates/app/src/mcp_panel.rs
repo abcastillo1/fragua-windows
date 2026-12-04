@@ -15,13 +15,18 @@ use crate::theme;
 struct AddForm {
     name: Entity<TextInput>,
     target: Entity<TextInput>,
-    /// Global (user) or only this project (local, first repo).
+    /// Global (user) or only this project (local: project root, else first repo).
     global: bool,
 }
 
 pub struct McpPanel {
+    /// Project root (if any) then its repositories: where local / `.mcp.json` servers live.
     repos: Vec<PathBuf>,
+    loaded: bool,
     servers: Vec<McpServer>,
+    /// Last `claude mcp list` (claude.ai connectors, plugins, health).
+    cli: Vec<McpServer>,
+    checking: bool,
     off: BTreeSet<String>,
     open: Option<usize>,
     form: Option<AddForm>,
@@ -31,19 +36,47 @@ pub struct McpPanel {
 
 impl McpPanel {
     pub fn new() -> Self {
-        Self { repos: Vec::new(), servers: Vec::new(), off: BTreeSet::new(), open: None, form: None, busy: None, message: None }
+        Self { repos: Vec::new(), loaded: false, servers: Vec::new(), cli: Vec::new(), checking: false, off: BTreeSet::new(), open: None, form: None, busy: None, message: None }
     }
 
     /// Cheap when the repos didn't change (the board repaints every second).
-    pub fn set_repos(&mut self, repos: Vec<PathBuf>) {
-        if repos != self.repos || self.servers.is_empty() && self.off.is_empty() {
+    pub fn set_repos(&mut self, repos: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if repos != self.repos || !self.loaded {
             self.repos = repos;
+            self.loaded = true;
             self.refresh();
+            self.check(cx);
         }
     }
 
+    /// Re-run `claude mcp list` in the background.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let cwd = self.repos.first().cloned();
+        cx.spawn(async move |this, cx| {
+            let cli = cx.background_executor().spawn(async move { claude_tools::cli_servers(cwd.as_deref()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking = false;
+                this.cli = cli;
+                this.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Config files (instant) plus what the last `claude mcp list` added.
     fn refresh(&mut self) {
-        self.servers = claude_tools::mcp_servers(&self.repos);
+        let mut servers = claude_tools::mcp_servers(&self.repos);
+        for s in &mut servers {
+            s.status = self.cli.iter().find(|c| c.name == s.name).and_then(|c| c.status.clone());
+        }
+        let extra: Vec<McpServer> = self.cli.iter().filter(|c| !servers.iter().any(|s| s.name == c.name)).cloned().collect();
+        servers.extend(extra);
+        self.servers = servers;
         self.off = claude_tools::disabled();
         if self.open.is_some_and(|i| i >= self.servers.len()) {
             self.open = None;
@@ -106,6 +139,7 @@ impl McpPanel {
                     this.form = None;
                 }
                 this.refresh();
+                this.check(cx);
                 cx.notify();
             });
         })
@@ -247,8 +281,10 @@ impl Render for McpPanel {
             .border_color(theme::rgb(theme::BORDER))
             .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_FAINT)).child("MCP SERVERS"))
             .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{on_count}/{}", self.servers.len())))
+            .when(self.checking, |d| d.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("revisando…")))
             .child(icon_action("mcp-refresh", "icons/fetch.svg", "Volver a leer").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.refresh();
+                this.check(cx);
                 cx.notify();
             })))
             .child(icon_action("mcp-add", "icons/plus.svg", "Instalar un MCP").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_form(window, cx))));
@@ -263,6 +299,11 @@ impl Render for McpPanel {
         for (ix, s) in self.servers.iter().enumerate() {
             let on = !self.off.contains(&s.id());
             let open = self.open == Some(ix);
+            let needs_auth = s.status.as_deref().is_some_and(|st| st.contains("auth"));
+            let failed = s.status.as_deref().is_some_and(|st| st.contains("Failed") || st.starts_with('✗'));
+            let dot = if !on { 0x5c6370 } else if failed { 0xe06c75 } else if needs_auth { 0xe5c07b } else { 0x98c379 };
+            let removable = s.scope.removable();
+            let shown = s.name.strip_prefix("claude.ai ").unwrap_or(&s.name).to_string();
             list = list.child(
                 div()
                     .id(("mcp-row", ix))
@@ -279,10 +320,10 @@ impl Render for McpPanel {
                         this.open = if this.open == Some(ix) { None } else { Some(ix) };
                         cx.notify();
                     }))
-                    .child(div().size(px(7.)).flex_none().rounded_full().bg(theme::rgb(if on { 0x98c379 } else { 0x5c6370 })))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(if on { theme::TEXT } else { theme::TEXT_FAINT })).child(s.name.clone()))
-                    .child(div().flex_none().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(s.scope.label()))
-                    .child(
+                    .child(div().size(px(7.)).flex_none().rounded_full().bg(theme::rgb(dot)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(if on { theme::TEXT } else { theme::TEXT_FAINT })).child(shown))
+                    .child(div().flex_none().text_size(px(10.5)).text_color(theme::rgb(if needs_auth && on { 0xe5c07b } else { theme::TEXT_FAINT })).child(if needs_auth { "requiere login" } else { s.scope.label() }))
+                    .when(removable, |d| d.child(
                         div()
                             .id(("mcp-del", ix))
                             .flex_none()
@@ -298,7 +339,7 @@ impl Render for McpPanel {
                                 this.confirm_remove(ix, window, cx);
                             }))
                             .child(gpui::svg().path("icons/trash.svg").size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED))),
-                    )
+                    ))
                     .child(
                         div()
                             .id(("mcp-sw", ix))
@@ -314,10 +355,16 @@ impl Render for McpPanel {
             if open {
                 let mut body = div().flex().flex_col().gap(px(2.)).pl(px(29.)).pr(px(12.)).pb(px(6.));
                 body = body.child(div().text_size(px(11.)).font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT_MUTED)).child(s.target.clone()));
+                if let Some(st) = &s.status {
+                    body = body.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(st.clone()));
+                }
+                if s.scope == McpScope::Account {
+                    body = body.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Conector de claude.ai: se conecta o quita en claude.ai → Settings → Connectors."));
+                }
                 if let Some(r) = &s.repo {
                     body = body.child(div().text_size(px(10.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(r.display().to_string()));
                 }
-                body = body.child(div().text_size(px(10.5)).font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("mcp__{}__*", s.name)));
+                body = body.child(div().text_size(px(10.5)).font_family(theme::MONO_FONT).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("{}__*", claude_tools::mcp_prefix(&s.name))));
                 list = list.child(body);
             }
         }

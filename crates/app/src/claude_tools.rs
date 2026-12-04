@@ -152,7 +152,7 @@ pub fn groups(repos: &[PathBuf]) -> Vec<Group> {
 }
 
 /// Claude's tool-name form of an MCP server name.
-fn mcp_prefix(server: &str) -> String {
+pub fn mcp_prefix(server: &str) -> String {
     let s: String = server.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
     format!("mcp__{s}")
 }
@@ -226,6 +226,10 @@ pub enum McpScope {
     Local,
     /// `<repo>/.mcp.json`: checked into the repo.
     Project,
+    /// A claude.ai connector (managed at claude.ai, not removable here).
+    Account,
+    /// Anything else `claude mcp list` reports (plugins…), not removable here.
+    Other,
 }
 
 impl McpScope {
@@ -234,6 +238,7 @@ impl McpScope {
             McpScope::User => "user",
             McpScope::Local => "local",
             McpScope::Project => "project",
+            McpScope::Account | McpScope::Other => "",
         }
     }
 
@@ -242,7 +247,14 @@ impl McpScope {
             McpScope::User => "global",
             McpScope::Local => "local",
             McpScope::Project => ".mcp.json",
+            McpScope::Account => "claude.ai",
+            McpScope::Other => "plugin",
         }
+    }
+
+    /// Whether `claude mcp remove` can delete it.
+    pub fn removable(self) -> bool {
+        matches!(self, McpScope::User | McpScope::Local | McpScope::Project)
     }
 }
 
@@ -254,6 +266,8 @@ pub struct McpServer {
     pub repo: Option<PathBuf>,
     /// What it runs: the command line or the URL.
     pub target: String,
+    /// Health from `claude mcp list` ("✔ Connected", "! Needs authentication"…), once checked.
+    pub status: Option<String>,
 }
 
 impl McpServer {
@@ -281,7 +295,7 @@ pub fn mcp_servers(repos: &[PathBuf]) -> Vec<McpServer> {
             if name == "juan-terminal" || out.iter().any(|s| &s.name == name && s.scope == scope && s.repo.as_ref() == repo) {
                 continue;
             }
-            out.push(McpServer { name: name.clone(), scope, repo: repo.cloned(), target: target_of(v) });
+            out.push(McpServer { name: name.clone(), scope, repo: repo.cloned(), target: target_of(v), status: None });
         }
     };
     if let Some(cfg) = std::fs::read_to_string(home().join(".claude.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
@@ -296,6 +310,25 @@ pub fn mcp_servers(repos: &[PathBuf]) -> Vec<McpServer> {
         }
     }
     out
+}
+
+/// Parse `claude mcp list`: `name: target - status` per line.
+pub fn parse_mcp_list(out: &str) -> Vec<McpServer> {
+    out.lines()
+        .filter_map(|l| {
+            let (name, rest) = l.trim().split_once(": ")?;
+            let (target, status) = rest.rsplit_once(" - ")?;
+            let target = target.trim_end_matches(" (HTTP)").trim_end_matches(" (SSE)").trim().to_string();
+            let scope = if name.starts_with("claude.ai ") { McpScope::Account } else { McpScope::Other };
+            Some(McpServer { name: name.to_string(), scope, repo: None, target, status: Some(status.trim().to_string()) })
+        })
+        .collect()
+}
+
+/// `claude mcp list` run in `cwd` (slow: it health-checks every server). Empty on failure.
+pub fn cli_servers(cwd: Option<&Path>) -> Vec<McpServer> {
+    let cwd = cwd.map(Path::to_path_buf).unwrap_or_else(home);
+    run_claude(&["mcp".into(), "list".into()], &cwd).map(|o| parse_mcp_list(&o)).unwrap_or_default()
 }
 
 /// Switch an MCP server on/off for Claude sessions started in Fragua.
@@ -370,7 +403,18 @@ pub fn add_mcp(args: &[String], repo: Option<&Path>) -> anyhow::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{McpScope, add_args, mcp_prefix};
+    use super::{McpScope, add_args, mcp_prefix, parse_mcp_list};
+
+    #[test]
+    fn parses_mcp_list() {
+        let out = "Checking MCP server health…\n\nclaude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - ✔ Connected\nblokay: https://app.blokay.com/mcp (HTTP) - ✔ Connected\nfs: npx -y @mcp/fs - ✗ Failed to connect\n";
+        let v = parse_mcp_list(out);
+        assert_eq!(v.len(), 3);
+        assert_eq!((v[0].name.as_str(), v[0].scope), ("claude.ai Gmail", McpScope::Account));
+        assert_eq!((v[1].target.as_str(), v[1].status.as_deref()), ("https://app.blokay.com/mcp", Some("✔ Connected")));
+        assert_eq!((v[2].target.as_str(), v[2].scope), ("npx -y @mcp/fs", McpScope::Other));
+        assert_eq!(mcp_prefix("claude.ai Gmail"), "mcp__claude_ai_Gmail");
+    }
 
     #[test]
     fn add_commands() {

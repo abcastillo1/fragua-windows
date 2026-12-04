@@ -243,9 +243,15 @@ impl Workspace {
         for (i, r) in rows.into_iter().enumerate() {
             list = list.child(self.render_session_card(i, r, now, cx));
         }
-        let repos: Vec<std::path::PathBuf> = self.project_repos().into_iter().map(|(_, p)| p).collect();
+        // Project root first: Claude terminals usually start there, so its local servers count.
+        let mut repos: Vec<std::path::PathBuf> = self.active_project().and_then(|p| p.root.clone()).filter(|r| r.is_dir()).into_iter().collect();
+        for (_, p) in self.project_repos() {
+            if !repos.contains(&p) {
+                repos.push(p);
+            }
+        }
         let mcp = self.mcp_panel.get_or_insert_with(|| cx.new(|_| crate::mcp_panel::McpPanel::new())).clone();
-        mcp.update(cx, |m, _| m.set_repos(repos));
+        mcp.update(cx, |m, cx| m.set_repos(repos, cx));
         div().id("claude-board").flex().flex_col().size_full().overflow_y_scroll().child(header).child(list).child(mcp).into_any_element()
     }
 
