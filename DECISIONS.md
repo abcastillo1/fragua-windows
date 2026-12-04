@@ -210,6 +210,19 @@ are sent to Task Manager instead of elevating. "Desinstalar" runs the program's 
 uninstaller (two clicks). The opinion sends Claude names, sizes, memory figures and the disk
 findings (no file contents) and shows its Markdown plan.
 
+## D22 — WhatsApp messages become a Claude task in a chosen project
+"Tarea para Claude" in a chat lets the user mark the first and last message of what a client
+asked and pick the project (those linked to the chat by a label come first). Everything in
+between goes to a task folder: `TAREA.md` with every message as text (voice notes with their
+whisper transcription) and the media copied to `archivos/` with numbered, readable names. The
+range is explicit because only the user knows where a request starts and ends; guessing it
+from the chat would mix unrelated messages into the task. A Claude Code session then opens in
+the project (switching to it first) with the folder added and the task as its first prompt,
+told to read every file, state its understanding and ask before editing, and never commit or
+push on its own. In a remote project the folder is uploaded to `~/.fragua/tareas/` on the
+server, where that project's Claude runs; files over 20 MB stay on this computer and the task
+says where. The selection logic and the Markdown are pure functions in `whatsapp::task`.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

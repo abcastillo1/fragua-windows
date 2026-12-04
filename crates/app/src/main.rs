@@ -45,7 +45,7 @@ use plugins::ai_usage::{usage_stats, usage_view};
 use plugins::media::{music, music_engine, music_proxy, music_ui};
 use plugins::two_factor::totp;
 use plugins::website_blocker::{brave_guard, website_block};
-use plugins::whatsapp::{chat_view, voice, wa_bridge, wa_gate, wa_mcp, wa_reply, wa_ui, whatsapp_panel};
+use plugins::whatsapp::{chat_view, voice, wa_bridge, wa_gate, wa_mcp, wa_reply, wa_task, wa_ui, whatsapp_panel};
 mod ports;
 #[cfg_attr(windows, path = "win/power.rs")]
 #[cfg_attr(all(not(windows), not(target_os = "macos")), path = "stub/power.rs")]

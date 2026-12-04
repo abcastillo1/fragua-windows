@@ -585,6 +585,16 @@ impl WhatsApp {
         });
     }
 
+    /// Download the media of a message and wait for it (path of the cached file). Blocking:
+    /// call it from a background thread, never from inside the WhatsApp runtime.
+    pub fn download_now(&self, chat: &str, id: &str) -> Result<PathBuf, String> {
+        let res = self.rt.block_on(download(&self.shared, chat, id));
+        if res.is_ok() {
+            self.shared.emit(Update::Messages(chat.to_string()));
+        }
+        res
+    }
+
     /// Download the media of a message into the cache (no-op if already there / in flight).
     pub fn download(&self, chat: &str, id: &str) {
         let key = (chat.to_string(), id.to_string());

@@ -294,6 +294,8 @@ pub struct Workspace {
     pending_import: Vec<PathBuf>,
     /// "Pedir a Claude…" on a chat, prepared and waiting for the window to open its terminal.
     pending_ask: Option<crate::wa_reply::AskPlan>,
+    /// A WhatsApp task ready to open in project `.0` (see `start_wa_task`).
+    pending_wa_task: Option<(String, crate::wa_reply::AskPlan)>,
     _ask_task: Option<Task<()>>,
     next_terminal_id: u64,
     /// Saved output for the next terminal spawned (restoring a project's tabs).
@@ -443,6 +445,7 @@ impl Workspace {
             pending_chat: None,
             pending_import: Vec::new(),
             pending_ask: None,
+            pending_wa_task: None,
             _ask_task: None,
             next_terminal_id: 1,
             pending_restore: None,
@@ -959,6 +962,30 @@ impl Workspace {
         }));
     }
 
+    /// "Tarea para Claude" from a chat: gather the marked messages (downloading media,
+    /// transcribing voice notes, uploading them to a remote project's server) in the
+    /// background, then switch to the project and open Claude Code on the task (D22).
+    pub(crate) fn start_wa_task(&mut self, jid: &str, start: &str, end: &str, project: &str, cx: &mut Context<Self>) {
+        let Some(p) = self.state.project(project).cloned() else {
+            self.error = Some("Tarea para Claude: el proyecto ya no existe.".into());
+            cx.notify();
+            return;
+        };
+        let (jid, start, end) = (jid.to_string(), start.to_string(), end.to_string());
+        let id = p.id.clone();
+        let task = cx.background_executor().spawn(async move { crate::wa_task::prepare(&jid, &start, &end, &p) });
+        self._ask_task = Some(cx.spawn(async move |this, cx| {
+            let plan = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match plan {
+                    Ok(plan) => this.pending_wa_task = Some((id, plan)),
+                    Err(e) => this.error = Some(format!("Tarea para Claude: {e}").into()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     /// A prompt written in the floating button of Brave. With a project, it goes through the
     /// launcher path: the window that has the project is focused, or this one switches to it
     /// (asking to unlock it when its schedule says so) and the terminal opens once it's active.
@@ -1202,6 +1229,7 @@ impl Workspace {
                 }
             }
             A::Ask { project, prompt_file, model } => self.open_brave_ask(project, prompt_file, model, window, cx),
+            A::Plan(plan) => self.open_claude_ask(plan, window, cx),
             A::Actions => {
                 self.sidebar_visible = true;
                 self.sidebar_mode = SidebarMode::Files;
@@ -2498,6 +2526,7 @@ impl Workspace {
                 this.open_file(&path, true, window, cx);
             }
             EditorEvent::AskClaude { jid, instruction } => this.ask_claude_about_chat(jid, instruction, cx),
+            EditorEvent::WaTask { jid, start, end, project } => this.start_wa_task(jid, start, end, project, cx),
             EditorEvent::OpenChat { jid, name } => {
                 this.pending_chat = Some((jid.clone(), name.clone()));
                 cx.notify();
@@ -5390,6 +5419,9 @@ impl Render for Workspace {
         }
         if let Some(plan) = self.pending_ask.take() {
             self.open_claude_ask(plan, window, cx);
+        }
+        if let Some((id, plan)) = self.pending_wa_task.take() {
+            self.launcher_run(id, crate::launcher::ProjectAction::Plan(plan), window, cx);
         }
         if let Some(panel) = self.whatsapp_panel.clone() {
             let fg = if self.diff_active { None } else { self.active_editor().and_then(|e| e.read(cx).chat_jid(cx).map(str::to_string)) };

@@ -9,6 +9,7 @@ pub mod wa_gate;
 pub mod wa_link;
 pub mod wa_mcp;
 pub mod wa_reply;
+pub mod wa_task;
 pub mod wa_ui;
 pub mod whatsapp_panel;
 

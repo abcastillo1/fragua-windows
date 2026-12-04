@@ -146,6 +146,19 @@ pub enum ChatEvent {
     AskClaude { jid: String, instruction: String },
     /// Open the 1:1 chat with someone (group member in the info sheet).
     OpenChat { jid: String, name: String },
+    /// "Tarea para Claude": messages `start`..=`end` of `jid` are a task for `project`.
+    Task { jid: String, start: String, end: String, project: String },
+}
+
+/// "Tarea para Claude" selection: first and last message of the task and its project.
+struct TaskPick {
+    start: Option<Rc<ChatMessage>>,
+    end: Option<Rc<ChatMessage>>,
+    /// (id, name, linked to this chat by a label): linked ones first.
+    projects: Vec<(String, String, bool)>,
+    project: Option<String>,
+    /// (messages, pictures/videos, audios, documents) once both ends are set.
+    counts: Option<(usize, usize, usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -308,6 +321,7 @@ pub struct ChatView {
     zoom: Option<PathBuf>,
     /// "Pedir a Claude…" popover: instruction input.
     ask: Option<(Entity<TextInput>, Subscription)>,
+    task: Option<TaskPick>,
     _listen: Task<()>,
     _tick: Option<Task<()>>,
     _reload: Option<Task<()>>,
@@ -427,6 +441,7 @@ impl ChatView {
             info: None,
             zoom: None,
             ask: None,
+            task: None,
             _listen: listen,
             _tick: None,
             _reload: None,
@@ -734,6 +749,220 @@ impl ChatView {
         window.focus(&input.focus_handle(cx));
         self.ask = Some((input, sub));
         cx.notify();
+    }
+
+    // ---- "Tarea para Claude" ----
+
+    fn toggle_task(&mut self, cx: &mut Context<Self>) {
+        if self.task.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let linked: Vec<String> = crate::wa_reply::linked_projects(&self.jid).into_iter().map(|p| p.id).collect();
+        let mut projects: Vec<(String, String, bool)> = workspace_state::StateStore::default_location()
+            .load()
+            .projects
+            .into_iter()
+            .filter(|p| p.default_cwd().is_some())
+            .map(|p| {
+                let l = linked.contains(&p.id);
+                (p.id, p.name, l)
+            })
+            .collect();
+        projects.sort_by_key(|(id, _, l)| (!l, linked.iter().position(|x| x == id)));
+        let project = projects.iter().find(|p| p.2).map(|p| p.0.clone());
+        self.task = Some(TaskPick { start: None, end: None, projects, project, counts: None });
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// Click on a message while choosing: first click marks the start, second the end, a third
+    /// starts over from that message.
+    fn task_mark(&mut self, m: Rc<ChatMessage>, cx: &mut Context<Self>) {
+        let jid = self.jid.clone();
+        let Some(t) = self.task.as_mut() else { return };
+        match (&t.start, &t.end) {
+            (Some(_), None) => t.end = Some(m),
+            _ => {
+                t.start = Some(m);
+                t.end = None;
+            }
+        }
+        t.counts = match (&t.start, &t.end) {
+            (Some(a), Some(b)) => crate::wa_task::messages(&jid, &a.id, &b.id).ok().map(|v| whatsapp::task::counts(&v)),
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    fn send_task(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.task.as_ref() else { return };
+        let (Some(a), Some(b), Some(project)) = (&t.start, &t.end, &t.project) else { return };
+        let ev = ChatEvent::Task { jid: self.jid.clone(), start: a.id.clone(), end: b.id.clone(), project: project.clone() };
+        self.task = None;
+        self.interacted(cx);
+        cx.emit(ev);
+        cx.notify();
+    }
+
+    /// While choosing: a clickable layer over the message row, tinted inside the range.
+    fn task_overlay(&self, m: &Rc<ChatMessage>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.task.as_ref()?;
+        let is = |x: &Option<Rc<ChatMessage>>| x.as_ref().is_some_and(|x| x.id == m.id);
+        let (is_start, is_end) = (is(&t.start), is(&t.end));
+        let inside = match (&t.start, &t.end) {
+            (Some(a), Some(b)) => {
+                let (lo, hi) = if a.ts <= b.ts { (a.ts, b.ts) } else { (b.ts, a.ts) };
+                (lo..=hi).contains(&m.ts)
+            }
+            _ => is_start,
+        };
+        let tag = match (is_start, is_end) {
+            (true, true) => Some("INICIO / FIN"),
+            (true, false) => Some(if t.end.is_some() { "INICIO" } else { "INICIO (toca el último mensaje)" }),
+            (false, true) => Some("FIN"),
+            _ => None,
+        };
+        let msg = m.clone();
+        Some(
+            div()
+                .id(SharedString::from(format!("task-pick-{}", m.id)))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .occlude()
+                .cursor_pointer()
+                .when(inside, |d| d.bg(gpui::Hsla { a: 0.14, ..theme::rgb(wa_ui::GREEN) }))
+                .hover(|s| s.bg(gpui::Hsla { a: 0.08, ..theme::rgb(wa_ui::GREEN) }))
+                .children(tag.map(|tag| {
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .left(px(4.))
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(theme::rgb(wa_ui::GREEN))
+                        .text_size(px(10.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme::rgb(0x0b141a))
+                        .child(tag)
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.task_mark(msg.clone(), cx);
+                    cx.stop_propagation();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Replaces the composer while choosing: what to do next, the counts, the project and send.
+    fn render_task_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(t) = self.task.as_ref() else { return div().into_any_element() };
+        let hint = match (&t.start, &t.end, t.counts) {
+            (None, _, _) => "Toca el PRIMER mensaje de la tarea".to_string(),
+            (Some(_), None, _) => "Ahora toca el ÚLTIMO mensaje de la tarea".to_string(),
+            (_, _, Some((n, img, aud, doc))) => {
+                let mut s = format!("{n} mensajes");
+                for (c, w) in [(img, "imágenes/videos"), (aud, "audios"), (doc, "documentos")] {
+                    if c > 0 {
+                        s.push_str(&format!(" · {c} {w}"));
+                    }
+                }
+                s
+            }
+            _ => "Rango marcado".to_string(),
+        };
+        let ready = t.start.is_some() && t.end.is_some() && t.project.is_some();
+        let chip = |id: (&'static str, usize), label: String, on: bool, linked: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .border_1()
+                .border_color(theme::rgb(if on { wa_ui::GREEN } else { theme::BORDER }))
+                .when(on, |d| d.bg(gpui::Hsla { a: 0.18, ..theme::rgb(wa_ui::GREEN) }))
+                .text_color(theme::rgb(if on { theme::TEXT } else { theme::TEXT_MUTED }))
+                .hover(|s| s.glass_hover())
+                .child(if linked { format!("★ {label}") } else { label })
+        };
+        let projects: Vec<AnyElement> = t
+            .projects
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name, linked))| {
+                let id2 = id.clone();
+                chip(("task-proj", i), name.clone(), t.project.as_deref() == Some(id.as_str()), *linked)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(t) = this.task.as_mut() {
+                            t.project = Some(id2.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .mx(px(12.))
+            .mb(px(10.))
+            .p(px(10.))
+            .rounded(px(12.))
+            .glass()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(wa_ui::icon("icons/clipboard.svg", 16., wa_ui::GREEN))
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::rgb(theme::TEXT)).child(hint))
+                    .child(
+                        div()
+                            .id("task-cancel")
+                            .px(px(12.))
+                            .py(px(5.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(theme::rgb(theme::TEXT_MUTED))
+                            .hover(|s| s.glass_hover())
+                            .child("Cancelar")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.task = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("task-send")
+                            .px(px(14.))
+                            .py(px(5.))
+                            .rounded_full()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .when(ready, |d| d.cursor_pointer().bg(theme::rgb(wa_ui::GREEN)).text_color(theme::rgb(0x0b141a)))
+                            .when(!ready, |d| d.bg(theme::rgb(0x2a2f34)).text_color(theme::rgb(theme::TEXT_FAINT)))
+                            .child("Enviar a Claude")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send_task(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_none().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Proyecto:"))
+                    .child(div().id("task-projects").flex().gap(px(6.)).overflow_x_scroll().min_w_0().children(projects)),
+            )
+            .into_any_element()
     }
 
     fn open_forward(&mut self, msg: Rc<ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
@@ -2186,6 +2415,7 @@ impl ChatView {
                     .children(btn_right),
             )
             .children(reactions.map(|r| div().relative().left(px(offset)).px(px(10.)).child(r)))
+            .children(self.task_overlay(&m, cx))
             .into_any_element()
     }
 
@@ -3807,6 +4037,11 @@ impl Render for ChatView {
                             .rounded_full()
                             .glass()
                             .child(pill_btn("chat-ask-claude", "icons/wa-spark.svg", "Pedir a Claude…").on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.toggle_ask(w, cx))))
+                            .child(
+                                pill_btn("chat-task", "icons/clipboard.svg", "Tarea para Claude: marca inicio y fin de lo que pidió el cliente")
+                                    .when(self.task.is_some(), |d| d.glass_button())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task(cx))),
+                            )
                             .child(pill_btn("chat-search", "icons/search.svg", "Buscar en el chat (⌘F)").on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_search(w, cx))))
                             .child(
                                 pill_btn("chat-info-btn", "icons/more.svg", if info_open { "Cerrar info." } else { "Info. del contacto" })
@@ -3873,7 +4108,10 @@ impl Render for ChatView {
                                 cx.notify();
                             }))
                     }))
-                            .child(self.render_composer(cx))
+                            .child(match self.task.is_some() {
+                                true => self.render_task_bar(cx),
+                                false => self.render_composer(cx),
+                            })
                     }),
             )
             .children(info)

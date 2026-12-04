@@ -331,6 +331,8 @@ pub enum ProjectAction {
     /// A prompt written in Brave's floating button: a new Claude terminal that starts with the
     /// prompt file (`project` None: no project, in the home folder).
     Ask { project: Option<String>, prompt_file: PathBuf, model: String },
+    /// A Claude session already prepared (WhatsApp task), opened once the project is active.
+    Plan(crate::wa_reply::AskPlan),
 }
 
 #[derive(Clone)]
