@@ -1797,6 +1797,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "disk_space"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3510,6 +3518,7 @@ dependencies = [
  "claude_ide",
  "code_quality",
  "core-foundation 0.10.0",
+ "disk_space",
  "editor",
  "embed-resource",
  "futures",

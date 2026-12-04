@@ -609,6 +609,42 @@ pub fn secret_delete(service: &str, account: &str) {
     let _ = (service, account);
 }
 
+/// Free and total bytes of the volume holding `path` (`None` if it can't be read).
+pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let p = wide(path.as_os_str());
+        let (mut free, mut total) = (0u64, 0u64);
+        // SAFETY: NUL-terminated path; out pointers valid for the call.
+        let ok = unsafe { GetDiskFreeSpaceExW(p.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+        (ok != 0).then_some((free, total))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: zeroed out struct, valid C string.
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+            return None;
+        }
+        Some((s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
+    }
+}
+
+/// Mounted volumes worth showing: drive roots `C:\`, `D:\`… on Windows, `/` elsewhere.
+pub fn volumes() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        (b'A'..=b'Z').map(|l| std::path::PathBuf::from(format!("{}:\\", l as char))).filter(|p| volume_space(p).is_some_and(|(_, t)| t > 0)).collect()
+    }
+    #[cfg(unix)]
+    {
+        vec![std::path::PathBuf::from("/")]
+    }
+}
+
 /// The user's home folder (`$HOME` on Unix, the profile folder on Windows, where `HOME` is
 /// usually unset when the app is opened from Explorer).
 pub fn home_dir() -> std::path::PathBuf {
@@ -774,6 +810,13 @@ mod tests {
         assert!(found.iter().any(|(pid, p, a)| *pid == std::process::id() && *p == port && a == "127.0.0.1"), "{port} not in {found:?}");
         let me = processes().into_iter().find(|p| p.0 == std::process::id()).expect("own process listed");
         assert!(me.2.to_ascii_lowercase().ends_with(".exe"));
+    }
+
+    #[test]
+    fn volume_space_reads_the_temp_volume() {
+        let (free, total) = volume_space(&std::env::temp_dir()).expect("temp volume");
+        assert!(total > 0 && free <= total);
+        assert!(volumes().iter().any(|v| std::env::temp_dir().starts_with(v)));
     }
 
     #[test]
