@@ -47,6 +47,11 @@ pub fn prepare(jid: &str, a: &str, b: &str, project: &workspace_state::Project) 
     let files_dir = dir.join("archivos");
     std::fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
 
+    // Voice notes need whisper: wait for its first-run setup instead of skipping them.
+    let has_voice = msgs.iter().any(|m| matches!(m.kind, MsgKind::Voice | MsgKind::Audio));
+    if has_voice && !whatsapp::transcribe::available() {
+        let _ = whatsapp::transcribe::ensure();
+    }
     let work = whatsapp::data_dir().join("tmp");
     let mut lines = Vec::new();
     let mut copied: Vec<(PathBuf, String)> = Vec::new(); // (local file, name in archivos/)

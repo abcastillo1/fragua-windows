@@ -224,6 +224,18 @@ impl WhatsApp {
         if self.shared.bot.lock().unwrap().is_some() {
             return;
         }
+        // Voice-note transcription works out of the box: fetch whisper and its model once,
+        // in the background, if they aren't there yet (D23).
+        if !crate::transcribe::available() {
+            std::thread::Builder::new()
+                .name("whisper-setup".into())
+                .spawn(|| {
+                    if let Err(e) = crate::transcribe::ensure() {
+                        log::warn!("whisper setup: {e}");
+                    }
+                })
+                .ok();
+        }
         let shared = self.shared.clone();
         shared.set_status(if self.is_paired() { Status::Connecting } else { Status::Starting });
         self.rt.spawn(async move {

@@ -16,6 +16,9 @@ serde_json = "=1.0.154"
 futures.workspace = true
 rusqlite = "=0.39.0"
 ureq = "3"
+opus = "=0.4.0"
+audiopus_sys = { version = "0.2", features = ["static"] }
+ogg = "=0.9.2"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [dev-dependencies]

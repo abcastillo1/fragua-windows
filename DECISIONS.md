@@ -223,6 +223,19 @@ push on its own. In a remote project the folder is uploaded to `~/.fragua/tareas
 server, where that project's Claude runs; files over 20 MB stay on this computer and the task
 says where. The selection logic and the Markdown are pure functions in `whatsapp::task`.
 
+## D23 — Voice transcription comes set up: Fragua fetches whisper itself
+Transcribing voice notes must work without the user installing anything. Bundling whisper and
+a model in the installer would make Fragua ~200 MB heavier for everyone, so when WhatsApp
+starts and nothing usable is found, a background thread fetches, once, into
+`<data>/whatsapp/whisper/`: a pinned whisper.cpp Windows build (only `whisper-cli.exe` and its
+DLLs are kept, ~11 MB, unpacked with Windows' own `tar`) and `ggml-small-q5_1.bin` (~190 MB,
+good Spanish, ~400 MB RAM only while a note is transcribed). Downloads go through a `.part`
+file so an interrupted one is retried next start. A Homebrew whisper or a model already on
+disk is used instead when present. ffmpeg is no longer needed for voice notes: Ogg/Opus is
+decoded in-process with the libopus already linked for recording (`whatsapp::audio`), downmixed
+and averaged from 48 to 16 kHz. whisper runs at below-normal priority on Windows (background
+QoS on macOS).
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

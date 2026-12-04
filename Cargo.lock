@@ -7730,9 +7730,12 @@ name = "whatsapp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "audiopus_sys",
  "futures",
  "image",
  "log",
+ "ogg",
+ "opus",
  "platform",
  "rusqlite",
  "serde",
