@@ -344,6 +344,7 @@ fn main() {
                     MenuItem::action("Cliente HTTP", workspace::OpenHttpClient),
                     MenuItem::action("Portapapeles", workspace::OpenClipboardHistory),
                     MenuItem::action("Agenda y correo", workspace::OpenAgenda),
+                    MenuItem::action("Espacio en disco", workspace::OpenDiskSpace),
                     MenuItem::action("Command Palette…", workspace::ToggleCommandPalette),
                     MenuItem::action("Reload Window", workspace::ReloadWindow),
                     MenuItem::action("Go to File…", workspace::ToggleQuickOpen),

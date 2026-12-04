@@ -20,6 +20,7 @@ crates/app/src/plugins/
   two_factor/         Códigos 2FA (TOTP)
   ssh/                Servidores SSH (client in crates/ssh_remote)
   ai_usage/           Métricas de uso de IA (⌘⇧U)
+  disk_space/         Espacio en disco (engine in crates/disk_space)
   website_blocker/    Bloqueo de sitios (adult, gambling, YouTube…: /etc/hosts + Brave)
 
 ~/Library/Application Support/juan-terminal/
@@ -52,6 +53,7 @@ shortcuts, notifications and Dock badge). Their version is the app's: they updat
 | `2fa` | Códigos 2FA | — |
 | `ssh` | Servidores SSH | — |
 | `ai-usage` | Métricas de uso de IA | Botón en la barra lateral |
+| `disk-space` | Espacio en disco | — |
 | `website-blocker` | Bloqueo de sitios | /etc/hosts · Brave (bloqueados, horarios, sin video) · filtro adulto |
 
 Switching off:
@@ -72,6 +74,30 @@ Read-only OAuth (Calendar + Gmail scopes) with an OAuth client of type *Desktop 
 once in Google Cloud Console; the plugin page walks through it. Client secret and refresh token
 are in the Keychain (`Fragua Google`), the account address in `google.json`. Synced every 2
 minutes; launcher keywords `meet`, `agenda`, `mail`; tab ⌘⇧P › "Google: Agenda y correo".
+
+### Espacio en disco
+
+View › Espacio en disco or ⌘⇧P › "Disco: Espacio en disco". One card per drive (free, used,
+total); clicking one explores it. Opening the tab reads nothing from disk. **Buscar qué
+borrar** walks every drive (10 levels, skipping OS folders, `AppData`, `Library` and other
+mounts) for build output and dependency folders, plus known places: package caches, temp,
+Android system images, VS Code / Cursor caches, Spotify's cache, each drive's Recycle Bin
+("Vaciar Papelera"), Windows upgrade leftovers and synced folders (these two only explain what
+to do: Disk Cleanup, or moving the sync folder). **Se puede
+borrar** rows are deleted for good on a second click (they come back with the next build or
+install); **Revisar** rows (Android emulators, `~/.cache`) go to the Trash. **Explorar** shows
+the biggest entries of any drive or folder. **Preguntar a Claude** sends the
+folder's metadata (no file contents) to `claude -p` and shows what it is, whether to delete it
+and how it comes back. See D20. `cargo run -p disk_space --example report -- <folders>` prints
+the same list without the app.
+
+Other tabs: **Memoria** (RAM per program, processes grouped by name), **Programas** (installed
+programs by size, with the drive they are on; "Desinstalar" runs their uninstaller),
+**Arranque** (what starts at login; "Quitar del arranque" sets Task Manager's StartupApproved
+flag; items for every user open Task Manager) and **Opinión de Claude** (a plan from all of the
+above plus the Disco search). Each tab reads its data when opened. `cargo run -p disk_space
+--example machine` prints memory, programs and startup items (`-- prompt`: the opinion prompt).
+See D21.
 
 ### Cliente HTTP
 

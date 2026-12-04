@@ -19,6 +19,7 @@ crates/
   workspace_state/  projects, repositories, state file, repo discovery
   claude_accounts/  Claude Code account slots (one CLAUDE_CONFIG_DIR per login), D16
   claude_chat/      Claude Code stream-json protocol, transcript, process (chat page), D17
+  disk_space/       folder sizes, rules for regenerable folders, delete guard, AI advice prompt
 ```
 
 Planned crates (see ROADMAP.md): `editor`, `git_engine`, `diff_engine`, `code_quality`,

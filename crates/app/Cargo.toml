@@ -24,6 +24,7 @@ claude_accounts = { path = "../claude_accounts" }
 claude_chat = { path = "../claude_chat" }
 ssh_remote = { path = "../ssh_remote" }
 whatsapp = { path = "../whatsapp" }
+disk_space = { path = "../disk_space" }
 opus = "=0.4.0"
 audiopus_sys = { version = "0.2", features = ["static"] }
 ogg = "=0.9.2"
