@@ -13,14 +13,10 @@ fn text_reply_reaction_revoke() {
         }
         _ => panic!(),
     }
-    let reply = wa::Message {
-        extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
-            text: Some("sí".into()),
-            context_info: MessageField::some(wa::ContextInfo { stanza_id: Some("Q1".into()), participant: Some("1@s.whatsapp.net".into()), quoted_message: MessageField::some(wa::Message::text("¿vienes?")), ..Default::default() }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
+    let reply = proto!(wa::Message {
+        extended_text_message: MessageField::some(proto!(wa::message::ExtendedTextMessage {
+            text: Some("sí".to_string()),
+            context_info: MessageField::some(proto!(wa::ContextInfo { stanza_id: Some("Q1".to_string()), participant: Some("1@s.whatsapp.net".to_string()), quoted_message: MessageField::some(wa::Message::text("¿vienes?")) })) })) });
     match parse(&reply, false) {
         Parsed::Message(c) => {
             assert_eq!(c.quoted_id.as_deref(), Some("Q1"));
@@ -28,24 +24,18 @@ fn text_reply_reaction_revoke() {
         }
         _ => panic!(),
     }
-    let react = wa::Message {
-        reaction_message: MessageField::some(wa::message::ReactionMessage { key: MessageField::some(wa::MessageKey { id: Some("T".into()), ..Default::default() }), text: Some("❤️".into()), ..Default::default() }),
-        ..Default::default()
-    };
+    let react = proto!(wa::Message {
+        reaction_message: MessageField::some(proto!(wa::message::ReactionMessage { key: MessageField::some(proto!(wa::MessageKey { id: Some("T".to_string()) })), text: Some("❤️".to_string()) })) });
     assert!(matches!(parse(&react, false), Parsed::Reaction { ref target, ref emoji } if target == "T" && emoji == "❤️"));
-    let revoke = wa::Message {
-        protocol_message: MessageField::some(wa::message::ProtocolMessage { key: MessageField::some(wa::MessageKey { id: Some("X".into()), ..Default::default() }), r#type: Some(wa::message::protocol_message::Type::REVOKE), ..Default::default() }),
-        ..Default::default()
-    };
+    let revoke = proto!(wa::Message {
+        protocol_message: MessageField::some(proto!(wa::message::ProtocolMessage { key: MessageField::some(proto!(wa::MessageKey { id: Some("X".to_string()) })), r#type: Some(wa::message::protocol_message::Type::REVOKE) })) });
     assert!(matches!(parse(&revoke, false), Parsed::Revoke { ref target } if target == "X"));
 }
 
 #[test]
 fn media_keeps_proto() {
-    let m = wa::Message {
-        audio_message: MessageField::some(wa::message::AudioMessage { ptt: Some(true), seconds: Some(7), mimetype: Some("audio/ogg; codecs=opus".into()), ..Default::default() }),
-        ..Default::default()
-    };
+    let m = proto!(wa::Message {
+        audio_message: MessageField::some(proto!(wa::message::AudioMessage { ptt: Some(true), seconds: Some(7), mimetype: Some("audio/ogg; codecs=opus".to_string()) })) });
     match parse(&m, true) {
         Parsed::Message(c) => {
             assert_eq!(c.kind, Some(MsgKind::Voice));

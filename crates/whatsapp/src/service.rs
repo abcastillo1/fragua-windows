@@ -14,14 +14,23 @@ use whatsapp_rust::media::{AudioOptions, DocumentOptions, ImageOptions, VideoOpt
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore_binary::jid::JidExt;
 use whatsapp_rust::types::events::*;
-use whatsapp_rust::waproto::buffa::Message as _;
 use whatsapp_rust::wacore::download::Downloadable;
-use whatsapp_rust::wacore::types::presence::{ChatPresence, ReceiptType};
+use whatsapp_rust::wacore::types::presence::{ChatActivity, ReceiptType};
 
 use crate::convert::{self, Parsed};
 use crate::ipc::{self, SendRequest};
 use crate::model::{GroupMember, MsgKind, MsgStatus, Status, Update};
 use crate::store::{ChatMeta, NewMessage, Store, hidden_chat, now};
+
+/// Build a `#[non_exhaustive]` struct (library protobufs and options): `Default` plus the
+/// given fields.
+macro_rules! with {
+    ($t:path { $($f:ident : $v:expr),* $(,)? }) => {{
+        let mut v = <$t>::default();
+        $(v.$f = $v;)*
+        v
+    }};
+}
 
 /// Sender id stored for our own messages.
 pub const ME: &str = "me";
@@ -254,7 +263,7 @@ impl WhatsApp {
         let shared = self.shared.clone();
         self.rt.spawn(async move {
             if let Some(c) = shared.client() {
-                c.logout().await;
+                let _ = c.logout().await;
             }
             stop_bot(&shared).await;
             forget_session(&shared);
@@ -359,7 +368,7 @@ impl WhatsApp {
         }
         let shared = self.shared.clone();
         self.rt.spawn(async move {
-            let Ok(Some(p)) = client.contacts().get_profile_picture_with_timeout(&j, true, Some(Duration::from_secs(15))).await else { return };
+            let Ok(Some(p)) = profile_picture(&client, &j, true, Duration::from_secs(15)).await else { return };
             let url = p.url.clone();
             let ok = tokio::task::spawn_blocking(move || -> Option<()> {
                 let mut resp = ureq::get(&url).call().ok()?;
@@ -460,13 +469,9 @@ impl WhatsApp {
             let Some(client) = shared.client() else { return };
             let Some((sender, from_me)) = shared.store.message_origin(&chat, &id) else { return };
             let Some(jid) = parse_jid(&chat) else { return };
-            let key = wa::MessageKey {
-                remote_jid: Some(chat.clone()),
-                from_me: Some(from_me),
-                id: Some(id.clone()),
-                participant: (chat.ends_with("@g.us") && !from_me).then_some(sender),
-            };
-            if client.send_reaction(jid, key, &emoji).await.is_ok() {
+            let sender = (chat.ends_with("@g.us") && !from_me).then(|| parse_jid(&sender)).flatten();
+            let Some(target) = message_ref(&jid, &id, sender.as_ref(), from_me) else { return };
+            if client.send_reaction(&target, &emoji).await.is_ok() {
                 shared.store.set_reaction(&chat, &id, ME, &emoji, true);
                 // A reaction to the last message takes the chat out of "Sin respuesta".
                 shared.emit(Update::Chats);
@@ -487,7 +492,7 @@ impl WhatsApp {
         let (shared, chat) = (self.shared.clone(), chat.to_string());
         let me = self.own_jid();
         self.rt.spawn(async move {
-            let meta = match client.groups().get_metadata(&j).await {
+            let meta = match client.groups().fetch_metadata(&j).await {
                 Ok(m) => m,
                 Err(e) => {
                     log::warn!("whatsapp group members {chat}: {e}");
@@ -527,8 +532,9 @@ impl WhatsApp {
         self.rt.spawn(async move {
             let Some(client) = shared.client() else { return };
             let Some(jid) = parse_jid(&chat) else { return };
-            match client.revoke_message(jid, id.clone(), whatsapp_rust::RevokeType::Sender).await {
-                Ok(()) => {
+            let Some(target) = message_ref(&jid, &id, None, true) else { return };
+            match client.revoke_message(&target).await {
+                Ok(_) => {
                     shared.store.revoke(&chat, &id);
                     shared.emit(Update::Messages(chat.clone()));
                     shared.emit(Update::Chats);
@@ -551,7 +557,8 @@ impl WhatsApp {
             let Some(jid) = parse_jid(&chat) else { return };
             let (sender, from_me) = origin.unwrap_or_default();
             let participant = (chat.ends_with("@g.us") && !from_me).then(|| parse_jid(&sender)).flatten();
-            if let Err(e) = client.chat_actions().delete_message_for_me(&jid, participant.as_ref(), &id, from_me, true, Some(ts)).await {
+            let Some(target) = message_ref(&jid, &id, participant.as_ref(), from_me) else { return };
+            if let Err(e) = client.chat_actions().delete_message_for_me(&target, true, Some(ts)).await {
                 log::warn!("whatsapp delete_for_me {id}: {e}");
             }
         });
@@ -568,7 +575,7 @@ impl WhatsApp {
         let Some(j) = parse_jid(chat) else { return };
         let (shared, chat, dest) = (self.shared.clone(), chat.to_string(), self.full_avatar_path(chat));
         self.rt.spawn(async move {
-            let Ok(Some(p)) = client.contacts().get_profile_picture_with_timeout(&j, false, Some(Duration::from_secs(20))).await else { return };
+            let Ok(Some(p)) = profile_picture(&client, &j, false, Duration::from_secs(20)).await else { return };
             let url = p.url.clone();
             let ok = tokio::task::spawn_blocking(move || -> Option<()> {
                 let mut resp = ureq::get(&url).call().ok()?;
@@ -779,7 +786,7 @@ fn serve_ipc(stream: ipc::Stream, shared: &Arc<Shared>, handle: &tokio::runtime:
 
 async fn run_bot(shared: Arc<Shared>) -> anyhow::Result<()> {
     let session = shared.dir.join("session.db");
-    let backend = SqliteStore::new(&session.to_string_lossy()).await?;
+    let backend = SqliteStore::open(&session.to_string_lossy()).await?;
     let ev_shared = shared.clone();
     let bot = Bot::builder()
         .with_backend(backend)
@@ -803,7 +810,7 @@ async fn stop_bot(shared: &Arc<Shared>) {
     let bot = shared.bot.lock().unwrap().take();
     *shared.client.lock().unwrap() = None;
     if let Some(bot) = bot {
-        bot.shutdown().await;
+        let _ = bot.shutdown().await;
     }
 }
 
@@ -869,7 +876,7 @@ async fn on_event(shared: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             let msg = format!(
                 "WhatsApp bloqueó temporalmente la cuenta ({:?}) por {} min. Se desconectó para no empeorarlo.",
                 b.code,
-                b.expire.num_minutes()
+                b.expire.as_secs() / 60
             );
             shared.set_status(Status::Blocked(msg));
             let s = shared.clone();
@@ -929,7 +936,7 @@ async fn on_event(shared: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         Event::ChatPresence(p) => {
             let chat = canonical(shared, client, &p.source.chat).await;
             let who = match p.state {
-                ChatPresence::Composing => {
+                ChatActivity::Typing => {
                     let sender = canonical(shared, client, &p.source.sender).await;
                     Some(if chat.ends_with("@g.us") { shared.store.display_name(&sender) } else { String::new() })
                 }
@@ -948,10 +955,6 @@ async fn on_event(shared: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             if !c.from_full_sync {
                 shared.emit(Update::Chats);
             }
-        }
-        Event::PushNameUpdate(p) => {
-            let jid = canonical(shared, client, &p.jid).await;
-            shared.store.set_push_name(&jid, &p.new_push_name);
         }
         Event::PictureUpdate(p) => {
             let jid = canonical(shared, client, &p.jid).await;
@@ -1033,10 +1036,29 @@ async fn flush_outbox(shared: &Arc<Shared>, client: &Arc<Client>) {
     }
 }
 
+/// Address of a stored message for the library's message operations.
+fn message_ref<'a>(chat: &'a Jid, id: &str, sender: Option<&'a Jid>, from_me: bool) -> Option<MessageRef<'a>> {
+    let id = MessageId::new(id).ok()?;
+    MessageRef::new(chat, id, sender, from_me).ok()
+}
+
+/// Profile picture URL of a contact or group (`preview` = small thumbnail); `Ok(None)` when
+/// there is none or it's hidden by privacy.
+async fn profile_picture(client: &Client, jid: &Jid, preview: bool, timeout: Duration) -> Result<Option<whatsapp_rust::ProfilePicture>, String> {
+    use whatsapp_rust::{ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType};
+    let target = if jid.is_group() { ProfilePictureTarget::Group(jid) } else { ProfilePictureTarget::Contact(jid) };
+    let kind = if preview { ProfilePictureType::Preview } else { ProfilePictureType::Full };
+    match client.pictures().lookup(ProfilePictureRequest::new(target, kind).timeout(Some(timeout))).await {
+        Ok(ProfilePictureLookup::Found(p)) => Ok(Some(p)),
+        Ok(_) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 async fn refresh_groups(shared: &Arc<Shared>, client: &Arc<Client>) {
-    if let Ok(groups) = client.groups().get_participating().await {
-        for (jid, meta) in groups {
-            shared.store.upsert_chat(&jid.to_string(), &ChatMeta { name: Some(meta.subject.clone()), is_group: Some(true), ..Default::default() });
+    if let Ok(groups) = client.groups().list_participating().await {
+        for g in groups {
+            shared.store.upsert_chat(&g.id.to_string(), &ChatMeta { name: g.subject.clone(), is_group: Some(true), ..Default::default() });
         }
         shared.emit(Update::Chats);
     }
@@ -1070,7 +1092,7 @@ fn fetch_avatars(shared: Arc<Shared>, client: Arc<Client>) {
                     shared.store.set_avatar(&jid, None);
                     continue;
                 };
-                let pic = client.contacts().get_profile_picture_with_timeout(&j, true, Some(Duration::from_secs(15))).await;
+                let pic = profile_picture(&client, &j, true, Duration::from_secs(15)).await;
                 let path = match pic {
                     Ok(Some(p)) => {
                         let url = p.url.clone();
@@ -1262,7 +1284,7 @@ async fn on_message(shared: &Arc<Shared>, client: &Arc<Client>, msg: &wa::Messag
         shared.store.set_push_name(&sender, &info.push_name);
     }
     let unseen = !from_me;
-    let ts = info.timestamp.timestamp();
+    let ts = info.timestamp.as_secs();
     let status = if from_me { MsgStatus::Sent } else { MsgStatus::None };
     let is_new = store_parsed(shared, &chat, &info.id, &sender, from_me, ts, status, unseen, msg).await;
     if from_me {
@@ -1304,9 +1326,8 @@ async fn mark_read(shared: &Arc<Shared>, chat: &str) {
     // only tell the senders).
     if let Some(last) = shared.store.messages(chat, None, 1).pop() {
         let participant = if chat.ends_with("@g.us") && !last.from_me { parse_jid(&last.sender) } else { None };
-        let key = whatsapp_rust::message_key(last.id.clone(), &chat_jid, last.from_me, participant.as_ref());
-        let range = whatsapp_rust::message_range(last.ts, None, vec![(key, last.ts)]);
-        if let Err(e) = client.chat_actions().mark_chat_as_read(&chat_jid, true, Some(range)).await {
+        let range = message_ref(&chat_jid, &last.id, participant.as_ref(), last.from_me).map(|r| whatsapp_rust::message_range(last.ts, None, vec![(r, last.ts)]));
+        if let Err(e) = client.chat_actions().mark_chat_as_read(&chat_jid, true, range).await {
             log::warn!("whatsapp mark_chat_as_read {chat}: {e}");
         }
     }
@@ -1337,12 +1358,11 @@ fn quote_context(shared: &Shared, chat: &str, quote: Option<&str>) -> Option<Box
     } else {
         Some(sender)
     };
-    Some(Box::new(wa::ContextInfo {
+    Some(Box::new(with!(wa::ContextInfo {
         stanza_id: Some(id.to_string()),
-        participant,
-        quoted_message: whatsapp_rust::waproto::buffa::MessageField::from_box(quoted),
-        ..Default::default()
-    }))
+        participant: participant,
+        quoted_message: MessageField::from_box(quoted),
+    })))
 }
 
 /// Show a message as pending right away, then send it and record the result.
@@ -1365,7 +1385,7 @@ fn is_connected(shared: &Shared) -> bool {
 async fn deliver(shared: &Shared, chat: &str, msg: wa::Message, local: NewMessage, media: Option<PathBuf>) -> Result<(), String> {
     let jid = parse_jid(chat).ok_or("JID inválido")?;
     let client = shared.client();
-    let id = client.as_ref().map(|c| c.generate_message_id()).unwrap_or_else(offline_message_id);
+    let id = client.as_ref().map(|c| c.generate_message_id().into_string()).unwrap_or_else(offline_message_id);
     let mut row = local;
     row.chat = chat.to_string();
     row.id = id.clone();
@@ -1390,7 +1410,8 @@ async fn deliver(shared: &Shared, chat: &str, msg: wa::Message, local: NewMessag
 
 async fn send_queued(shared: &Shared, client: &Arc<Client>, chat: &str, id: &str, jid: Jid, msg: wa::Message) -> Result<(), String> {
     let id = id.to_string();
-    let res = client.send_message_with_options(jid, msg, SendOptions::default().with_message_id(id.clone())).await;
+    let mid = MessageId::new(&id).map_err(|e| e.to_string())?;
+    let res = client.send(whatsapp_rust::send::SendRequest::new(&jid, msg).with_options(SendOptions::default().with_message_id(mid))).await;
     match res {
         Ok(_) => {
             shared.store.set_status(chat, std::slice::from_ref(&id), MsgStatus::Sent);
@@ -1409,14 +1430,12 @@ async fn send_queued(shared: &Shared, client: &Arc<Client>, chat: &str, id: &str
 async fn send_text(shared: &Shared, chat: &str, text: &str, quote: Option<&str>) -> Result<(), String> {
     let ctx = quote_context(shared, chat, quote);
     let msg = match ctx {
-        Some(ci) => wa::Message {
-            extended_text_message: MessageField::some(wa::message::ExtendedTextMessage {
+        Some(ci) => with!(wa::Message {
+            extended_text_message: MessageField::some(with!(wa::message::ExtendedTextMessage {
                 text: Some(text.to_string()),
                 context_info: MessageField::some(*ci),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
+            })),
+        }),
         None => wa::Message::text(text),
     };
     let (q_text, q_kind, q_sender) = quoted_preview(shared, chat, quote);
@@ -1472,7 +1491,7 @@ async fn send_file(shared: &Shared, chat: &str, path: &Path, caption: &str, quot
         MsgKind::Image => {
             let mut m = whatsapp_rust::media::image_message(
                 upload,
-                ImageOptions { caption: caption_opt, mimetype: Some(mime), jpeg_thumbnail: thumb.as_ref().map(|t| t.0.clone()), context_info: ctx },
+                with!(ImageOptions { caption: caption_opt, mimetype: Some(mime), jpeg_thumbnail: thumb.as_ref().map(|t| t.0.clone()), context_info: ctx }),
             );
             if let (Some(im), Some((_, w, h))) = (m.image_message.as_option_mut(), thumb.as_ref()) {
                 im.width = Some(*w);
@@ -1480,20 +1499,20 @@ async fn send_file(shared: &Shared, chat: &str, path: &Path, caption: &str, quot
             }
             m
         }
-        MsgKind::Video => whatsapp_rust::media::video_message(upload, VideoOptions { caption: caption_opt, mimetype: Some(mime), context_info: ctx, ..Default::default() }),
+        MsgKind::Video => whatsapp_rust::media::video_message(upload, with!(VideoOptions { caption: caption_opt, mimetype: Some(mime), context_info: ctx })),
         MsgKind::Audio | MsgKind::Voice => whatsapp_rust::media::audio_message(
             upload,
-            AudioOptions {
+            with!(AudioOptions {
                 mimetype: Some(if voice.is_some() { "audio/ogg; codecs=opus".into() } else { mime }),
                 duration_seconds: voice.as_ref().map(|v| v.0),
                 ptt: Some(voice.is_some()),
                 waveform: voice.map(|v| v.1),
                 context_info: ctx,
-            },
+            }),
         ),
         _ => whatsapp_rust::media::document_message(
             upload,
-            DocumentOptions { mimetype: Some(mime), file_name: file_name.clone(), title: file_name.clone(), caption: caption_opt, context_info: ctx, ..Default::default() },
+            with!(DocumentOptions { mimetype: Some(mime), file_name: file_name.clone(), title: file_name.clone(), caption: caption_opt, context_info: ctx }),
         ),
     };
     let (q_text, q_kind, q_sender) = quoted_preview(shared, chat, quote);
@@ -1509,7 +1528,7 @@ async fn send_file(shared: &Shared, chat: &str, path: &Path, caption: &str, quot
 
 /// Context of a forwarded message (drops any quote the original had).
 fn forwarded_context(score: u32) -> MessageField<wa::ContextInfo> {
-    MessageField::some(wa::ContextInfo { is_forwarded: Some(true), forwarding_score: Some(score), ..Default::default() })
+    MessageField::some(with!(wa::ContextInfo { is_forwarded: Some(true), forwarding_score: Some(score) }))
 }
 
 async fn forward(shared: &Shared, from: &str, id: &str, chat: &str) -> Result<(), String> {
@@ -1525,17 +1544,16 @@ async fn forward(shared: &Shared, from: &str, id: &str, chat: &str) -> Result<()
                 $(if let Some(x) = o.$f.as_option_mut() {
                     let score = x.context_info.as_option().and_then(|c| c.forwarding_score).unwrap_or(0) + 1;
                     x.context_info = forwarded_context(score);
-                    return Some(wa::Message { $f: o.$f.clone(), ..Default::default() });
+                    return Some(with!(wa::Message { $f: o.$f.clone() }));
                 })*
             };
         }
         fwd!(image_message, video_message, audio_message, document_message, sticker_message);
         None
     });
-    let msg = media_msg.unwrap_or_else(|| wa::Message {
-        extended_text_message: MessageField::some(wa::message::ExtendedTextMessage { text: Some(m.text.clone()), context_info: forwarded_context(1), ..Default::default() }),
-        ..Default::default()
-    });
+    let msg = media_msg.unwrap_or_else(|| with!(wa::Message {
+        extended_text_message: MessageField::some(with!(wa::message::ExtendedTextMessage { text: Some(m.text.clone()), context_info: forwarded_context(1) })),
+    }));
     let as_text = msg.extended_text_message.is_set();
     let media = if as_text { None } else { m.media.clone() };
     let row = NewMessage {
@@ -1559,7 +1577,7 @@ async fn send_sticker(shared: &Shared, chat: &str, fav_id: &str) -> Result<(), S
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     let upload = client.upload(bytes, MediaType::Sticker, Default::default()).await.map_err(|e| e.to_string())?;
     let orig = original.as_ref().and_then(|m| m.sticker_message.as_option().cloned()).unwrap_or_default();
-    let sticker = wa::message::StickerMessage {
+    let sticker = with!(wa::message::StickerMessage {
         url: Some(upload.url),
         direct_path: Some(upload.direct_path),
         media_key: Some(upload.media_key.to_vec()),
@@ -1572,9 +1590,8 @@ async fn send_sticker(shared: &Shared, chat: &str, fav_id: &str) -> Result<(), S
         height: orig.height.or(Some(512)),
         is_animated: orig.is_animated,
         png_thumbnail: orig.png_thumbnail.clone(),
-        ..Default::default()
-    };
-    let msg = wa::Message { sticker_message: MessageField::some(sticker), ..Default::default() };
+    });
+    let msg = with!(wa::Message { sticker_message: MessageField::some(sticker) });
     deliver(
         shared,
         chat,
@@ -1650,7 +1667,7 @@ async fn download(shared: &Shared, chat: &str, id: &str) -> Result<PathBuf, Stri
     } else {
         return Err("no es media".into());
     };
-    let bytes = client.download(item).await.map_err(|e| e.to_string())?;
+    let bytes = client.download(item, whatsapp_rust::download::DownloadLimits::default()).await.map_err(|e| e.to_string())?;
     let dir = shared.media_dir(chat);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let ext = convert::extension(msg.kind, msg.mime.as_deref(), msg.file_name.as_deref());
