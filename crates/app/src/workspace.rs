@@ -107,6 +107,7 @@ actions!(
         OpenHttpClient,
         OpenClipboardHistory,
         OpenAgenda,
+        OpenDiskSpace,
     ]
 );
 
@@ -1694,6 +1695,23 @@ impl Workspace {
             let view = cx.new(|cx| crate::plugins::google::page::AgendaPage::new(ws, cx));
             let focus = view.read(cx).focus.clone();
             crate::editor_view::Page { key: "agenda".into(), title: "Agenda y correo".into(), icon: "icons/calendar.svg", color: 0x4285f4, view: view.into(), focus: Some(focus) }
+        });
+    }
+
+    /// Disk space tab: what fills the disk and what can go. Searches the projects' folders.
+    pub(crate) fn open_disk_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for p in &self.state.projects {
+            for dir in p.root.iter().chain(p.repositories.iter().map(|r| &r.path)) {
+                if !roots.contains(dir) {
+                    roots.push(dir.clone());
+                }
+            }
+        }
+        self.open_page("disk-space", window, cx, move |_, cx| {
+            let view = cx.new(|cx| crate::plugins::disk_space::page::DiskSpacePage::new(roots, cx));
+            let focus = view.read(cx).focus.clone();
+            crate::editor_view::Page { key: "disk-space".into(), title: "Espacio en disco".into(), icon: "icons/database.svg", color: theme::INFO, view: view.into(), focus: Some(focus) }
         });
     }
 
@@ -4971,6 +4989,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenClipboardHistory, w, cx| this.open_clipboard(w, cx)))
             .on_action(cx.listener(|this, _: &OpenAgenda, w, cx| this.open_agenda(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenDiskSpace, w, cx| this.open_disk_space(w, cx)))
             .on_action(cx.listener(Self::close_diff))
             .on_action(cx.listener(|this, _: &ShowGit, w, cx| this.show_git(w, cx)))
             .on_action(cx.listener(|this, _: &ShowTools, w, cx| this.show_tools(w, cx)))

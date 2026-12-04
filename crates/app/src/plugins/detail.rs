@@ -434,7 +434,7 @@ pub(crate) fn section_title(label: &'static str) -> gpui::Div {
 }
 
 /// Bordered button with an icon and a label.
-pub(crate) fn button(id: &'static str, icon: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn button(id: impl Into<gpui::ElementId>, icon: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()

@@ -103,6 +103,21 @@ Fragua runs, and Brave tab ids overflow AppleScript integers, so tabs are matche
 as text. Moving a host from /etc/hosts to Brave releases it from the hosts file at once (it stays
 blocked); Brave lists have no 24 h removal delay.
 
+## D20 — Disk space: rules first, Claude only for what the rules don't know
+The "Espacio en disco" plugin finds what can go with fixed rules in `crates/disk_space`:
+build output recognised by name *and* a project marker next to it (`target` + `Cargo.toml` or
+`CACHEDIR.TAG`, `node_modules` + `package.json`, `build` + Gradle files, `bin`/`obj` + a
+`.csproj`, …) and package caches at their known locations (pip, npm, Yarn, Gradle, Maven,
+NuGet, Cargo, the temp folder). A rule match is certain and instant; an LLM guess is neither,
+so Claude is only asked on demand, per folder, and only sees metadata (path, sizes, file counts,
+dates, extensions) through `claude -p --max-turns 1 --strict-mcp-config`: no tools, no file
+contents. Regenerable folders are deleted for good (moved to the Trash they would free nothing
+until it is emptied, and they come back anyway); everything else goes to the Trash.
+`remove::refuse` blocks drive roots, the home folder and what contains it, the user's standard
+folders and OS folders whatever the UI asks. Walks never follow symlinks or Windows junctions
+(profiles are full of junctions that loop back) and stop at a recognised folder. One scan per
+click, no watchers (D8); the page streams results through a channel and cancels on close.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

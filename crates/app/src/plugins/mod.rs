@@ -16,7 +16,7 @@
 //!
 //! Layout: one folder per built-in plugin, `plugins/<plugin>/mod.rs` with its `manifest()`, an
 //! `ABOUT` text for its page and its code (`media/`, `whatsapp/`, `google/`, `http/`,
-//! `clipboard/`, `two_factor/`, `ssh/`, `ai_usage/`, `brave_fab/`, `website_blocker/`); `panel.rs` is the
+//! `clipboard/`, `two_factor/`, `ssh/`, `ai_usage/`, `disk_space/`, `brave_fab/`, `website_blocker/`); `panel.rs` is the
 //! Plugins list in the sidebar and `detail.rs` the page each plugin opens in a tab. The host (workspace, launcher, MCP server) asks
 //! `plugins::enabled(id)` / `plugins::setting(id, key)` at each integration point.
 
@@ -24,6 +24,7 @@ pub mod ai_usage;
 pub mod brave_fab;
 pub mod clipboard;
 pub mod detail;
+pub mod disk_space;
 pub mod google;
 pub mod http;
 pub mod media;
@@ -49,6 +50,7 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const GOOGLE: &str = "google";
 pub const HTTP: &str = "http";
 pub const BRAVE_FAB: &str = "brave-fab";
+pub const DISK_SPACE: &str = "disk-space";
 
 /// Turning these off only takes effect after this long.
 const OFF_DELAY_SECS: i64 = 24 * 3600;
@@ -187,6 +189,7 @@ pub fn builtins() -> Vec<Manifest> {
         two_factor::manifest(),
         ssh::manifest(),
         ai_usage::manifest(),
+        disk_space::manifest(),
         brave_fab::manifest(),
         website_blocker::manifest(),
     ]
@@ -241,6 +244,7 @@ pub fn about(id: &str) -> &'static str {
         GOOGLE => google::ABOUT,
         HTTP => http::ABOUT,
         BRAVE_FAB => brave_fab::ABOUT,
+        DISK_SPACE => disk_space::ABOUT,
         _ => "",
     }
 }

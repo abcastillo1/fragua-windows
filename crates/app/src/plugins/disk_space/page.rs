@@ -1,0 +1,470 @@
+//! "Espacio en disco" tab: free space per drive, folders that can go (build output, package
+//! caches), folders to review, and an explorer of the biggest entries in any folder. Each row
+//! can ask Claude what it is.
+//!
+//! Scans and deletions run on plain threads and report through one channel, read by a single
+//! task on the page: nothing polls, and closing the tab sets `cancel`, which every walk checks.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use disk_space::advice::{Advice, Verdict};
+use disk_space::rules::Places;
+use disk_space::{Entry, Finding, Kind, Safety, human_size, remove, scan};
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui::{ClickEvent, Context, FocusHandle, Focusable, FontWeight, Render, Window, div, prelude::*, px};
+
+use crate::plugins::detail::{button, primary_button};
+use crate::theme;
+
+/// Rows under this size are counted but not listed (hundreds of tiny `__pycache__`).
+const MIN_LISTED: u64 = 1024 * 1024;
+/// How deep the search goes under each project folder.
+const PROJECT_DEPTH: usize = 5;
+/// How deep it goes under the home folder (the caches there are found by location instead).
+const HOME_DEPTH: usize = 3;
+
+enum Msg {
+    Found(Finding),
+    ScanDone,
+    Children(PathBuf, Vec<Entry>, bool),
+    Deleted(PathBuf, u64, Result<u64, String>),
+    Advice(PathBuf, Result<Advice, String>),
+}
+
+#[derive(Clone)]
+struct Item {
+    entry: Entry,
+    kind: Option<Kind>,
+    /// First click on "Borrar" arms it; the second one deletes.
+    armed: bool,
+    deleting: bool,
+    asking: bool,
+    advice: Option<Result<Advice, String>>,
+}
+
+impl Item {
+    fn new(entry: Entry, kind: Option<Kind>) -> Self {
+        Item { entry, kind, armed: false, deleting: false, asking: false, advice: None }
+    }
+
+    /// Regenerable folders are deleted for good; anything else goes to the Trash.
+    fn permanent(&self) -> bool {
+        self.kind.is_some_and(|k| k.safety() == Safety::Regenerable)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    Clean,
+    Review,
+    Explore,
+}
+
+pub struct DiskSpacePage {
+    pub focus: FocusHandle,
+    roots: Vec<PathBuf>,
+    places: Arc<Places>,
+    tx: UnboundedSender<Msg>,
+    cancel: Arc<AtomicBool>,
+    volumes: Vec<(PathBuf, u64, u64)>,
+    clean: Vec<Item>,
+    review: Vec<Item>,
+    /// Recognised folders too small to list: (count, bytes).
+    small: (usize, u64),
+    scanning: bool,
+    scanned: bool,
+    explore_path: PathBuf,
+    explore: Vec<Item>,
+    exploring: bool,
+    freed: u64,
+    message: Option<String>,
+}
+
+impl Drop for DiskSpacePage {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl DiskSpacePage {
+    /// `roots`: the folders of the user's projects (searched for build output).
+    pub fn new(roots: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let (tx, mut rx) = unbounded::<Msg>();
+        cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.next().await {
+                if this.update(cx, |p, cx| p.handle(msg, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let places = Arc::new(Places::current());
+        let home = places.home.clone();
+        let mut page = DiskSpacePage {
+            focus: cx.focus_handle(),
+            roots,
+            places,
+            tx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            volumes: Vec::new(),
+            clean: Vec::new(),
+            review: Vec::new(),
+            small: (0, 0),
+            scanning: false,
+            scanned: false,
+            explore_path: home.clone(),
+            explore: Vec::new(),
+            exploring: false,
+            freed: 0,
+            message: None,
+        };
+        page.refresh_volumes();
+        page.explore_to(home, cx);
+        page
+    }
+
+    fn refresh_volumes(&mut self) {
+        self.volumes = platform::volumes().into_iter().filter_map(|v| platform::volume_space(&v).map(|(f, t)| (v, f, t))).collect();
+    }
+
+    fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Found(f) => {
+                if f.entry.bytes < MIN_LISTED {
+                    self.small.0 += 1;
+                    self.small.1 += f.entry.bytes;
+                } else {
+                    let list = if f.safety() == Safety::Regenerable { &mut self.clean } else { &mut self.review };
+                    if !list.iter().any(|i| i.entry.path == f.entry.path) {
+                        list.push(Item::new(f.entry, Some(f.kind)));
+                        list.sort_by(|a, b| b.entry.bytes.cmp(&a.entry.bytes));
+                    }
+                }
+            }
+            Msg::ScanDone => {
+                self.scanning = false;
+                self.scanned = true;
+            }
+            Msg::Children(path, entries, done) => {
+                if path == self.explore_path {
+                    let old = std::mem::take(&mut self.explore);
+                    self.explore = entries
+                        .into_iter()
+                        .map(|e| {
+                            // Keep Claude's answers across progress updates.
+                            let prev = old.iter().find(|i| i.entry.path == e.path);
+                            let kind = if e.is_dir { disk_space::rules::classify_dir(&e.path) } else { None };
+                            Item { advice: prev.and_then(|p| p.advice.clone()), asking: prev.is_some_and(|p| p.asking), ..Item::new(e, kind) }
+                        })
+                        .collect();
+                    self.exploring = !done;
+                }
+            }
+            Msg::Deleted(path, bytes, res) => {
+                match res {
+                    Ok(left) => {
+                        for list in [&mut self.clean, &mut self.review, &mut self.explore] {
+                            list.retain(|i| i.entry.path != path);
+                        }
+                        self.freed += bytes;
+                        self.message = Some(if left > 0 { format!("Liberado {} · {left} archivos en uso se quedaron", human_size(bytes)) } else { format!("Liberado {}", human_size(bytes)) });
+                    }
+                    Err(e) => {
+                        if let Some(i) = self.item_mut(&path) {
+                            i.deleting = false;
+                        }
+                        self.message = Some(format!("No se pudo borrar {}: {e}", path.display()));
+                    }
+                }
+                self.refresh_volumes();
+            }
+            Msg::Advice(path, res) => {
+                for list in [&mut self.clean, &mut self.review, &mut self.explore] {
+                    if let Some(i) = list.iter_mut().find(|i| i.entry.path == path) {
+                        i.asking = false;
+                        i.advice = Some(res.clone());
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn item_mut(&mut self, path: &Path) -> Option<&mut Item> {
+        self.clean.iter_mut().chain(self.review.iter_mut()).chain(self.explore.iter_mut()).find(|i| i.entry.path == path)
+    }
+
+    fn list(&self, which: List) -> &[Item] {
+        match which {
+            List::Clean => &self.clean,
+            List::Review => &self.review,
+            List::Explore => &self.explore,
+        }
+    }
+
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        self.clean.clear();
+        self.review.clear();
+        self.small = (0, 0);
+        self.message = None;
+        let (tx, cancel, places, roots) = (self.tx.clone(), self.cancel.clone(), self.places.clone(), self.roots.clone());
+        std::thread::spawn(move || {
+            scan::find_caches(&places, &cancel, |f| {
+                let _ = tx.unbounded_send(Msg::Found(f));
+            });
+            scan::find_in_projects(&roots, PROJECT_DEPTH, &cancel, |f| {
+                let _ = tx.unbounded_send(Msg::Found(f));
+            });
+            // The home folder last: project folders inside it were already searched deeper.
+            let home = places.home.clone();
+            scan::find_in_projects(&[home], HOME_DEPTH, &cancel, |f| {
+                if !roots.iter().any(|r| f.entry.path.starts_with(r)) {
+                    let _ = tx.unbounded_send(Msg::Found(f));
+                }
+            });
+            let _ = tx.unbounded_send(Msg::ScanDone);
+        });
+        cx.notify();
+    }
+
+    fn explore_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.explore_path = path.clone();
+        self.explore.clear();
+        self.exploring = true;
+        let (tx, cancel) = (self.tx.clone(), self.cancel.clone());
+        std::thread::spawn(move || {
+            let mut last = std::time::Instant::now();
+            let all = scan::children(&path, &cancel, |so_far| {
+                // Progress at most every 300 ms: a list repaint per child would flood the UI.
+                if last.elapsed().as_millis() >= 300 {
+                    last = std::time::Instant::now();
+                    let _ = tx.unbounded_send(Msg::Children(path.clone(), so_far.to_vec(), false));
+                }
+            });
+            let _ = tx.unbounded_send(Msg::Children(path, all, true));
+        });
+        cx.notify();
+    }
+
+    fn delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let places = self.places.clone();
+        let Some(item) = self.item_mut(&path) else { return };
+        if item.deleting {
+            return;
+        }
+        if !item.armed {
+            item.armed = true;
+            cx.notify();
+            return;
+        }
+        if let Some(why) = remove::refuse(&path, &places) {
+            item.armed = false;
+            self.message = Some(why.to_string());
+            cx.notify();
+            return;
+        }
+        item.deleting = true;
+        let (bytes, permanent, tx) = (item.entry.bytes, item.permanent(), self.tx.clone());
+        std::thread::spawn(move || {
+            let res = if permanent { remove::delete(&path, &places) } else { platform::trash(&path).map(|_| 0).map_err(|e| e.to_string()) };
+            let _ = tx.unbounded_send(Msg::Deleted(path, bytes, res));
+        });
+        cx.notify();
+    }
+
+    fn ask(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(item) = self.item_mut(&path) else { return };
+        if item.asking {
+            return;
+        }
+        item.asking = true;
+        item.advice = None;
+        let (tx, cancel) = (self.tx.clone(), self.cancel.clone());
+        std::thread::spawn(move || {
+            let res = super::ai::ask(&path, &cancel);
+            let _ = tx.unbounded_send(Msg::Advice(path, res));
+        });
+        cx.notify();
+    }
+
+    fn volumes_bar(&self) -> gpui::Div {
+        let mut row = div().flex().flex_wrap().gap(px(10.));
+        for (path, free, total) in &self.volumes {
+            let used = 1.0 - *free as f32 / (*total).max(1) as f32;
+            let low = (*free as f64) < 0.1 * *total as f64;
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .w(px(220.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme::rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_size(px(12.5))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(path.display().to_string()))
+                            .child(div().text_color(theme::rgb(if low { theme::DELETED } else { theme::TEXT_MUTED })).child(format!("{} libres", human_size(*free)))),
+                    )
+                    .child(div().h(px(6.)).w_full().rounded(px(3.)).bg(theme::rgb(theme::HOVER)).child(div().h_full().w(gpui::relative(used)).rounded(px(3.)).bg(theme::rgb(if low { theme::DELETED } else { theme::INFO })))),
+            );
+        }
+        row
+    }
+
+    fn row(&self, which: List, ix: usize, item: &Item, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (tag, id_open, id_ask, id_del) = match which {
+            List::Clean => ("c", "c-open", "c-ask", "c-del"),
+            List::Review => ("r", "r-open", "r-ask", "r-del"),
+            List::Explore => ("x", "x-open", "x-ask", "x-del"),
+        };
+        let path = item.entry.path.clone();
+        let title = match (which, item.kind) {
+            (List::Explore, _) | (_, None) => item.entry.name(),
+            (_, Some(k)) => k.label().to_string(),
+        };
+        let subtitle = if which == List::Explore { item.kind.map(|k| k.label().to_string()).unwrap_or_default() } else { path.display().to_string() };
+        let delete_label = if item.deleting {
+            "Borrando…".to_string()
+        } else if item.armed {
+            format!("Confirmar ({})", human_size(item.entry.bytes))
+        } else if item.permanent() {
+            "Borrar".into()
+        } else {
+            "A la Papelera".into()
+        };
+        let enter = (which == List::Explore && item.entry.is_dir).then(|| path.clone());
+        let (p_del, p_ask, p_open) = (path.clone(), path.clone(), path.clone());
+        let mut col = div().flex().flex_col().gap(px(6.)).px(px(10.)).py(px(8.)).rounded(px(8.)).hover(|s| s.bg(theme::rgb(theme::HOVER))).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().w(px(76.)).flex_none().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(human_size(item.entry.bytes)))
+                .child(
+                    div()
+                        .id((tag, ix))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .when(enter.is_some(), |d| d.cursor_pointer())
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).text_color(theme::rgb(theme::TEXT)).child(title))
+                        .when(!subtitle.is_empty(), |d| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(subtitle)))
+                        .when_some(enter, |d, p| d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.explore_to(p.clone(), cx)))),
+                )
+                .child(button((id_open, ix), "icons/finder.svg", "Abrir").on_click(move |_, _, _| platform::reveal(&p_open)))
+                .when(item.entry.is_dir, |d| d.child(button((id_ask, ix), "icons/claude-spark.svg", if item.asking { "Preguntando…" } else { "Preguntar a Claude" }).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.ask(p_ask.clone(), cx)))))
+                .child(if item.armed || item.permanent() {
+                    primary_button((id_del, ix), delete_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.delete(p_del.clone(), cx)))
+                } else {
+                    button((id_del, ix), "icons/archive.svg", delete_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.delete(p_del.clone(), cx)))
+                }),
+        );
+        if which != List::Explore && item.armed {
+            if let Some(k) = item.kind {
+                col = col.child(div().pl(px(86.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{} Vuelve con: {}.", k.reason(), k.regenerate())));
+            }
+        }
+        if let Some(advice) = &item.advice {
+            col = col.child(advice_block(advice));
+        }
+        col.into_any_element()
+    }
+
+    fn section(&self, which: List, title: String, empty: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+        let items = self.list(which).to_vec();
+        let mut d = div().flex().flex_col().gap(px(2.)).child(div().px(px(10.)).pt(px(14.)).pb(px(6.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT_MUTED)).child(title));
+        if items.is_empty() {
+            d = d.child(div().px(px(10.)).text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(empty));
+        }
+        for (ix, item) in items.iter().enumerate() {
+            d = d.child(self.row(which, ix, item, cx));
+        }
+        d
+    }
+}
+
+fn advice_block(advice: &Result<Advice, String>) -> gpui::Div {
+    let d = div().ml(px(86.)).p(px(10.)).rounded(px(8.)).flex().flex_col().gap(px(4.)).text_size(px(12.)).bg(theme::rgb(theme::SIDEBAR_BG)).border_1().border_color(theme::rgb(theme::BORDER));
+    match advice {
+        Err(e) => d.text_color(theme::rgb(theme::DELETED)).child(e.clone()),
+        Ok(a) => {
+            let (label, color) = match a.verdict {
+                Verdict::Borrar => ("Claude: se puede borrar", theme::ADDED),
+                Verdict::Revisar => ("Claude: revisa antes", theme::MODIFIED),
+                Verdict::Conservar => ("Claude: mejor conservar", theme::DELETED),
+            };
+            d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(color)).child(label))
+                .child(div().text_color(theme::rgb(theme::TEXT)).child(a.what.clone()))
+                .child(div().text_color(theme::rgb(theme::TEXT_MUTED)).child(a.reason.clone()))
+                .when(!a.regenerate.is_empty(), |d| d.child(div().text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("Vuelve con: {}", a.regenerate))))
+                .when(!a.command.is_empty(), |d| d.child(div().font_family(theme::MONO_FONT).text_color(theme::rgb(theme::INFO)).child(a.command.clone())))
+        }
+    }
+}
+
+impl Focusable for DiskSpacePage {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for DiskSpacePage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let clean_total: u64 = self.clean.iter().map(|i| i.entry.bytes).sum::<u64>() + self.small.1;
+        let review_total: u64 = self.review.iter().map(|i| i.entry.bytes).sum();
+        let status = if self.scanning {
+            format!("Buscando… {} encontrados hasta ahora", human_size(clean_total + review_total))
+        } else if self.scanned {
+            format!("{} se pueden borrar · {} para revisar", human_size(clean_total), human_size(review_total))
+        } else {
+            "Busca compilaciones, dependencias y cachés en tus proyectos y tu carpeta de usuario.".into()
+        };
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .px(px(24.))
+            .py(px(16.))
+            .border_b_1()
+            .border_color(theme::rgb(theme::BORDER))
+            .child(self.volumes_bar())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().flex_1().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(status))
+                    .when(self.freed > 0, |d| d.child(div().text_size(px(12.5)).text_color(theme::rgb(theme::ADDED)).child(format!("Liberado: {}", human_size(self.freed)))))
+                    .child(primary_button("disk-scan", if self.scanning { "Buscando…" } else if self.scanned { "Buscar de nuevo" } else { "Buscar qué borrar" }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan(cx)))),
+            )
+            .when_some(self.message.clone(), |d, m| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::MODIFIED)).child(m)));
+
+        let mut body = div().flex().flex_col().px(px(14.)).pb(px(24.));
+        if self.scanning || self.scanned {
+            let small = if self.small.0 > 0 { format!(" (más {} carpetas pequeñas, {})", self.small.0, human_size(self.small.1)) } else { String::new() };
+            body = body
+                .child(self.section(List::Clean, format!("SE PUEDE BORRAR · VUELVE SOLO · {}{small}", human_size(clean_total)), "Nada por ahora.", cx))
+                .child(self.section(List::Review, format!("REVISAR · VA A LA PAPELERA · {}", human_size(review_total)), "Nada por ahora.", cx));
+        }
+        let parent = self.explore_path.parent().map(Path::to_path_buf);
+        let explore_title = format!("EXPLORAR · {}{}", self.explore_path.display(), if self.exploring { " · midiendo…" } else { "" });
+        if let Some(p) = parent {
+            body = body.child(div().px(px(10.)).pt(px(14.)).child(button("disk-up", "icons/chevron-up.svg", "Subir").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.explore_to(p.clone(), cx)))));
+        }
+        body = body.child(self.section(List::Explore, explore_title, "Carpeta vacía.", cx));
+        div().id("disk-page").track_focus(&self.focus).size_full().flex().flex_col().bg(theme::rgb(theme::APP_BG)).child(header).child(div().id("disk-body").flex_1().min_h_0().overflow_y_scroll().child(body))
+    }
+}

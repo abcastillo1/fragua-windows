@@ -17,6 +17,7 @@ crates/
     keys.rs           key → escape-sequence encoder, bracketed paste
     colors.rs         palette + color resolution (16/256/truecolor, OSC overrides)
   workspace_state/  projects, repositories, state file, repo discovery
+  disk_space/       folder sizes, rules for regenerable folders, delete guard, AI advice prompt
 ```
 
 Planned crates (see ROADMAP.md): `editor`, `git_engine`, `diff_engine`, `code_quality`,

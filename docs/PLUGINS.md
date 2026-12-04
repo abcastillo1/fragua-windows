@@ -20,6 +20,7 @@ crates/app/src/plugins/
   two_factor/         Códigos 2FA (TOTP)
   ssh/                Servidores SSH (client in crates/ssh_remote)
   ai_usage/           Métricas de uso de IA (⌘⇧U)
+  disk_space/         Espacio en disco (engine in crates/disk_space)
   website_blocker/    Bloqueo de sitios (adult, gambling, YouTube…: /etc/hosts + Brave)
 
 ~/Library/Application Support/juan-terminal/
@@ -52,6 +53,7 @@ shortcuts, notifications and Dock badge). Their version is the app's: they updat
 | `2fa` | Códigos 2FA | — |
 | `ssh` | Servidores SSH | — |
 | `ai-usage` | Métricas de uso de IA | Botón en la barra lateral |
+| `disk-space` | Espacio en disco | — |
 | `website-blocker` | Bloqueo de sitios | /etc/hosts · Brave (bloqueados, horarios, sin video) · filtro adulto |
 
 Switching off:
@@ -72,6 +74,18 @@ Read-only OAuth (Calendar + Gmail scopes) with an OAuth client of type *Desktop 
 once in Google Cloud Console; the plugin page walks through it. Client secret and refresh token
 are in the Keychain (`Fragua Google`), the account address in `google.json`. Synced every 2
 minutes; launcher keywords `meet`, `agenda`, `mail`; tab ⌘⇧P › "Google: Agenda y correo".
+
+### Espacio en disco
+
+View › Espacio en disco or ⌘⇧P › "Disco: Espacio en disco". Free space per drive; **Buscar
+qué borrar** lists build output and dependency folders under the projects' folders (5 levels)
+and the home folder (3 levels), plus the package caches at their usual places. **Se puede
+borrar** rows are deleted for good on a second click (they come back with the next build or
+install); **Revisar** rows (Android emulators, `~/.cache`) go to the Trash. **Explorar** shows
+the biggest entries of any folder, starting at the home folder. **Preguntar a Claude** sends the
+folder's metadata (no file contents) to `claude -p` and shows what it is, whether to delete it
+and how it comes back. See D20. `cargo run -p disk_space --example report -- <folders>` prints
+the same list without the app.
 
 ### Cliente HTTP
 
