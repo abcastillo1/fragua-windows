@@ -10,7 +10,9 @@
 //!
 //! On/off is the "brave-fab" plugin (checked on every poll, so toggling applies live).
 //! Settings: `<state dir>/brave-fab.json`
-//! `{"model": "sonnet", "rules": [{"d": "bemovil.net", "p": "bemovil"}], "pos": {"x": 1200, "y": 700}}`
+//! `{"model": "sonnet", "rules": [{"d": "bemovil.net", "p": "bemovil"}], "corner": {"r": 20, "b": 90}}`
+//! `corner` is the button's distance from the bottom-right corner of the page (it stays anchored
+//! there when the window is resized); the older `pos` (left/top) is converted by the page.
 //! A rule sends pages of that domain (and its subdomains) to that project id by default.
 //! `exclude` lists domains (and their subdomains) where the button is never injected (pages
 //! that break with JavaScript from Apple Events, like chatgpt.com); the ✕ in the box adds one.
@@ -44,6 +46,13 @@ struct Pos {
     y: i64,
 }
 
+/// Distance from the right and bottom edges of the page.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+struct Corner {
+    r: i64,
+    b: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
@@ -51,6 +60,9 @@ struct Config {
     rules: Vec<Rule>,
     /// Domains (and subdomains) where no JavaScript is injected.
     exclude: Vec<String>,
+    corner: Option<Corner>,
+    /// Old left/top position (before `corner`); only read.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pos: Option<Pos>,
 }
 
@@ -63,7 +75,7 @@ fn valid_model(m: &str) -> Option<String> {
 impl Default for Config {
     fn default() -> Self {
         let rule = |d: &str, p: &str| Rule { d: d.into(), p: p.into() };
-        Config { model: "sonnet".into(), rules: vec![rule("bemovil.net", "bemovil"), rule("talkia.co", "employees"), rule("blokay.com", "blokay")], exclude: vec!["chatgpt.com".into()], pos: None }
+        Config { model: "sonnet".into(), rules: vec![rule("bemovil.net", "bemovil"), rule("talkia.co", "employees"), rule("blokay.com", "blokay")], exclude: vec!["chatgpt.com".into()], corner: None, pos: None }
     }
 }
 
@@ -208,10 +220,11 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             continue;
         }
         if loaded.elapsed() > Duration::from_secs(10) {
-            let (pos, model) = (cfg.pos, cfg.model.clone());
+            let (corner, pos, model) = (cfg.corner, cfg.pos, cfg.model.clone());
             cfg = load_config();
             // Changed in the page since the file was read: keep the newest.
-            cfg.pos = pos.or(cfg.pos);
+            cfg.corner = corner.or(cfg.corner);
+            cfg.pos = if cfg.corner.is_some() { None } else { pos.or(cfg.pos) };
             cfg.model = valid_model(&model).unwrap_or(cfg.model);
             projects = project_list();
             loaded = Instant::now();
@@ -223,6 +236,7 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
                 "model": cfg.model,
                 "projects": projects.iter().map(|p| serde_json::json!({"id": p.id, "name": p.name, "icon": p.icon})).collect::<Vec<_>>(),
                 "rules": cfg.rules,
+                "corner": cfg.corner,
                 "pos": cfg.pos,
             })
         };
@@ -257,8 +271,9 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             match m.get("t").and_then(|t| t.as_str()) {
                 Some("pos") => {
                     let n = |k: &str| m.get(k).and_then(|v| v.as_i64());
-                    if let (Some(x), Some(y)) = (n("x"), n("y")) {
-                        cfg.pos = Some(Pos { x, y });
+                    if let (Some(r), Some(b)) = (n("r"), n("b")) {
+                        cfg.corner = Some(Corner { r, b });
+                        cfg.pos = None;
                         save_config(&cfg);
                     }
                 }
