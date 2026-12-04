@@ -1012,8 +1012,17 @@ async fn on_event(shared: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             shared.emit(Update::Chats);
         }
         Event::DeleteChatUpdate(d) => {
+            // Deleted on the phone (archived or not). It covers messages up to the range's
+            // last message; without one, up to when it was deleted.
+            let range = d.action.message_range.as_option().and_then(|r| r.last_message_timestamp).map(secs);
+            let upto = range.unwrap_or_else(|| d.action_timestamp.unwrap_or(d.timestamp).as_secs());
             let jid = canonical(shared, client, &d.jid).await;
-            shared.store.delete_chat(&jid);
+            shared.store.delete_chat(&jid, Some(upto));
+            // The chat may be stored under the other id (LID vs phone number) too.
+            let raw = d.jid.to_non_ad().to_string();
+            if raw != jid {
+                shared.store.delete_chat(&raw, Some(upto));
+            }
             shared.emit(Update::Chats);
         }
         Event::ClearChatUpdate(c) => {
@@ -1049,6 +1058,40 @@ async fn after_connect(shared: &Arc<Shared>, client: &Arc<Client>) {
     flush_outbox(shared, client).await;
     refresh_groups(shared, client).await;
     fetch_avatars(shared.clone(), client.clone());
+    replay_deleted_chats(shared, client).await;
+}
+
+/// Once: replay the collection that holds chat deletions, so chats deleted on the phone that
+/// older versions brought back (a history sync or archive update after the deletion) go away.
+async fn replay_deleted_chats(shared: &Arc<Shared>, client: &Arc<Client>) {
+    const KEY: &str = "deleted_chats_replayed";
+    const TRIED: &str = "deleted_chats_replay_at";
+    if shared.store.meta(KEY).is_some() {
+        return;
+    }
+    // At most once a day: when the server's snapshot doesn't validate it fails the same way
+    // every time, and asking repeatedly can get the client rate-limited.
+    let last: i64 = shared.store.meta(TRIED).and_then(|v| v.parse().ok()).unwrap_or(0);
+    if crate::store::now() - last < 24 * 3600 {
+        return;
+    }
+    shared.store.set_meta(TRIED, &crate::store::now().to_string());
+    // The outcome is kept in `meta` (there is no log file) to tell why chats didn't go away.
+    shared.store.set_meta("deleted_chats_replay_status", "running");
+    match client.resync_app_state_collection(whatsapp_rust::WAPatchName::RegularHigh).await {
+        Ok(r) if r.all_synced() => {
+            shared.store.set_meta(KEY, "1");
+            shared.store.set_meta("deleted_chats_replay_status", "ok");
+            shared.emit(Update::Chats);
+        }
+        Ok(r) => shared.store.set_meta("deleted_chats_replay_status", &format!("incomplete: {r:?}")),
+        Err(e) => shared.store.set_meta("deleted_chats_replay_status", &format!("error: {e}")),
+    }
+}
+
+/// WhatsApp timestamps are seconds, but some sync actions carry milliseconds.
+fn secs(t: i64) -> i64 {
+    if t > 100_000_000_000 { t / 1000 } else { t }
 }
 
 /// Send what was written while offline, in order.
