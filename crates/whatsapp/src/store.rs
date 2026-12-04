@@ -2,12 +2,13 @@
 //! instantly and survive restarts without asking the phone again. The app process writes it;
 //! the MCP process (spawned by Claude) only reads it. WAL mode lets both coexist.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
-use crate::model::{ChatMessage, ChatSummary, Label, MsgKind, MsgStatus, Quoted, Reaction, StickerFav};
+use crate::model::{ChatMessage, ChatSummary, Label, Mention, MsgKind, MsgStatus, Quoted, Reaction, StickerFav};
 
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -137,6 +138,30 @@ pub fn phone_label(jid: &str) -> String {
     let user = jid.split('@').next().unwrap_or(jid);
     let user = user.split(':').next().unwrap_or(user);
     if jid.ends_with("@s.whatsapp.net") { format!("+{user}") } else { user.to_string() }
+}
+
+/// `@<digits>` mentions in `text`: byte range of the whole token and the digits.
+pub fn mention_ids(text: &str) -> Vec<(Range<usize>, &str)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'@' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.' || b[i - 1] == b'_')) {
+            let start = i + 1;
+            let mut j = start;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            // Ids are long; don't touch e.g. "@2pm". Not followed by a letter (an e-mail, a handle).
+            if j - start >= 5 && (j == b.len() || !(b[j].is_ascii_alphabetic() || b[j] == b'_')) {
+                out.push((i..j, &text[start..j]));
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// A name that is only a (possibly masked) phone number, e.g. `+57∙∙∙∙∙∙∙∙03` as WhatsApp's
@@ -288,6 +313,53 @@ impl Store {
             .unwrap_or_else(|| phone_label(jid))
     }
 
+    // ---- mentions ----
+
+    /// Replace `@<id>` mentions (the id is a LID or a phone number) with `@Name`; mentions of the
+    /// account owner use their own name (`me_*` meta, saved on connect).
+    fn resolve_mentions(db: &Connection, text: &str) -> (String, Vec<Mention>) {
+        let found = mention_ids(text);
+        if found.is_empty() {
+            return (text.to_string(), Vec::new());
+        }
+        let meta = |k: &str| db.query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get::<_, String>(0)).optional().ok().flatten().filter(|v| !v.is_empty());
+        let (me_lid, me_pn, me_name) = (meta("me_lid"), meta("me_pn"), meta("me_name"));
+        let mut out = String::with_capacity(text.len());
+        let mut mentions = Vec::new();
+        let mut last = 0;
+        for (range, id) in found {
+            let me = me_lid.as_deref() == Some(id) || me_pn.as_deref() == Some(id);
+            let name = if me { Some(me_name.clone().unwrap_or_else(|| "Tú".into())) } else { Self::mention_name(db, id) };
+            out.push_str(&text[last..range.start]);
+            let start = out.len();
+            match name {
+                Some(n) => {
+                    out.push('@');
+                    out.push_str(&n);
+                }
+                None => out.push_str(&text[range.clone()]),
+            }
+            mentions.push(Mention { range: start..out.len(), me });
+            last = range.end;
+        }
+        out.push_str(&text[last..]);
+        (out, mentions)
+    }
+
+    /// Name for a mentioned id: via its phone number when the LID is known, else the LID or the
+    /// phone JID itself. A known phone without a name shows as `+57…`; unknown ids stay as they are.
+    fn mention_name(db: &Connection, id: &str) -> Option<String> {
+        let lid = format!("{id}@lid");
+        let pn: Option<String> = db.query_row("SELECT pn FROM aliases WHERE lid=?1", [&lid], |r| r.get(0)).optional().ok().flatten();
+        for jid in [pn.clone(), Some(lid), Some(format!("{id}@s.whatsapp.net"))].into_iter().flatten() {
+            let n = Self::display_name_in(db, &jid);
+            if n != phone_label(&jid) {
+                return Some(n.trim_start_matches('~').to_string());
+            }
+        }
+        pn.map(|p| phone_label(&p))
+    }
+
     // ---- chats ----
 
     pub fn upsert_chat(&self, jid: &str, meta: &ChatMeta) {
@@ -432,7 +504,7 @@ impl Store {
                 let last_text = match kind {
                     Some(MsgKind::Revoked) => MsgKind::Revoked.label().to_string(),
                     Some(k) if text.is_empty() => k.label().to_string(),
-                    _ => text,
+                    _ => Self::resolve_mentions(&db, &text).0,
                 }
                 .replace('\n', " ");
                 let from_me = from_me.unwrap_or(false);
@@ -680,6 +752,8 @@ impl Store {
             }
         });
         let media: Option<String> = r.get(18)?;
+        let (text, mentions) = Self::resolve_mentions(db, &r.get::<_, String>(6)?);
+        let quoted = quoted.map(|q| Quoted { text: Self::resolve_mentions(db, &q.text).0, ..q });
         Ok(ChatMessage {
             sender_name: if from_me { "Tú".into() } else { Self::display_name_in(db, &sender) },
             reactions: Self::reactions_for(db, &chat, &id),
@@ -689,7 +763,8 @@ impl Store {
             from_me,
             ts: r.get(4)?,
             kind: MsgKind::parse(&r.get::<_, String>(5)?),
-            text: r.get(6)?,
+            text,
+            mentions,
             status: MsgStatus::from_i64(r.get(7)?),
             edited: r.get(8)?,
             quoted,
