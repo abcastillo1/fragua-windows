@@ -6,7 +6,7 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
-    InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
     UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
     size,
@@ -22,29 +22,31 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("TextInput");
     cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("left", Left, ctx),
-        KeyBinding::new("right", Right, ctx),
-        KeyBinding::new("shift-left", SelectLeft, ctx),
-        KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new("alt-left", WordLeft, ctx),
-        KeyBinding::new("alt-right", WordRight, ctx),
-        KeyBinding::new("alt-backspace", DeleteWordLeft, ctx),
-        KeyBinding::new("cmd-a", SelectAll, ctx),
-        KeyBinding::new("cmd-v", Paste, ctx),
-        KeyBinding::new("cmd-c", Copy, ctx),
-        KeyBinding::new("cmd-x", Cut, ctx),
-        KeyBinding::new("home", Home, ctx),
-        KeyBinding::new("cmd-left", Home, ctx),
-        KeyBinding::new("end", End, ctx),
-        KeyBinding::new("cmd-right", End, ctx),
-        KeyBinding::new("enter", Submit, ctx),
+        crate::kb("backspace", Backspace, ctx),
+        crate::kb("delete", Delete, ctx),
+        crate::kb("left", Left, ctx),
+        crate::kb("right", Right, ctx),
+        crate::kb("shift-left", SelectLeft, ctx),
+        crate::kb("shift-right", SelectRight, ctx),
+        crate::kb("alt-left", WordLeft, ctx),
+        crate::kb("alt-right", WordRight, ctx),
+        crate::kb("alt-backspace", DeleteWordLeft, ctx),
+        crate::kb("cmd-a", SelectAll, ctx),
+        crate::kb("cmd-v", Paste, ctx),
+        crate::kb("cmd-c", Copy, ctx),
+        crate::kb("cmd-x", Cut, ctx),
+        crate::kb("home", Home, ctx),
+        crate::kb("cmd-left", Home, ctx),
+        crate::kb("end", End, ctx),
+        crate::kb("cmd-right", End, ctx),
+        crate::kb("enter", Submit, ctx),
         // Explicit, or the parent's shift-enter (e.g. the editor's Newline) would win.
-        KeyBinding::new("shift-enter", Submit, ctx),
-        KeyBinding::new("escape", Cancel, ctx),
+        crate::kb("shift-enter", Submit, ctx),
+        crate::kb("escape", Cancel, ctx),
     ]);
 }
+
+const MASK: char = '•';
 
 pub enum TextInputEvent {
     Changed,
@@ -62,6 +64,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Shows bullets instead of the text and doesn't copy it (passwords).
+    masked: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -78,7 +82,23 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            masked: false,
         }
+    }
+
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.masked = masked;
+        cx.notify();
+    }
+
+    /// Byte offset in what's drawn for a byte offset in `content`.
+    fn display_offset(&self, offset: usize) -> usize {
+        if self.masked { self.content[..offset.min(self.content.len())].chars().count() * MASK.len_utf8() } else { offset }
+    }
+
+    /// Byte offset in `content` for a byte offset in what's drawn.
+    fn content_offset(&self, display: usize) -> usize {
+        if self.masked { self.content.char_indices().nth(display / MASK.len_utf8()).map_or(self.content.len(), |(i, _)| i) } else { display }
     }
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -231,13 +251,13 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
             self.replace_text_in_range(None, "", window, cx)
         }
@@ -265,7 +285,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.content_offset(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -336,7 +356,7 @@ impl EntityInputHandler for TextInput {
     fn text_for_range(&mut self, range_utf16: Range<usize>, actual_range: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        Some(if self.masked { MASK.to_string().repeat(self.content[range].chars().count()) } else { self.content[range].to_string() })
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
@@ -393,15 +413,15 @@ impl EntityInputHandler for TextInput {
         let last_layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(bounds.left() + last_layout.x_for_index(self.display_offset(range.start)), bounds.top()),
+            point(bounds.left() + last_layout.x_for_index(self.display_offset(range.end)), bounds.bottom()),
         ))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
+        let utf8_index = self.content_offset(last_layout.index_for_x(point.x - line_point.x)?);
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -445,16 +465,18 @@ impl Element for TextElement {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let selected_range = input.display_offset(input.selected_range.start)..input.display_offset(input.selected_range.end);
+        let cursor = input.display_offset(input.cursor_offset());
         let style = window.text_style();
         let (display_text, text_color): (SharedString, Hsla) = if content.is_empty() {
             (input.placeholder.clone(), theme::rgb(theme::TEXT_FAINT))
+        } else if input.masked {
+            (MASK.to_string().repeat(content.chars().count()).into(), style.color)
         } else {
             (content.into(), style.color)
         };
         let run = TextRun { len: display_text.len(), font: style.font(), color: text_color, background_color: None, underline: None, strikethrough: None };
-        let runs = if let Some(marked) = input.marked_range.as_ref() {
+        let runs = if let Some(marked) = input.marked_range.as_ref().filter(|_| !input.masked) {
             vec![
                 TextRun { len: marked.start, ..run.clone() },
                 TextRun {

@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, Focusable, PromptLevel, Render, SharedString, Subscription, Window, div, prelude::*, px};
 use serde_json::Value;
@@ -114,7 +113,7 @@ pub struct TagsPanel {
 impl EventEmitter<TagsPanelEvent> for TagsPanel {}
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("git: {e}"))?;
+    let out = crate::sys::command("git").args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -124,7 +123,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn gh(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("gh").args(args).current_dir(dir).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| format!("gh: {e} (¿está instalado GitHub CLI?)"))?;
+    let out = crate::sys::command("gh").args(args).current_dir(dir).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output().map_err(|e| format!("gh: {e} (¿está instalado GitHub CLI?)"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -189,14 +188,7 @@ fn latest_version(tags: &[Tag]) -> Option<Version> {
 
 /// Local `YYYY-MM-DD` of today.
 fn local_today() -> String {
-    // SAFETY: localtime_r only writes into the struct we pass.
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 /// `HH:MM` when the (local) date is today, else `YYYY-MM-DD`.
@@ -533,7 +525,7 @@ impl TagsPanel {
             let url = if matches!(release, Some(Some(_))) { format!("{web}/releases/tag/{name}") } else { format!("{web}/tree/{name}") };
             actions = actions.child(icon_action(SharedString::from(format!("tag-web-{ix}-{name}")), "icons/external.svg", "Abrir en GitHub").on_click(move |_: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                let _ = Command::new("open").arg(&url).spawn();
+                crate::sys::open(&url);
             }));
         }
         {

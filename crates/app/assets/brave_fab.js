@@ -1,5 +1,5 @@
 // Fragua floating button, injected into the active Brave tab (see src/plugins/brave_fab/fab.rs).
-// `__CFG__` is replaced with {ver, model, projects:[{id,name}], rules:[{d,p}], pos:{x,y}|null}.
+// `__CFG__` is replaced with {ver, model, projects:[{id,name}], rules:[{d,p}], corner:{r,b}|null, pos:{x,y}|null}.
 // Messages for Fragua are queued in window.__jtOut and drained by the app (~1 s).
 (function () {
   var cfg = __CFG__;
@@ -270,10 +270,14 @@
     return '';
   }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-  var pos = cfg.pos || { x: window.innerWidth - SIZE - 20, y: window.innerHeight - FH - 90 };
+  // Anchored to the bottom-right corner: `off` is the distance from the right and bottom edges,
+  // so the button follows that corner when the window is resized (a left/top position computed
+  // in a narrower window used to leave it in the middle). `cfg.pos` is the old left/top format.
+  var off = cfg.corner || (cfg.pos ? { r: window.innerWidth - SIZE - cfg.pos.x, b: window.innerHeight - FH - cfg.pos.y } : { r: 20, b: 90 });
+  var pos = { x: 0, y: 0 };
   function place() {
-    pos.x = clamp(pos.x, 4, Math.max(4, window.innerWidth - SIZE - 4));
-    pos.y = clamp(pos.y, 4, Math.max(4, window.innerHeight - FH - 4));
+    pos.x = clamp(window.innerWidth - SIZE - off.r, 4, Math.max(4, window.innerWidth - SIZE - 4));
+    pos.y = clamp(window.innerHeight - FH - off.b, 4, Math.max(4, window.innerHeight - FH - 4));
     fab.style.left = pos.x + 'px';
     fab.style.top = pos.y + 'px';
   }
@@ -378,7 +382,7 @@
     if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
     drag.moved = true;
     fab.classList.add('drag');
-    pos.x = drag.ox + dx; pos.y = drag.oy + dy;
+    off = { r: window.innerWidth - SIZE - (drag.ox + dx), b: window.innerHeight - FH - (drag.oy + dy) };
     place();
   });
   fab.addEventListener('pointerup', function (e) {
@@ -387,7 +391,10 @@
     drag = null;
     fab.classList.remove('drag');
     try { fab.releasePointerCapture(e.pointerId); } catch (_) {}
-    if (moved) window.__jtOut.push({ t: 'pos', x: Math.round(pos.x), y: Math.round(pos.y) });
+    if (moved) {
+      off = { r: window.innerWidth - SIZE - pos.x, b: window.innerHeight - FH - pos.y }; // as clamped
+      window.__jtOut.push({ t: 'pos', r: Math.round(off.r), b: Math.round(off.b) });
+    }
     else if (onInsp) startInspect();
     else if (isOpen()) close();
     else open();

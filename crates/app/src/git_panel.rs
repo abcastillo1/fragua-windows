@@ -932,14 +932,9 @@ fn parse_day(s: &str) -> Option<i64> {
 
 /// Today's local day number (days since 1970-01-01).
 fn local_day() -> i64 {
-    // SAFETY: localtime_r only writes into the struct we pass.
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    crate::usage_stats::days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64)
+    use chrono::Datelike;
+    let tm = chrono::Local::now();
+    crate::usage_stats::days_from_civil(tm.year() as i64, tm.month() as i64, tm.day() as i64)
 }
 
 fn count_pill(n: usize) -> gpui::Div {

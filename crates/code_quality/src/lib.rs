@@ -77,7 +77,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
 }
 
 fn version(bin: &Path) -> Option<String> {
-    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let out = no_window_command(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let v = text.trim().trim_start_matches("Version:").trim().to_string();
     (!v.is_empty()).then_some(v)
@@ -163,7 +163,7 @@ pub fn parse_oxlint_json(json: &str, cwd: &Path) -> Result<Vec<Diagnostic>> {
 
 /// Run oxlint on `paths` (or the whole `cwd` when empty).
 pub fn lint(tool: &Located, paths: &[PathBuf]) -> Result<Vec<Diagnostic>> {
-    let out = Command::new(&tool.bin)
+    let out = no_window_command(&tool.bin)
         .current_dir(&tool.cwd)
         .arg("--format=json")
         .args(paths)
@@ -184,7 +184,7 @@ pub fn format(tool: &Located, paths: &[PathBuf]) -> Result<String> {
     if paths.is_empty() {
         bail!("No files to format");
     }
-    let out = Command::new(&tool.bin)
+    let out = no_window_command(&tool.bin)
         .current_dir(&tool.cwd)
         .args(paths)
         .stdin(Stdio::null())
@@ -202,7 +202,7 @@ pub fn format(tool: &Located, paths: &[PathBuf]) -> Result<String> {
 /// project's config. `Ok(None)` when oxfmt doesn't support this file type.
 pub fn format_stdin(tool: &Located, path: &Path, text: &str) -> Result<Option<String>> {
     use std::io::Write;
-    let mut child = Command::new(&tool.bin)
+    let mut child = no_window_command(&tool.bin)
         .current_dir(&tool.cwd)
         .arg(format!("--stdin-filepath={}", path.display()))
         .stdin(Stdio::piped())
@@ -280,4 +280,16 @@ mod tests {
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("const a = 1"));
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// `Command::new` that never flashes a console window on Windows.
+fn no_window_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
 }

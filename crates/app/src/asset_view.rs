@@ -732,7 +732,7 @@ impl AssetView {
         // The file itself (pastes as a file in Finder, Mail, WhatsApp…).
         list = list.child(item("asset-m-copy-file", "Copiar archivo").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             let p = this.path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-            let _ = std::process::Command::new("osascript").args(["-e", &format!("set the clipboard to (POSIX file \"{p}\")")]).spawn();
+            let _ = crate::sys::command("osascript").args(["-e", &format!("set the clipboard to (POSIX file \"{p}\")")]).spawn();
             close(this, cx);
         })));
         list = list.child(item("asset-m-copy-path", "Copiar ruta").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1369,6 +1369,9 @@ pub fn parse_csv(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>,
 
 /// AVFoundation formats (WebM/MKV/AVI/Ogg aren't).
 fn plays_natively(path: &Path) -> bool {
+    if cfg!(not(target_os = "macos")) {
+        return false;
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(ext.as_str(), "mp4" | "mov" | "m4v" | "3gp" | "mp3" | "wav" | "m4a" | "aac" | "flac" | "aiff" | "aif" | "caf")
 }
@@ -1384,7 +1387,7 @@ fn converted_image(path: &Path) -> PathBuf {
     let out = std::env::temp_dir().join("juan-terminal-images").join(format!("{key}.png"));
     if !out.is_file() {
         let _ = std::fs::create_dir_all(out.parent().unwrap());
-        let ok = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&out).output().is_ok_and(|o| o.status.success());
+        let ok = crate::sys::command("/usr/bin/sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&out).output().is_ok_and(|o| o.status.success());
         if !ok {
             return path.to_path_buf();
         }

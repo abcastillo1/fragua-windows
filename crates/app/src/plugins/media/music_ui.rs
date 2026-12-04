@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
+    App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
     Pixels, Render, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, actions, canvas, div,
     prelude::*, px, uniform_list,
 };
@@ -23,25 +23,25 @@ pub fn bind_keys(cx: &mut App) {
     let s = Some("MusicSearch");
     let t = Some("MusicTheater");
     cx.bind_keys([
-        KeyBinding::new("down", SelectNext, s),
-        KeyBinding::new("up", SelectPrevious, s),
-        KeyBinding::new("ctrl-n", SelectNext, s),
-        KeyBinding::new("ctrl-p", SelectPrevious, s),
-        KeyBinding::new("tab", NextMode, s),
-        KeyBinding::new("shift-tab", PreviousMode, s),
-        KeyBinding::new("cmd-1", ModeMusic, s),
-        KeyBinding::new("cmd-2", ModePodcast, s),
-        KeyBinding::new("cmd-3", ModeVideos, s),
-        KeyBinding::new("space", TogglePlay, t),
-        KeyBinding::new("k", TogglePlay, t),
-        KeyBinding::new("right", Forward, t),
-        KeyBinding::new("left", Back, t),
-        KeyBinding::new("l", Forward, t),
-        KeyBinding::new("j", Back, t),
-        KeyBinding::new("shift-right", NextTrack, t),
-        KeyBinding::new("shift-left", PreviousTrack, t),
-        KeyBinding::new("escape", CloseTheater, t),
-        KeyBinding::new("f", CloseTheater, t),
+        crate::kb("down", SelectNext, s),
+        crate::kb("up", SelectPrevious, s),
+        crate::kb("ctrl-n", SelectNext, s),
+        crate::kb("ctrl-p", SelectPrevious, s),
+        crate::kb("tab", NextMode, s),
+        crate::kb("shift-tab", PreviousMode, s),
+        crate::kb("cmd-1", ModeMusic, s),
+        crate::kb("cmd-2", ModePodcast, s),
+        crate::kb("cmd-3", ModeVideos, s),
+        crate::kb("space", TogglePlay, t),
+        crate::kb("k", TogglePlay, t),
+        crate::kb("right", Forward, t),
+        crate::kb("left", Back, t),
+        crate::kb("l", Forward, t),
+        crate::kb("j", Back, t),
+        crate::kb("shift-right", NextTrack, t),
+        crate::kb("shift-left", PreviousTrack, t),
+        crate::kb("escape", CloseTheater, t),
+        crate::kb("f", CloseTheater, t),
     ]);
 }
 

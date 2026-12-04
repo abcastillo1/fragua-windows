@@ -148,6 +148,12 @@ struct NSRect {
     h: f64,
 }
 
+#[cfg(not(target_os = "macos"))]
+unsafe fn app_icon_png(_app: &Path, _side: f64) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(target_os = "macos")]
 unsafe fn app_icon_png(app: &Path, side: f64) -> Option<Vec<u8>> {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
@@ -1445,6 +1451,10 @@ fn close(cx: &mut App) {
 
 /// Display under the mouse pointer (Spotlight opens where you're working).
 fn target_bounds(cx: &App) -> Option<(gpui::DisplayId, Bounds<gpui::Pixels>)> {
+    #[cfg(not(target_os = "macos"))]
+    let (mx, my) = (f32::MIN, f32::MIN);
+    #[cfg(target_os = "macos")]
+    let (mx, my) = {
     use objc::{class, msg_send, sel, sel_impl};
     #[repr(C)]
     struct NSPoint {
@@ -1457,9 +1467,10 @@ fn target_bounds(cx: &App) -> Option<(gpui::DisplayId, Bounds<gpui::Pixels>)> {
         }
     }
     let mouse: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
-    let displays = cx.displays();
     let primary_h = cx.primary_display().map(|d| f32::from(d.bounds().size.height)).unwrap_or(0.);
-    let (mx, my) = (mouse.x as f32, primary_h - mouse.y as f32);
+    (mouse.x as f32, primary_h - mouse.y as f32)
+    };
+    let displays = cx.displays();
     let d = displays
         .iter()
         .find(|d| {
@@ -1622,7 +1633,7 @@ pub fn open_music(cx: &mut App) {
 
 fn run(pick: Pick, cx: &mut App) {
     let open = |arg: &std::ffi::OsStr| {
-        let _ = std::process::Command::new("/usr/bin/open").arg(arg).spawn();
+        crate::sys::open(arg);
     };
     match pick {
         Pick::Open(u) => open(u.as_ref()),
@@ -1680,7 +1691,11 @@ fn run(pick: Pick, cx: &mut App) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn hide_window_buttons() {}
+
 /// The panel is titled (GPUI needs that for a full-size content view): hide its traffic lights.
+#[cfg(target_os = "macos")]
 fn hide_window_buttons() {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};

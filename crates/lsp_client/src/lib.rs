@@ -127,11 +127,20 @@ impl LspServer {
     }
 
     pub fn start_with_timeout(name: &str, program: &Path, args: &[&str], root: &Path, settings: Value, init_timeout: Duration) -> Result<Arc<Self>> {
-        use std::os::unix::process::CommandExt;
-        let mut child = Command::new(program)
+        let mut cmd = Command::new(program);
+        // Own process group: wrappers (node → native binary) are all stopped on drop.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd
             .args(args)
-            // Own process group: wrappers (node → native binary) are all stopped on drop.
-            .process_group(0)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -421,13 +430,16 @@ impl Drop for LspServer {
         let _ = self.send(&json!({"jsonrpc": "2.0", "id": 0, "method": "shutdown"}));
         let _ = self.send(&json!({"jsonrpc": "2.0", "method": "exit"}));
         if let Ok(mut c) = self.child.lock() {
+            #[cfg(unix)]
             let pid = c.id() as i32;
             // SAFETY: signalling the process group we created for this server.
+            #[cfg(unix)]
             unsafe {
                 libc::killpg(pid, libc::SIGTERM);
             }
             let _ = c.kill();
             let _ = c.wait();
+            #[cfg(unix)]
             unsafe {
                 libc::killpg(pid, libc::SIGKILL);
             }

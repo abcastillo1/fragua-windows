@@ -2,9 +2,11 @@
 //! Homebrew, ~/.local/bin, nvm…), so git/oxlint/claude/npm wouldn't be found. Like other
 //! editors, import the user's login-shell environment once at startup.
 
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 /// Parse `env -0` output.
@@ -21,14 +23,21 @@ pub fn parse_env0(bytes: &[u8]) -> Vec<(String, String)> {
 
 /// Only needed when not started from a terminal (a terminal already gave us the real env).
 pub fn needs_import() -> bool {
-    std::env::var_os("TERM").is_none()
+    // Windows apps get the user's full environment from Explorer.
+    cfg!(unix) && std::env::var_os("TERM").is_none()
 }
 
+#[cfg(not(unix))]
+pub fn import_login_env() -> &'static str {
+    "not needed"
+}
+
+#[cfg(unix)]
 /// Run `$SHELL -l -i -c 'env -0'` and adopt its variables. Hard 6 s budget: a slow or
 /// interactive `.zshrc`, or a background job that keeps stdout open, must never stall startup.
 pub fn import_login_env() -> &'static str {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let Ok(mut child) = Command::new(&shell)
+    let Ok(mut child) = crate::sys::command(&shell)
         .args(["-l", "-i", "-c", "/usr/bin/env -0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -84,13 +93,23 @@ pub fn import_login_env() -> &'static str {
 pub fn has_codex() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        use std::os::unix::fs::PermissionsExt;
         let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path).any(|dir| std::fs::metadata(dir.join("codex")).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::env::split_paths(&path).any(|dir| std::fs::metadata(dir.join("codex")).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::split_paths(&path).any(|dir| ["codex.exe", "codex.cmd"].iter().any(|n| dir.join(n).is_file()))
+        }
     })
 }
 
 pub fn ensure_common_paths() {
+    if cfg!(windows) {
+        return;
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
         "/opt/homebrew/bin".to_string(),
@@ -115,7 +134,7 @@ pub fn ensure_common_paths() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -124,7 +143,7 @@ mod tests {
         // A background job that keeps stdout open must not block past the budget.
         let t = std::time::Instant::now();
         // Direct check of the reader logic with the same shape as import_login_env.
-        let mut child = Command::new("/bin/zsh").args(["-c", "sleep 30 & /usr/bin/env -0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
+        let mut child = crate::sys::command("/bin/zsh").args(["-c", "sleep 30 & /usr/bin/env -0"]).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
         let pgid = child.id() as i32;
         let mut so = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();

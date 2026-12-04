@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    KeyBinding, PromptLevel, Render, SharedString, StrikethroughStyle, StyledText, Subscription,
+    PromptLevel, Render, SharedString, StrikethroughStyle, StyledText, Subscription,
     Task, Timer, Window, actions, div, prelude::*, px, uniform_list,
 };
 use project_search::{IndexedFile, SearchMatch, SearchOptions, replace_in_file, search};
@@ -23,10 +23,10 @@ actions!(search_panel, [ToggleCaseSensitive, ToggleWholeWord, ToggleRegex, Toggl
 pub fn bind_keys(cx: &mut App) {
     let c = Some("SearchPanel");
     cx.bind_keys([
-        KeyBinding::new("alt-cmd-c", ToggleCaseSensitive, c),
-        KeyBinding::new("alt-cmd-w", ToggleWholeWord, c),
-        KeyBinding::new("alt-cmd-r", ToggleRegex, c),
-        KeyBinding::new("cmd-shift-h", ToggleReplace, c),
+        crate::kb("alt-cmd-c", ToggleCaseSensitive, c),
+        crate::kb("alt-cmd-w", ToggleWholeWord, c),
+        crate::kb("alt-cmd-r", ToggleRegex, c),
+        crate::kb("cmd-shift-h", ToggleReplace, c),
     ]);
 }
 

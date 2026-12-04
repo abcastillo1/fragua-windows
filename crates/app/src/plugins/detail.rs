@@ -158,7 +158,7 @@ impl PluginPage {
                 .child(button("pp-update", "icons/pull.svg", "Actualizar").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_plugin(cx))))
                 .child(button("pp-folder", "icons/finder.svg", "Carpeta").on_click(move |_, _, _| {
                     if let Some(d) = &dir {
-                        let _ = std::process::Command::new("/usr/bin/open").arg(d).spawn();
+                        crate::sys::open(d);
                     }
                 }))
                 .child(button("pp-remove", "icons/trash.svg", "Quitar").on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.uninstall(w, cx))));

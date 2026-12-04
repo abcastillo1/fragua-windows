@@ -10,6 +10,12 @@ use whatsapp::{Update, WhatsApp};
 /// Dock-badge owner id for WhatsApp's unread count (windows use their entity ids).
 const DOCK_OWNER: u64 = u64::MAX - 7;
 
+#[cfg(not(target_os = "macos"))]
+fn app_is_active() -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
 fn app_is_active() -> bool {
     use objc::runtime::{NO, Object};
     use objc::{class, msg_send, sel, sel_impl};

@@ -30,7 +30,7 @@ fn git_diff(repo: &Path) -> Command {
 }
 
 fn git(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = no_window_command("git");
     cmd.arg("-C").arg(repo);
     // Never block on an interactive prompt (credentials, editors).
     cmd.env("GIT_TERMINAL_PROMPT", "0");
@@ -252,7 +252,7 @@ pub fn diff_contents(name: &str, old: &str, new: &str) -> Result<String> {
     std::fs::create_dir_all(dir.join("new"))?;
     std::fs::write(dir.join("old").join(&base), old)?;
     std::fs::write(dir.join("new").join(&base), new)?;
-    let out = Command::new("git")
+    let out = no_window_command("git")
         .current_dir(&dir)
         .args(["diff", "--no-color", "--no-ext-diff", FULL_CONTEXT, "--no-index", "--"])
         .arg(format!("old/{base}"))
@@ -742,7 +742,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jt-git-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let g = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        let g = |args: &[&str]| assert!(no_window_command("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
         g(&["init", "-q", "-b", "main"]);
         g(&["config", "user.email", "t@example.com"]);
         g(&["config", "user.name", "Test"]);
@@ -840,4 +840,16 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0? untracked.txt\0";
         assert_eq!(st.conflicted().count(), 1);
         assert_eq!(st.files[2].unstaged, Some(ChangeKind::Untracked));
     }
+}
+
+/// `Command::new` that never flashes a console window on Windows.
+fn no_window_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
 }

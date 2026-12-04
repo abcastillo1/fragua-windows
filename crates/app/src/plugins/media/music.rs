@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -1496,7 +1495,7 @@ fn ytdlp() -> Option<PathBuf> {
 
 fn run_ytdlp(args: &[&str]) -> Result<String, String> {
     let bin = ytdlp().ok_or("yt-dlp no está instalado (brew install yt-dlp)")?;
-    let out = Command::new(bin)
+    let out = crate::sys::command(bin)
         .args(["--no-update", "--no-warnings", "--ignore-config", "--socket-timeout", "15"])
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -2183,7 +2182,7 @@ fn log_rating_to_brain(track: &Track, rating: Option<bool>) -> Result<(), String
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
 
     let git = |args: &[&str]| -> Result<(), String> {
-        let out = Command::new("git")
+        let out = crate::sys::command("git")
             .arg("-C")
             .arg(&dir)
             .args(args)
@@ -2343,15 +2342,18 @@ pub fn renew_script() -> PathBuf {
     if std::fs::read_to_string(&path).ok().as_deref() != Some(RENEW_SCRIPT) {
         let _ = std::fs::create_dir_all(music_dir());
         let _ = std::fs::write(&path, RENEW_SCRIPT);
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        }
     }
     path
 }
 
 fn run_renew_script() -> Result<(), String> {
     ensure_preferences_file();
-    let out = Command::new("/bin/zsh").arg(renew_script()).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    let out = crate::sys::command("/bin/zsh").arg(renew_script()).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
     } else {
@@ -2370,7 +2372,7 @@ fn download_thumbs(ids: &[String]) -> Vec<String> {
         .iter()
         .map(|id| {
             let tmp = dir.join(format!("{id}.part"));
-            let child = Command::new("curl")
+            let child = crate::sys::command("curl")
                 .args(["-sfL", "-m", "15", "-o"])
                 .arg(&tmp)
                 .arg(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))

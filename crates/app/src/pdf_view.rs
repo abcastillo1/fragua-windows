@@ -20,6 +20,106 @@ use crate::theme;
 
 // ---- PDFKit / CoreGraphics FFI ----------------------------------------------------------------
 
+/// Windows: no PDFKit; documents don't open (the view says so). Same API as the macOS module.
+#[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
+mod ffi {
+    pub type Id = *mut std::ffi::c_void;
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct CGPoint {
+        pub x: f64,
+        pub y: f64,
+    }
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct CGSize {
+        pub width: f64,
+        pub height: f64,
+    }
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct CGRect {
+        pub origin: CGPoint,
+        pub size: CGSize,
+    }
+
+    pub fn nsstring(_s: &str) -> Id {
+        std::ptr::null_mut()
+    }
+
+    pub struct Doc;
+    pub struct Retained(pub Id);
+    unsafe impl Send for Retained {}
+    impl Retained {
+        pub fn new(o: Id) -> Self {
+            Self(o)
+        }
+    }
+
+    pub fn pool<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+
+    impl Doc {
+        pub fn open(_path: &std::path::Path) -> Option<Doc> {
+            None
+        }
+        pub fn locked(&self) -> bool {
+            false
+        }
+        pub fn count(&self) -> usize {
+            0
+        }
+        pub fn page(&self, _i: usize) -> Id {
+            std::ptr::null_mut()
+        }
+        pub fn rotation(&self, _i: usize) -> i64 {
+            0
+        }
+        pub fn set_rotation(&self, _i: usize, _r: i64) {}
+        pub fn crop(&self, _i: usize) -> CGRect {
+            CGRect::default()
+        }
+        pub fn display_size(&self, _i: usize) -> (f64, f64) {
+            (0., 0.)
+        }
+        pub fn render(&self, _i: usize, _scale: f64) -> Option<(u32, u32, Vec<u8>)> {
+            None
+        }
+        pub fn to_page(&self, _i: usize, x: f64, y: f64) -> CGPoint {
+            CGPoint { x, y }
+        }
+        pub fn add_text(&self, _i: usize, _at: (f64, f64), _text: &str, _size: f64, _rgba: (f64, f64, f64, f64)) -> Retained {
+            Retained(std::ptr::null_mut())
+        }
+        pub fn add_box(&self, _i: usize, _a: (f64, f64), _b: (f64, f64), _highlight: bool, _rgba: (f64, f64, f64, f64)) -> Retained {
+            Retained(std::ptr::null_mut())
+        }
+        pub fn add_ink(&self, _i: usize, _pts: &[(f64, f64)], _rgba: (f64, f64, f64, f64)) -> Option<Retained> {
+            None
+        }
+        pub fn annotation_at(&self, _i: usize, _at: (f64, f64)) -> Option<Retained> {
+            None
+        }
+        pub fn remove_annotation(&self, _i: usize, _a: &Retained) {}
+        pub fn add_annotation(&self, _i: usize, _a: &Retained) {}
+        pub fn remove_page(&self, _i: usize) -> Retained {
+            Retained(std::ptr::null_mut())
+        }
+        pub fn insert_page(&self, _p: &Retained, _i: usize) {}
+        pub fn swap(&self, _a: usize, _b: usize) {}
+        pub fn from_page(&self, _i: usize, x: f64, y: f64) -> (f64, f64) {
+            (x, y)
+        }
+        pub fn find(&self, _q: &str) -> Vec<(usize, (f64, f64, f64, f64))> {
+            Vec::new()
+        }
+        pub fn write(&self, _path: &std::path::Path) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 mod ffi {
     #![allow(non_upper_case_globals, non_snake_case)]
     use objc::runtime::Object;

@@ -47,7 +47,7 @@ fn quicklook_thumb(path: &Path) -> Option<PathBuf> {
         return Some(png);
     }
     std::fs::create_dir_all(&out_dir).ok()?;
-    let mut child = std::process::Command::new("/usr/bin/qlmanage")
+    let mut child = crate::sys::command("/usr/bin/qlmanage")
         .args(["-t", "-s", "480", "-o"])
         .arg(&out_dir)
         .arg(path)

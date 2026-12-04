@@ -9,21 +9,27 @@ use std::io::Cursor;
 use audiopus_sys as _;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
 use objc::runtime::{NO, Object, YES};
+#[cfg(target_os = "macos")]
 use objc::{class, msg_send, sel, sel_impl};
 
+#[cfg(target_os = "macos")]
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
 
+#[cfg(target_os = "macos")]
 type Id = *mut Object;
 
 const RATE: u32 = 48_000;
 
+#[cfg(target_os = "macos")]
 fn ns_string(s: &str) -> Id {
     let c = std::ffi::CString::new(s).unwrap_or_default();
     unsafe { msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()] }
 }
 
+#[cfg(target_os = "macos")]
 fn file_url(path: &Path) -> Id {
     unsafe { msg_send![class!(NSURL), fileURLWithPath: ns_string(&path.to_string_lossy())] }
 }
@@ -191,11 +197,13 @@ pub fn waveform_of(wav: &Path, n: usize) -> Vec<u8> {
 
 // ---------------------------------------------------------------- playback
 
+#[cfg(target_os = "macos")]
 /// One `AVAudioPlayer` (main thread only).
 pub struct Player {
     obj: Id,
 }
 
+#[cfg(target_os = "macos")]
 impl Player {
     pub fn open(path: &Path) -> Option<Self> {
         unsafe {
@@ -238,6 +246,7 @@ impl Player {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Player {
     fn drop(&mut self) {
         unsafe {
@@ -249,12 +258,14 @@ impl Drop for Player {
 
 // ---------------------------------------------------------------- recording
 
+#[cfg(target_os = "macos")]
 pub struct Recorder {
     obj: Id,
     path: PathBuf,
     started: std::time::Instant,
 }
 
+#[cfg(target_os = "macos")]
 impl Recorder {
     /// Start recording mono 48 kHz PCM into a temp WAV. macOS asks for the microphone
     /// permission the first time.
@@ -326,6 +337,7 @@ impl Recorder {
     pub fn cancel(self) {}
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Recorder {
     fn drop(&mut self) {
         unsafe {
@@ -360,4 +372,47 @@ mod tests {
         let (pcm2, ch2, rate2) = read_wav(&wav).unwrap();
         assert_eq!((pcm2.len(), ch2, rate2), (back.len(), 1, RATE));
     }
+}
+
+// Windows: voice notes can't be played or recorded yet (no native audio player wired up).
+#[cfg(not(target_os = "macos"))]
+pub struct Player;
+
+#[cfg(not(target_os = "macos"))]
+impl Player {
+    pub fn open(_path: &Path) -> Option<Self> {
+        None
+    }
+    pub fn play(&self) {}
+    pub fn pause(&self) {}
+    pub fn is_playing(&self) -> bool {
+        false
+    }
+    pub fn current(&self) -> f64 {
+        0.
+    }
+    pub fn duration(&self) -> f64 {
+        0.
+    }
+    pub fn set_rate(&self, _rate: f32) {}
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Recorder;
+
+#[cfg(not(target_os = "macos"))]
+impl Recorder {
+    pub fn start(_dir: &Path) -> Result<Self, String> {
+        Err("Grabar notas de voz aún no está disponible en Windows.".into())
+    }
+    pub fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+    pub fn level(&self) -> f32 {
+        0.
+    }
+    pub fn finish(self, _out_dir: &Path) -> Result<(PathBuf, u32, Vec<u8>), String> {
+        Err("Grabar notas de voz aún no está disponible en Windows.".into())
+    }
+    pub fn cancel(self) {}
 }

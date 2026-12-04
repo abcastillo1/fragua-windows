@@ -15,6 +15,9 @@ fn dir() -> PathBuf {
 /// Write the scripts (only when changed) and return the env vars that activate them.
 pub fn env_for_shell() -> HashMap<String, String> {
     let mut env = HashMap::new();
+    if cfg!(windows) {
+        return env; // PowerShell: no integration yet
+    }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     if !shell.ends_with("/zsh") {
         return env;

@@ -2,6 +2,7 @@
 //! downloads, the sidebar "now playing" card, the theater view and the global media keys.
 
 pub mod music;
+#[cfg_attr(not(target_os = "macos"), path = "music_engine_stub.rs")]
 pub mod music_engine;
 pub mod music_proxy;
 pub mod music_ui;
@@ -101,7 +102,7 @@ impl Render for MediaConfig {
                     .child(button("media-folder", "icons/finder.svg", "Abrir carpeta").on_click(|_, _, _| {
                         let dir = music::music_dir();
                         let _ = std::fs::create_dir_all(&dir);
-                        let _ = std::process::Command::new("/usr/bin/open").arg(dir).spawn();
+                        crate::sys::open(dir);
                     })),
             )
             .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Borrar descargas conserva lo que está en Ver después."))

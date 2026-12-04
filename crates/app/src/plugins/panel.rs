@@ -210,7 +210,7 @@ impl Render for PluginsPanel {
                 .child(icon_action("plg-folder", "icons/finder.svg", "Carpeta de plugins externos").on_click(|_, _, _| {
                     let dir = super::plugins_dir();
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::process::Command::new("/usr/bin/open").arg(dir).spawn();
+                    crate::sys::open(dir);
                 }))
                 .child(icon_action("plg-reload", "icons/fetch.svg", "Volver a leer los plugins").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.reload(cx);

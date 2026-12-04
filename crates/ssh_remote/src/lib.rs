@@ -90,12 +90,18 @@ pub fn exec(server: &SshServer, cmd: &str, timeout: Duration) -> Result<ExecOutp
 }
 
 fn run_with_timeout(cmd: &mut Command, stdin: Option<&[u8]>, timeout: Duration) -> Result<ExecOutput> {
-    use std::os::unix::process::CommandExt;
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let mut child = cmd
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
         .spawn()
         .context("failed to run ssh (is OpenSSH installed?)")?;
     if let (Some(data), Some(mut si)) = (stdin, child.stdin.take()) {
@@ -122,7 +128,12 @@ fn run_with_timeout(cmd: &mut Command, stdin: Option<&[u8]>, timeout: Duration) 
         }
         if start.elapsed() > timeout {
             // SAFETY: kill(2) on the process group we created.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL)
+            };
+            #[cfg(not(unix))]
+            let _ = child.kill();
             let _ = child.wait();
             break None;
         }

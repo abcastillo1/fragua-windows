@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, PathPromptOptions, Render, Window, div, prelude::*, px};
@@ -147,6 +146,13 @@ input[type=checkbox] {{ margin-right: 5pt; }}
 }
 
 fn browser() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let bases = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect::<Vec<_>>();
+        let apps = [r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe", r"BraveSoftware\Brave-Browser\Application\brave.exe"];
+        return apps.iter().flat_map(|a| bases.iter().map(move |b| b.join(a))).find(|p| p.is_file());
+    }
+    #[allow(unreachable_code)]
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let apps = [
         // Brave's headless print hangs; it's the last resort.
@@ -177,7 +183,7 @@ pub fn export(md: &str, source: &Path, out: &Path, b: &Branding) -> Result<(), S
         let html = tmp.join("doc.html");
         std::fs::write(&html, to_html(md, base, &b.accent)).map_err(|e| e.to_string())?;
         let raw = tmp.join("raw.pdf");
-        let mut child = Command::new(&bin)
+        let mut child = crate::sys::command(&bin)
             .args(["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--no-pdf-header-footer", "--hide-scrollbars"])
             .arg(format!("--user-data-dir={}", tmp.join("profile").display()))
             .arg(format!("--print-to-pdf={}", raw.display()))
@@ -206,7 +212,19 @@ pub fn export(md: &str, source: &Path, out: &Path, b: &Branding) -> Result<(), S
     result
 }
 
+/// Windows: no CoreGraphics to draw the letterhead; the plain PDF is kept.
+#[cfg(not(target_os = "macos"))]
+mod stamp {
+    use super::Branding;
+    use std::path::Path;
+
+    pub fn stamp(src: &Path, out: &Path, _b: &Branding) -> Result<(), String> {
+        std::fs::copy(src, out).map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
 /// Letterhead/footer/watermark drawn on every page of an existing PDF.
+#[cfg(target_os = "macos")]
 mod stamp {
     use super::{Branding, parse_hex};
     use core_foundation::base::TCFType;
@@ -398,7 +416,7 @@ mod stamp {
     }
 
     fn today() -> String {
-        let out = std::process::Command::new("date").arg("+%Y-%m-%d").output().ok();
+        let out = crate::sys::command("date").arg("+%Y-%m-%d").output().ok();
         out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
     }
 }

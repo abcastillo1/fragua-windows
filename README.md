@@ -98,6 +98,8 @@ Editor, terminal, Git and Claude Code in one native window.
 
 Download the latest `.dmg` from [Releases](https://github.com/judare/fragua/releases/latest), open it and drag **Fragua** to Applications. The build is not notarized, so the first time right-click the app and choose **Open**.
 
+**Windows (preview, x64, Windows 10 1809+):** download `Fragua-vX.Y.Z-x64-setup.exe` from the same release and run it (per-user install, no admin; the installer isn't signed, so SmartScreen asks once: **More info → Run anyway**). Projects, editor, terminals (PowerShell), git, search, Claude, SSH, HTTP and WhatsApp text work; macOS-only parts are hidden or inert there: music/video, voice notes, PDF viewer, clipboard history, passwords, 2FA, Google, Brave tools, website blocker, notifications and in-app updates. Shortcuts use Ctrl for ⌘ (Ctrl+Shift inside terminals), and the launcher opens with Alt+Space. State lives in `%APPDATA%\Fragua`.
+
 From source:
 
 ```sh

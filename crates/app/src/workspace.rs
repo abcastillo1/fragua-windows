@@ -112,13 +112,8 @@ actions!(
 
 /// Unix time and the Mac's current UTC offset in seconds (DST included).
 fn clock_now() -> (i64, i64) {
-    // SAFETY: localtime_r only writes into the struct we pass.
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        (t as i64, tm.tm_gmtoff as i64)
-    }
+    let now = chrono::Local::now();
+    (now.timestamp(), now.offset().local_minus_utc() as i64)
 }
 
 const SCRATCH: &str = "";
@@ -3148,7 +3143,7 @@ impl Workspace {
             let p = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { std::process::Command::new("/usr/bin/trash").arg(&p).output() })
+                .spawn(async move { crate::sys::command("/usr/bin/trash").arg(&p).output() })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -3555,7 +3550,7 @@ impl Workspace {
         let ignored: HashSet<String> = {
             use std::io::Write;
             let names: Vec<String> = entries.iter().map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name.to_string() }).collect();
-            let child = std::process::Command::new("git")
+            let child = crate::sys::command("git")
                 .arg("-C")
                 .arg(repo)
                 .args(["check-ignore", "--stdin", "-z"])
@@ -5499,5 +5494,5 @@ fn relaunch_app() {
         Some(i) => format!("sleep 1; open -n {}", q(&path[..i + 4])),
         None => format!("sleep 1; {} >/dev/null 2>&1 &", q(&path)),
     };
-    let _ = std::process::Command::new("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let _ = crate::sys::command("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }

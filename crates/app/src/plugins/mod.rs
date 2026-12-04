@@ -1,7 +1,7 @@
 //! Plugins: features that can be switched on/off and configured from the Plugins view.
 //!
-//! * Built-in plugins ship with the app (music/videos, WhatsApp, 2FA, SSH servers, AI usage,
-//!   website blocker). They are installed and on by default; their version is the app's and
+//! * Built-in plugins ship with the app (music/videos, WhatsApp, 2FA, passwords, SSH servers, AI
+//!   usage, website blocker). They are installed and on by default (except `DEFAULT_OFF`); their version is the app's and
 //!   they update with it.
 //! * External plugins live in `<state>/plugins/<folder>/plugin.json` (see docs/PLUGINS.md).
 //!   They are installed from a git URL (or copied there by hand), updated with `git pull` and
@@ -16,7 +16,7 @@
 //!
 //! Layout: one folder per built-in plugin, `plugins/<plugin>/mod.rs` with its `manifest()`, an
 //! `ABOUT` text for its page and its code (`media/`, `whatsapp/`, `google/`, `http/`,
-//! `clipboard/`, `two_factor/`, `ssh/`, `ai_usage/`, `brave_fab/`, `website_blocker/`); `panel.rs` is the
+//! `clipboard/`, `two_factor/`, `passwords/`, `ssh/`, `ai_usage/`, `brave_fab/`, `website_blocker/`); `panel.rs` is the
 //! Plugins list in the sidebar and `detail.rs` the page each plugin opens in a tab. The host (workspace, launcher, MCP server) asks
 //! `plugins::enabled(id)` / `plugins::setting(id, key)` at each integration point.
 
@@ -28,6 +28,7 @@ pub mod google;
 pub mod http;
 pub mod media;
 pub mod panel;
+pub mod passwords;
 pub mod ssh;
 pub mod two_factor;
 pub mod website_blocker;
@@ -49,6 +50,10 @@ pub const CLIPBOARD: &str = "clipboard";
 pub const GOOGLE: &str = "google";
 pub const HTTP: &str = "http";
 pub const BRAVE_FAB: &str = "brave-fab";
+pub const PASSWORDS: &str = "passwords";
+
+/// Built-ins that start switched off (they need permissions and act in other apps).
+const DEFAULT_OFF: &[&str] = &[PASSWORDS];
 
 /// Turning these off only takes effect after this long.
 const OFF_DELAY_SECS: i64 = 24 * 3600;
@@ -169,7 +174,7 @@ pub(crate) fn builtin(id: &str, name: &str, icon: &'static str, description: &st
         settings,
         commands: Vec::new(),
         mcp: None,
-        default_enabled: true,
+        default_enabled: !DEFAULT_OFF.contains(&id),
         builtin: true,
         delayed_off: false,
         dir: None,
@@ -178,18 +183,28 @@ pub(crate) fn builtin(id: &str, name: &str, icon: &'static str, description: &st
 
 /// Built-in plugins, in the order the Plugins view lists them.
 pub fn builtins() -> Vec<Manifest> {
-    vec![
+    let all = vec![
         media::manifest(),
         whatsapp::manifest(),
         google::manifest(),
         http::manifest(),
         clipboard::manifest(),
         two_factor::manifest(),
+        passwords::manifest(),
         ssh::manifest(),
         ai_usage::manifest(),
         brave_fab::manifest(),
         website_blocker::manifest(),
-    ]
+    ];
+    all.into_iter().filter(|m| available(&m.id)).collect()
+}
+
+/// Built-ins that rely on macOS (Keychain, AVFoundation, Accessibility, AppleScript…).
+const MAC_ONLY: &[&str] = &[MEDIA, CLIPBOARD, PASSWORDS, BRAVE_FAB, WEBSITE_BLOCKER, TWO_FACTOR, GOOGLE];
+
+/// Whether the plugin can run on this OS (hidden and off where it can't).
+pub fn available(id: &str) -> bool {
+    cfg!(target_os = "macos") || !MAC_ONLY.contains(&id)
 }
 
 pub fn plugins_dir() -> PathBuf {
@@ -241,6 +256,7 @@ pub fn about(id: &str) -> &'static str {
         GOOGLE => google::ABOUT,
         HTTP => http::ABOUT,
         BRAVE_FAB => brave_fab::ABOUT,
+        PASSWORDS => passwords::ABOUT,
         _ => "",
     }
 }
@@ -253,6 +269,7 @@ pub fn config_view(id: &str, ws: gpui::WeakEntity<crate::workspace::Workspace>, 
         HTTP => Some(cx.new(|cx| http::config::HttpConfig::new(ws, cx)).into()),
         CLIPBOARD => Some(cx.new(clipboard::ClipboardConfig::new).into()),
         MEDIA => Some(cx.new(media::MediaConfig::new).into()),
+        PASSWORDS => Some(cx.new(|cx| passwords::page::PasswordsConfig::new(window, cx)).into()),
         WEBSITE_BLOCKER => Some(cx.new(|cx| website_blocker::config::BlockerConfig::new(ws, window, cx)).into()),
         _ => None,
     }
@@ -330,7 +347,7 @@ fn is_delayed(id: &str) -> bool {
 }
 
 fn default_enabled(id: &str) -> bool {
-    is_builtin(id) || external().iter().any(|m| m.id == id && m.default_enabled)
+    (is_builtin(id) && !DEFAULT_OFF.contains(&id)) || external().iter().any(|m| m.id == id && m.default_enabled)
 }
 
 fn effective(stored_value: Option<bool>, default: bool, off_key: &str, s: &Stored, delayed: bool) -> bool {
@@ -348,11 +365,14 @@ pub fn wanted(id: &str) -> bool {
 }
 
 fn is_builtin(id: &str) -> bool {
-    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB].contains(&id)
+    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB, PASSWORDS].contains(&id)
 }
 
 /// Whether the plugin is active right now.
 pub fn enabled(id: &str) -> bool {
+    if !available(id) {
+        return false;
+    }
     let s = stored();
     match s.enabled.get(id).copied() {
         Some(v) => effective(Some(v), v, id, &s, is_delayed(id)),
@@ -507,7 +527,7 @@ pub fn install_from_git(url: &str) -> anyhow::Result<Manifest> {
         dir = base.join(format!("{stem}-{n}"));
         n += 1;
     }
-    let out = std::process::Command::new("git").args(["clone", "--depth", "1", "--", url]).arg(&dir).output()?;
+    let out = crate::sys::command("git").args(["clone", "--depth", "1", "--", url]).arg(&dir).output()?;
     anyhow::ensure!(out.status.success(), "git clone: {}", String::from_utf8_lossy(&out.stderr).trim());
     match read_manifest(&dir) {
         Some(m) if builtins().iter().any(|b| b.id == m.id) || external().iter().filter(|o| o.id == m.id).count() > 1 => {
@@ -526,7 +546,7 @@ pub fn install_from_git(url: &str) -> anyhow::Result<Manifest> {
 pub fn update(m: &Manifest) -> anyhow::Result<String> {
     let dir = m.dir.clone().ok_or_else(|| anyhow::anyhow!("Los plugins incluidos se actualizan con Fragua"))?;
     anyhow::ensure!(dir.join(".git").exists(), "No se instaló desde git: actualízalo a mano en {}", dir.display());
-    let out = std::process::Command::new("git").arg("-C").arg(&dir).args(["pull", "--ff-only"]).output()?;
+    let out = crate::sys::command("git").arg("-C").arg(&dir).args(["pull", "--ff-only"]).output()?;
     anyhow::ensure!(out.status.success(), "git pull: {}", String::from_utf8_lossy(&out.stderr).trim());
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(text.lines().last().unwrap_or("").trim().to_string())
@@ -536,7 +556,7 @@ pub fn update(m: &Manifest) -> anyhow::Result<String> {
 pub fn uninstall(m: &Manifest) -> anyhow::Result<()> {
     let dir = m.dir.clone().ok_or_else(|| anyhow::anyhow!("Los plugins incluidos no se pueden quitar, solo desactivar"))?;
     let script = format!("tell application \"Finder\" to delete POSIX file \"{}\"", dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
-    let out = std::process::Command::new("osascript").args(["-e", &script]).output()?;
+    let out = crate::sys::command("osascript").args(["-e", &script]).output()?;
     anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
     let mut s = load();
     s.enabled.remove(&m.id);
@@ -557,7 +577,8 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), b.len());
-        assert!(b.iter().all(|m| m.default_enabled && is_builtin(&m.id)));
+        assert!(b.iter().all(|m| is_builtin(&m.id) && m.default_enabled == !DEFAULT_OFF.contains(&m.id.as_str())));
+        assert!(!default_enabled(PASSWORDS) && default_enabled(MEDIA));
     }
 
     #[test]
@@ -594,6 +615,7 @@ pub fn app_icon(id: &str) -> Option<&'static str> {
         AI_USAGE => "icons/app-usage.svg",
         BRAVE_FAB => "icons/app-brave.svg",
         WEBSITE_BLOCKER => "icons/app-lock.svg",
+        PASSWORDS => "icons/app-passwords.svg",
         _ => return None,
     })
 }

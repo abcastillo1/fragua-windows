@@ -38,7 +38,7 @@ enum PickerTab {
 gpui::actions!(chat_view, [SearchInChat, CopySelection]);
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([gpui::KeyBinding::new("cmd-f", SearchInChat, Some("ChatView")), gpui::KeyBinding::new("cmd-c", CopySelection, Some("ChatView"))]);
+    cx.bind_keys([crate::kb("cmd-f", SearchInChat, Some("ChatView")), crate::kb("cmd-c", CopySelection, Some("ChatView"))]);
 }
 
 /// Search inside the open conversation (⌘F): matches newest first, Enter goes to older ones.
@@ -2188,7 +2188,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_text(&self, id: &str, text: &str, color: u32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_text(&self, id: &str, text: &str, mentions: &[whatsapp::Mention], color: u32, cx: &mut Context<Self>) -> AnyElement {
         let links = find_links(text);
         let phones: Vec<(std::ops::Range<usize>, String)> =
             find_phones(text, &own_country_code()).into_iter().filter(|(r, _)| !links.iter().any(|l| l.start < r.end && r.start < l.end)).collect();
@@ -2200,6 +2200,14 @@ impl ChatView {
         let hit_style = HighlightStyle { background_color: Some(theme::rgb(theme::FIND_MATCH_CURRENT)), color: Some(gpui::white()), ..Default::default() };
         let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> =
             links.iter().chain(phones.iter().map(|(r, _)| r)).map(|r| (r.clone(), link_style)).collect();
+        // @mentions: bold green; ours also on a tinted background so they stand out.
+        let mention_style = HighlightStyle { color: Some(theme::rgb(wa_ui::GREEN)), font_weight: Some(gpui::FontWeight::SEMIBOLD), ..Default::default() };
+        let me_style = HighlightStyle { background_color: Some(theme::rgb(wa_ui::GREEN).opacity(0.22)), ..mention_style };
+        for m in mentions.iter().filter(|m| m.range.end <= text.len() && text.is_char_boundary(m.range.start) && text.is_char_boundary(m.range.end)) {
+            if !highlights.iter().any(|(l, _)| l.start < m.range.end && m.range.start < l.end) {
+                highlights.push((m.range.clone(), if m.me { me_style } else { mention_style }));
+            }
+        }
         for r in matches {
             if !highlights.iter().any(|(l, _)| l.start < r.end && r.start < l.end) {
                 highlights.push((r, hit_style));
@@ -2338,7 +2346,7 @@ impl ChatView {
 
     fn render_body(&mut self, m: &Rc<ChatMessage>, cx: &mut Context<Self>) -> AnyElement {
         let wa = WhatsApp::global();
-        let caption = (!m.text.is_empty()).then(|| self.render_text(&m.id, &m.text, theme::TEXT, cx));
+        let caption = (!m.text.is_empty()).then(|| self.render_text(&m.id, &m.text, &m.mentions, theme::TEXT, cx));
         match m.kind {
             MsgKind::Text | MsgKind::Location | MsgKind::Contact | MsgKind::Poll | MsgKind::Other => {
                 let label = (m.kind != MsgKind::Text).then(|| {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use editor::{HIGHLIGHT_NAMES, HighlightSpan, Language, highlight};
 use git_engine::{DiffLineKind, FileDiff, inline_changes, side_by_side_indices};
 use gpui::{
-    App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle, KeyBinding,
+    App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, HighlightStyle,
     ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
     SharedString, StyledText, Window, actions, canvas, div, fill, list, point, prelude::*, px, size,
 };
@@ -22,13 +22,13 @@ actions!(diff_view, [NextHunk, PreviousHunk, ToggleSideBySide, AcceptProposal, R
 pub fn bind_keys(cx: &mut App) {
     let c = Some("DiffView");
     cx.bind_keys([
-        KeyBinding::new("alt-down", NextHunk, c),
-        KeyBinding::new("alt-up", PreviousHunk, c),
-        KeyBinding::new("n", NextHunk, c),
-        KeyBinding::new("p", PreviousHunk, c),
-        KeyBinding::new("s", ToggleSideBySide, c),
-        KeyBinding::new("cmd-enter", AcceptProposal, c),
-        KeyBinding::new("cmd-backspace", RejectProposal, c),
+        crate::kb("alt-down", NextHunk, c),
+        crate::kb("alt-up", PreviousHunk, c),
+        crate::kb("n", NextHunk, c),
+        crate::kb("p", PreviousHunk, c),
+        crate::kb("s", ToggleSideBySide, c),
+        crate::kb("cmd-enter", AcceptProposal, c),
+        crate::kb("cmd-backspace", RejectProposal, c),
     ]);
 }
 
