@@ -3,14 +3,18 @@
 //! documents, voice notes with their transcription) becomes a task folder with a `TAREA.md`,
 //! and a Claude Code session opens in the project to work on it (DECISIONS.md D22).
 //!
-//! In a remote project the folder is uploaded to the server (`~/.fragua/tareas/…`), where its
-//! Claude session runs. [`gather`] and [`place`] are shared with the automatic tasks (`wa_auto`).
+//! Each task gets its own git worktree on a new `fragua/wa-…` branch (like the automatic ones),
+//! with the task folder inside it (`.fragua-tarea/`, ignored by git): the project's own folder
+//! is never touched and the task can be reviewed or thrown away from "Tareas de clientes". A
+//! project that isn't a git repository falls back to working in place. In a remote project all
+//! of it lives on the server. [`gather`] and [`place_in`] are shared with `wa_auto`.
 
 use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone};
 use whatsapp::{ChatMessage, MsgKind, WhatsApp, task};
 
+use crate::launcher::ProjectAction;
 use crate::wa_reply::AskPlan;
 
 /// Bigger media isn't uploaded to a server (base64 over the shell connection); the task says
@@ -109,9 +113,22 @@ pub fn place(g: &Gathered, project: &workspace_state::Project, sub: &str) -> Res
     let Some(remote) = &project.remote else {
         return Ok(Placed { dir: g.dir.display().to_string(), oversized: Vec::new() });
     };
+    let home = crate::remote_project::conn(&remote.server)?.home().map_err(|e| e.to_string())?;
+    place_in(g, project, &format!("{}/.fragua/{sub}/{}", home.trim_end_matches('/'), g.name))
+}
+
+/// Put the gathered files in `rdir` (a local folder, or one on the project's server).
+pub fn place_in(g: &Gathered, project: &workspace_state::Project, rdir: &str) -> Result<Placed, String> {
+    let Some(remote) = &project.remote else {
+        let files = Path::new(rdir).join("archivos");
+        std::fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+        for (local, name) in &g.copied {
+            std::fs::copy(local, files.join(name)).map_err(|e| format!("copiando {name}: {e}"))?;
+        }
+        return Ok(Placed { dir: rdir.to_string(), oversized: Vec::new() });
+    };
+    let rdir = rdir.to_string();
     let conn = crate::remote_project::conn(&remote.server)?;
-    let home = conn.home().map_err(|e| e.to_string())?;
-    let rdir = format!("{}/.fragua/{sub}/{}", home.trim_end_matches('/'), g.name);
     conn.mkdir(&format!("{rdir}/archivos")).map_err(|e| e.to_string())?;
     let mut oversized = Vec::new();
     for (local, name) in &g.copied {
@@ -149,30 +166,49 @@ pub fn document(g: &Gathered, placed: &Placed, instructions: &str) -> String {
     p
 }
 
-/// Write `TAREA.md` locally and, for a remote project, next to the uploaded files. Returns the
-/// path Claude reads it from.
+/// Write `TAREA.md` locally and next to the placed files. Returns the path Claude reads it from.
 pub fn write_doc(g: &Gathered, placed: &Placed, project: &workspace_state::Project, doc: &str) -> Result<PathBuf, String> {
-    let local = g.dir.join("TAREA.md");
-    std::fs::write(&local, doc).map_err(|e| e.to_string())?;
+    std::fs::write(g.dir.join("TAREA.md"), doc).map_err(|e| e.to_string())?;
+    let f = if project.remote.is_some() { format!("{}/TAREA.md", placed.dir) } else { Path::new(&placed.dir).join("TAREA.md").display().to_string() };
+    write_file(project, &f, doc.as_bytes())?;
+    Ok(PathBuf::from(f))
+}
+
+/// Write `path` on this computer or, for a remote project, on its server.
+pub fn write_file(project: &workspace_state::Project, path: &str, data: &[u8]) -> Result<(), String> {
     match &project.remote {
-        Some(remote) => {
-            let f = format!("{}/TAREA.md", placed.dir);
-            crate::remote_project::conn(&remote.server)?.write(&f, doc.as_bytes()).map_err(|e| e.to_string())?;
-            Ok(PathBuf::from(f))
-        }
-        None => Ok(local),
+        Some(remote) => crate::remote_project::conn(&remote.server)?.write(path, data).map_err(|e| e.to_string()),
+        None => std::fs::write(path, data).map_err(|e| e.to_string()),
     }
 }
 
-/// Blocking: gathers, uploads for a remote project, and returns the interactive session to open.
-pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<AskPlan, String> {
+/// Blocking: gathers, makes the task's worktree (and books it in "Tareas de clientes"), uploads
+/// for a remote project, and returns the terminal to open.
+pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<ProjectAction, String> {
     let base = workspace_state::state_dir().join("wa-tasks");
     prune(&base);
-    let dir = base.join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
+    let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let dir = base.join(&id);
     let g = gather(wa, jid, a, b, &dir)?;
-    let placed = place(&g, project, "tareas")?;
+    let remote = project.remote.is_some();
+    let title = format!("Tarea de {}", g.chat_name);
+    let branch = whatsapp::autotask::branch_name(&id, &title);
+    // Not a git repository: in place, as before.
+    let wt = crate::wa_auto::make_worktree(project, &id, &branch).ok();
+    let placed = match &wt {
+        Some((_, root, _)) => place_in(&g, project, &crate::wa_auto::evidence_dir(root, remote))?,
+        None => place(&g, project, "tareas")?,
+    };
+    let where_ = match &wt {
+        Some(_) => format!(
+            "Trabajas en una copia aparte del proyecto (git worktree) en la rama `{branch}`: el trabajo del programador no se toca. \
+             La carpeta `{}` (ignorada por git) es de esta tarea: ahí están el pedido y los archivos del cliente, y ahí guardas la evidencia de que quedó hecho (capturas, salidas de tests o build, notas) en `evidencia/`.\n\n",
+            crate::wa_auto::EVIDENCE
+        ),
+        None => String::new(),
+    };
     let instructions = format!(
-        "Proyecto: **{}**\n\n\
+        "Proyecto: **{}**\n\n{where_}\
          ## Cómo trabajarla\n\
          1. Lee TODO antes de empezar: cada mensaje y cada imagen o documento (ábrelos con Read). Las capturas suelen mostrar el error o cómo debe quedar.\n\
          2. Investiga el proyecto (código, README, CLAUDE.md, docs, historial de git) para ubicar dónde va el cambio.\n\
@@ -184,15 +220,45 @@ pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_s
     );
     let doc = document(&g, &placed, &instructions);
     let prompt_file = write_doc(&g, &placed, project, &doc)?;
-    let cwd = project.default_cwd().ok_or("El proyecto no tiene carpeta.")?;
-    let mut add_dirs = vec![PathBuf::from(&placed.dir)];
-    let mcp_config = if project.remote.is_none() {
-        add_dirs.extend(project.repositories.iter().map(|r| r.path.clone()).filter(|r| !r.starts_with(&cwd)));
-        crate::servers_mcp_config(project)
-    } else {
-        None
+    let cwd = match &wt {
+        Some((_, _, cwd)) => PathBuf::from(cwd),
+        None if remote => PathBuf::from(&project.remote.as_ref().map(|r| r.path.clone()).unwrap_or_default()),
+        None => project.default_cwd().ok_or("El proyecto no tiene carpeta.")?,
     };
-    Ok(AskPlan { prompt_file, cwd, add_dirs, mcp_config, project_name: Some(project.name.clone()), label: Some("Claude · Tarea WhatsApp".into()), model: None })
+    let mut add_dirs = vec![PathBuf::from(&placed.dir)];
+    let mcp_config = if remote {
+        None
+    } else {
+        add_dirs.extend(project.repositories.iter().map(|r| r.path.clone()).filter(|r| wt.is_some() || !r.starts_with(&cwd)));
+        crate::servers_mcp_config(project)
+    };
+    if let Some((repo, root, wcwd)) = &wt {
+        crate::wa_auto::add(crate::wa_auto::AutoTask {
+            id: id.clone(),
+            account: wa.account().to_string(),
+            chat: jid.to_string(),
+            chat_name: g.chat_name.clone(),
+            project: project.id.clone(),
+            project_name: project.name.clone(),
+            start: a.to_string(),
+            end: b.to_string(),
+            title,
+            summary: "Tarea marcada a mano: Claude la trabaja contigo en la terminal.".into(),
+            created: whatsapp::store::now(),
+            status: crate::wa_auto::Status::Ready,
+            branch: Some(branch.clone()),
+            repo: Some(repo.clone()),
+            worktree: Some(root.clone()),
+            cwd: Some(wcwd.clone()),
+            remote,
+            session: None,
+            result: None,
+            changed: Vec::new(),
+        });
+    }
+    let plan = AskPlan { prompt_file, cwd: cwd.clone(), add_dirs, mcp_config, project_name: Some(project.name.clone()), label: Some("Claude · Tarea WhatsApp".into()), model: None };
+    let line = crate::wa_reply::ask_command(&plan, cfg!(windows) && !remote);
+    Ok(ProjectAction::InDir { dir: cwd.display().to_string(), line, label: format!("Claude · Tarea · {}", project.name) })
 }
 
 /// Keep the newest [`KEEP`] task folders.

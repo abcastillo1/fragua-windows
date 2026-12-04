@@ -980,7 +980,7 @@ impl Workspace {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
                 match plan {
-                    Ok(plan) => this.pending_wa_task = Some((id, crate::launcher::ProjectAction::Plan(plan))),
+                    Ok(action) => this.pending_wa_task = Some((id, action)),
                     Err(e) => this.error = Some(format!("Tarea para Claude: {e}").into()),
                 }
                 cx.notify();
@@ -1019,20 +1019,9 @@ impl Workspace {
     }
 
     fn open_claude_ask(&mut self, plan: crate::wa_reply::AskPlan, window: &mut Window, cx: &mut Context<Self>) {
-        let q = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
-        let mut line = String::new();
-        if let Some(cfg) = &plan.mcp_config {
-            line.push_str(&format!("JT_MCP_CONFIG={} ", q(cfg)));
-        }
-        line.push_str("claude");
-        if let Some(m) = plan.model.as_deref().filter(|m| m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')) {
-            line.push_str(&format!(" --model {m}"));
-        }
-        // The prompt goes before --add-dir: that flag takes several values and would swallow it.
-        line.push_str(&format!(" \"$(<{})\"", q(&plan.prompt_file)));
-        for d in &plan.add_dirs {
-            line.push_str(&format!(" --add-dir {}", q(d)));
-        }
+        // Local terminals are PowerShell on Windows; remote projects open an SSH (bash) one.
+        let powershell = cfg!(windows) && self.active_remote().is_none();
+        let mut line = crate::wa_reply::ask_command(&plan, powershell);
         line.push('\r');
         if let Some(view) = self.spawn_terminal(Some(plan.cwd), None, window, cx) {
             view.update(cx, |t, cx| {
@@ -1231,7 +1220,6 @@ impl Workspace {
                 }
             }
             A::Ask { project, prompt_file, model } => self.open_brave_ask(project, prompt_file, model, window, cx),
-            A::Plan(plan) => self.open_claude_ask(plan, window, cx),
             A::InDir { dir, line, label } => {
                 let view = match self.active_remote() {
                     Some((_, root)) => self.open_ssh_in(&root.server, Some(&dir), window, cx),
@@ -1793,7 +1781,7 @@ impl Workspace {
                 cx.notify();
             }
             crate::whatsapp_panel::WhatsAppPanelEvent::AskClaude { jid, instruction } => this.ask_claude_about_chat(&whatsapp::accounts::selected(), jid, instruction, cx),
-            crate::whatsapp_panel::WhatsAppPanelEvent::AccountChanged => cx.defer(|cx| reload_whatsapp_panels(cx)),
+            crate::whatsapp_panel::WhatsAppPanelEvent::AccountChanged => cx.defer(reload_whatsapp_panels),
         });
         // The unread badge on the mode tab follows the panel.
         let obs = cx.observe(&panel, |_, _, cx| cx.notify());
@@ -1967,7 +1955,7 @@ impl Workspace {
     pub(crate) fn open_chat_later(&mut self, account: String, jid: String, name: String, cx: &mut Context<Self>) {
         if whatsapp::accounts::selected() != account {
             whatsapp::accounts::select(&account);
-            cx.defer(|cx| reload_whatsapp_panels(cx));
+            cx.defer(reload_whatsapp_panels);
         }
         self.pending_chat = Some((jid, name));
         cx.notify();

@@ -278,6 +278,53 @@ pub fn ask_plan(wa: &WhatsApp, jid: &str, instruction: &str) -> Result<AskPlan, 
     })
 }
 
+/// The line typed into a new terminal to start Claude on `plan`.
+///
+/// bash (macOS, and SSH terminals of remote projects): the prompt file's text is the first
+/// message. PowerShell (local terminals on Windows) has no `$(<file)` nor `VAR=value cmd`, and
+/// Windows PowerShell 5.1 mangles double quotes inside arguments, so Claude is told to read
+/// the file instead (its folder is added so it may).
+pub fn ask_command(plan: &AskPlan, powershell: bool) -> String {
+    let model = plan.model.as_deref().filter(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'));
+    let mut line = String::new();
+    if powershell {
+        let q = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+        if let Some(cfg) = &plan.mcp_config {
+            line.push_str(&format!("$env:JT_MCP_CONFIG={}; ", q(cfg)));
+        }
+        line.push_str("claude");
+        if let Some(m) = model {
+            line.push_str(&format!(" --model {m}"));
+        }
+        let ask = format!("Lee el archivo {} con la herramienta Read y haz lo que pide.", plan.prompt_file.display());
+        line.push_str(&format!(" '{}'", ask.replace('\'', "''")));
+        let mut dirs = plan.add_dirs.clone();
+        if let Some(parent) = plan.prompt_file.parent()
+            && !dirs.iter().any(|d| parent.starts_with(d))
+        {
+            dirs.push(parent.to_path_buf());
+        }
+        for d in &dirs {
+            line.push_str(&format!(" --add-dir {}", q(d)));
+        }
+    } else {
+        let q = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        if let Some(cfg) = &plan.mcp_config {
+            line.push_str(&format!("JT_MCP_CONFIG={} ", q(cfg)));
+        }
+        line.push_str("claude");
+        if let Some(m) = model {
+            line.push_str(&format!(" --model {m}"));
+        }
+        // The prompt goes before --add-dir: that flag takes several values and would swallow it.
+        line.push_str(&format!(" \"$(<{})\"", q(&plan.prompt_file)));
+        for d in &plan.add_dirs {
+            line.push_str(&format!(" --add-dir {}", q(d)));
+        }
+    }
+    line
+}
+
 /// Drop wrapping quotes / code fences Claude sometimes adds despite the instructions.
 fn clean(raw: &str) -> String {
     let mut t = raw.trim();
@@ -294,7 +341,33 @@ fn clean(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{AskPlan, ask_command, clean};
+    use std::path::PathBuf;
+
+    fn plan() -> AskPlan {
+        AskPlan {
+            prompt_file: PathBuf::from("/s/wa-ask/1.md"),
+            cwd: PathBuf::from("/p"),
+            add_dirs: vec![PathBuf::from("/p/it's")],
+            mcp_config: Some(PathBuf::from("/s/mcp.json")),
+            project_name: None,
+            label: None,
+            model: Some("opus".into()),
+        }
+    }
+
+    #[test]
+    fn bash_line_reads_the_prompt_file() {
+        assert_eq!(ask_command(&plan(), false), r#"JT_MCP_CONFIG='/s/mcp.json' claude --model opus "$(<'/s/wa-ask/1.md')" --add-dir '/p/it'\''s'"#);
+    }
+
+    #[test]
+    fn powershell_line_has_no_bash_syntax() {
+        let l = ask_command(&plan(), true);
+        assert!(l.starts_with("$env:JT_MCP_CONFIG='/s/mcp.json'; claude --model opus 'Lee el archivo "), "{l}");
+        assert!(!l.contains("$(<") && !l.contains('"'), "{l}");
+        assert!(l.contains("--add-dir '/p/it''s'") && l.contains("--add-dir '/s/wa-ask'"), "{l}");
+    }
 
     #[test]
     fn strips_wrappers() {

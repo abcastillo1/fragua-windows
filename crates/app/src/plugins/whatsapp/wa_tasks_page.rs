@@ -87,7 +87,7 @@ impl WaTasksPage {
             actions = actions
                 .child(primary_button(("wa-t-resume", ix), "Continuar con Claude").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.terminal(&t1, line.clone(), "Claude · Tarea", cx))))
                 .child(button(("wa-t-diff", ix), "icons/git.svg", "Ver cambios").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.terminal(&t2, "git status --short && git --no-pager diff".into(), "Cambios", cx)
+                    this.terminal(&t2, "git status --short; git --no-pager diff".into(), "Cambios", cx)
                 })));
         }
         if matches!(t.status, Status::Detected | Status::Failed(_)) {
@@ -137,6 +137,9 @@ impl WaTasksPage {
             }, |d, e| d.child(div().text_size(px(12.5)).text_color(theme::rgb(theme::DELETED)).child(e)))
             .when(!t.changed.is_empty(), |d| {
                 d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{} archivo(s): {}", t.changed.len(), t.changed.iter().take(6).cloned().collect::<Vec<_>>().join(", "))))
+            })
+            .when_some(Some(wa_auto::sensitive(&t.changed)).filter(|v| !v.is_empty()), |d, risky| {
+                d.child(div().text_size(px(12.5)).text_color(theme::rgb(theme::DELETED)).child(format!("⚠ Tocó archivos que ejecutan código ({}): revisa el diff antes de compilar o correr nada.", risky.join(", "))))
             })
             .when_some(t.result.clone(), |d, result| {
                 d.child(

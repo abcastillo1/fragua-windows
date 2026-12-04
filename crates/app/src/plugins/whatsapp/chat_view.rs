@@ -835,7 +835,8 @@ impl ChatView {
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .occlude()
+                // Clicks mark the message; the wheel still scrolls the list underneath.
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .when(inside, |d| d.bg(gpui::Hsla { a: 0.14, ..theme::rgb(wa_ui::GREEN) }))
                 .hover(|s| s.bg(gpui::Hsla { a: 0.08, ..theme::rgb(wa_ui::GREEN) }))

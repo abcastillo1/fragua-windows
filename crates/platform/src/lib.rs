@@ -721,7 +721,7 @@ pub fn process_memory() -> Vec<(u32, String, u64)> {
                     c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
                     let ok = K32GetProcessMemoryInfo(h, &mut c, c.cb) != 0;
                     CloseHandle(h);
-                    ok.then(|| (pid, name, c.WorkingSetSize as u64))
+                    ok.then_some((pid, name, c.WorkingSetSize as u64))
                 }
             })
             .collect()

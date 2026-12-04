@@ -270,7 +270,7 @@ impl MachineView {
                 None => drives.push((d, p.bytes.unwrap_or(0), 1)),
             }
         }
-        drives.sort_by(|a, b| b.1.cmp(&a.1));
+        drives.sort_by_key(|d| std::cmp::Reverse(d.1));
         let text = drives.iter().map(|(d, b, n)| if d == "?" { format!("{n} sin carpeta conocida") } else { format!("{d} {} en {n}", human_size(*b)) }).collect::<Vec<_>>().join(" · ");
         let mut out = vec![self.toolbar(format!("{} programas · {text}", programs.len()), Some(Tab::Programs), cx).into_any_element()];
         let mut list = div().flex().flex_col().px(px(14.)).py(px(8.));

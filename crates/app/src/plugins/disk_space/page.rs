@@ -63,6 +63,9 @@ enum List {
     Explore,
 }
 
+/// (drive, free, total) and (kind, path, bytes) for the whole-machine opinion.
+pub(super) type ReportInputs = (Vec<(String, u64, u64)>, Vec<(String, String, u64)>);
+
 pub struct DiskSpacePage {
     pub focus: FocusHandle,
     places: Arc<Places>,
@@ -140,7 +143,7 @@ impl DiskSpacePage {
     }
 
     /// Drives and what the disk search found, for the whole-machine opinion.
-    pub(super) fn report_inputs(&self) -> (Vec<(String, u64, u64)>, Vec<(String, String, u64)>) {
+    pub(super) fn report_inputs(&self) -> ReportInputs {
         let drives = self.volumes.iter().map(|(p, f, t)| (p.display().to_string(), *f, *t)).collect();
         let findings = self.clean.iter().chain(self.review.iter()).map(|i| (i.kind.map_or("Carpeta", Kind::label).to_string(), i.entry.path.display().to_string(), i.entry.bytes)).collect();
         (drives, findings)
@@ -184,7 +187,7 @@ impl DiskSpacePage {
                     let list = if f.safety() == Safety::Regenerable { &mut self.clean } else { &mut self.review };
                     if !list.iter().any(|i| i.entry.path == f.entry.path) {
                         list.push(Item::new(f.entry, Some(f.kind)));
-                        list.sort_by(|a, b| b.entry.bytes.cmp(&a.entry.bytes));
+                        list.sort_by_key(|i| std::cmp::Reverse(i.entry.bytes));
                     }
                 }
             }
@@ -432,10 +435,11 @@ impl DiskSpacePage {
         );
         if let Some(how) = manual {
             col = col.child(div().pl(px(86.)).text_size(px(11.5)).text_color(theme::rgb(theme::MODIFIED)).child(how));
-        } else if which != List::Explore && item.armed {
-            if let Some(k) = item.kind {
-                col = col.child(div().pl(px(86.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{} Vuelve con: {}.", k.reason(), k.regenerate())));
-            }
+        } else if which != List::Explore
+            && item.armed
+            && let Some(k) = item.kind
+        {
+            col = col.child(div().pl(px(86.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{} Vuelve con: {}.", k.reason(), k.regenerate())));
         }
         if let Some(advice) = &item.advice {
             col = col.child(advice_block(advice));

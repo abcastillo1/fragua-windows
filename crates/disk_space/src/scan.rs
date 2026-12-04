@@ -169,7 +169,7 @@ pub fn children(dir: &Path, cancel: &AtomicBool, mut on_progress: impl FnMut(&[E
             break;
         }
         list.push(measure(&e.path(), cancel));
-        list.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        list.sort_by_key(|e| std::cmp::Reverse(e.bytes));
         on_progress(&list);
     }
     list

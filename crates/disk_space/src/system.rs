@@ -27,7 +27,7 @@ pub fn group_memory(procs: Vec<(u32, String, u64)>) -> Vec<ProgramMemory> {
         e.bytes += bytes;
     }
     let mut v: Vec<_> = by.into_values().collect();
-    v.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    v.sort_by_key(|p| std::cmp::Reverse(p.bytes));
     v
 }
 

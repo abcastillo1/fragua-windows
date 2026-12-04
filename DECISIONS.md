@@ -268,6 +268,18 @@ right-click renames or removes (logging it out; two clicks). An open chat keeps 
 was opened in. The first account keeps the original folder, so existing installs move nothing;
 others live in `whatsapp/accounts/<id>`. Claude's WhatsApp tools read the selected account.
 
+## D26 — Every WhatsApp task is a worktree with its own evidence folder
+Manual tasks (D22) work like the automatic ones (D24): a git worktree on a new `fragua/wa-…`
+branch, next to the repository (or under `~/.fragua/worktrees` on a project's server), listed in
+"Tareas de clientes" so its changes can be seen, continued or discarded. Inside it,
+`.fragua-tarea/` holds `TAREA.md`, the client's files, Claude's report and the evidence it
+leaves (`evidencia/`); the repository's `info/exclude` keeps it out of every commit. A project
+that isn't a git repository falls back to working in place. The unattended worker is stopped
+after 45 minutes (the classifier after 2), cannot edit `.claude/`, `.mcp.json`, `.git/`,
+`.github/` or `.vscode/` (`Edit(...)` deny rules, checked with a real run), and the task card
+warns when it changed files that run code (build and package scripts, CI), so the diff is read
+before anything is built or run. A task is queued once; one discarded while waiting never runs.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

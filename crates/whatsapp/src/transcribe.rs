@@ -133,7 +133,13 @@ pub fn transcribe(media: &Path, work_dir: &Path) -> Result<String, String> {
     let whisper = find_bin("whisper-cli").ok_or("whisper todavía no está listo (Fragua lo está instalando)")?;
     let model = find_model().ok_or("el modelo de whisper todavía se está descargando")?;
     std::fs::create_dir_all(work_dir).map_err(|e| e.to_string())?;
-    let wav = work_dir.join(format!("{}-{}.wav", std::process::id(), media.file_stem().and_then(|s| s.to_str()).unwrap_or("audio")));
+    // One whisper at a time (each uses up to 4 cores and ~500 MB), and a temp name no other
+    // transcription can share (two chats can have a voice note with the same id).
+    static ONE: Mutex<()> = Mutex::new(());
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let wav = work_dir.join(format!("{}-{n}-{}.wav", std::process::id(), media.file_stem().and_then(|s| s.to_str()).unwrap_or("audio")));
     let ext = media.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     if ext == "wav" && is_whisper_wav(media) {
         std::fs::copy(media, &wav).map_err(|e| e.to_string())?;

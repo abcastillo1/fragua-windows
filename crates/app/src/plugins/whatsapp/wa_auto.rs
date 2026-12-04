@@ -25,8 +25,55 @@ pub const SETTING: &str = "auto_tasks";
 /// Built-in tools the working Claude gets: read and edit, nothing that runs code.
 const WORK_TOOLS: &str = "Read,Grep,Glob,Edit,Write";
 const WORK_DENY: &str = "Bash,WebFetch,WebSearch";
-/// A remote run is stopped after this long.
-const REMOTE_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+/// A working Claude (local or on the server) is stopped after this long.
+const WORK_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+/// The classifier is stopped after this long (it normally answers in seconds).
+const CLASSIFY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Files a manipulated message could use to run code later (hooks, MCP servers, build and
+/// package scripts, CI): the working Claude can't touch the first group, and changes to any of
+/// them are flagged on the task card.
+const NO_WRITE: &[&str] = &[".claude/**", "**/.claude/**", ".mcp.json", ".git/**", ".github/**", ".vscode/**"];
+const SENSITIVE: &[&str] = &[".claude/", ".mcp.json", ".github/", ".vscode/", ".git", "package.json", "build.rs", "Makefile", "Dockerfile", ".sh", ".ps1", ".bat", ".cmd", "composer.json", "Cargo.toml", "pyproject.toml", "setup.py", "requirements"];
+
+/// Changed files that can run code (see [`SENSITIVE`]).
+pub fn sensitive(changed: &[String]) -> Vec<String> {
+    changed.iter().filter(|f| SENSITIVE.iter().any(|s| f.contains(s))).cloned().collect()
+}
+
+/// Run `cmd` (stdin from `input`), killing it after `timeout`: (success, stdout, stderr).
+fn run_deadline(cmd: &mut std::process::Command, input: Vec<u8>, timeout: Duration) -> Result<(bool, String, String), String> {
+    use std::io::Read;
+    let mut child = platform::new_process_group(cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, &input);
+        });
+    }
+    let reader = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).to_string()
+        })
+    };
+    let out = reader(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err = reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let start = Instant::now();
+    let ok = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break st.success();
+        }
+        if start.elapsed() > timeout {
+            platform::kill_tree(child.id());
+            let _ = child.wait();
+            return Err(format!("Claude no terminó en {} minutos; lo detuve", timeout.as_secs() / 60));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    Ok((ok, out.join().unwrap_or_default(), err.join().unwrap_or_default()))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Status {
@@ -237,22 +284,13 @@ fn scheduler() {
 /// `claude -p` with no tools, one turn: the classifier.
 fn ask_haiku(prompt: &str) -> Result<String, String> {
     let claude = crate::moli::claude_bin().ok_or("no encontré `claude`")?;
-    let mut child = platform::command(claude)
-        .args(["-p", "--model", "haiku", "--output-format", "text", "--max-turns", "1", "--strict-mcp-config", "--tools", ""])
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        std::io::Write::write_all(&mut stdin, prompt.as_bytes()).map_err(|e| e.to_string())?;
+    let mut cmd = platform::command(claude);
+    cmd.args(["-p", "--model", "haiku", "--output-format", "text", "--max-turns", "1", "--strict-mcp-config", "--tools", ""]).current_dir(std::env::temp_dir());
+    let (ok, out, err) = run_deadline(&mut cmd, prompt.as_bytes().to_vec(), CLASSIFY_TIMEOUT)?;
+    if !ok {
+        return Err(err.trim().to_string());
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(out)
 }
 
 fn detect(account: &str, chat: &str) -> Result<(), String> {
@@ -269,12 +307,13 @@ fn detect(account: &str, chat: &str) -> Result<(), String> {
         return Ok(());
     }
     // The classifier reads voice notes as text.
-    if new.iter().any(|m| m.kind == MsgKind::Voice) {
+    let is_voice = |k: MsgKind| matches!(k, MsgKind::Voice | MsgKind::Audio);
+    if new.iter().any(|m| is_voice(m.kind)) {
         if !whatsapp::transcribe::available() {
             let _ = whatsapp::transcribe::ensure();
         }
         let work = whatsapp::data_dir().join("tmp");
-        for m in new.iter_mut().filter(|m| m.kind == MsgKind::Voice && m.transcript.is_none()) {
+        for m in new.iter_mut().filter(|m| is_voice(m.kind) && m.transcript.is_none()) {
             let media = m.media.clone().filter(|p| p.is_file()).map(Ok).unwrap_or_else(|| wa.download_now(chat, &m.id));
             if let Ok(p) = media
                 && let Ok(t) = whatsapp::transcribe::transcribe(&p, &work)
@@ -287,13 +326,14 @@ fn detect(account: &str, chat: &str) -> Result<(), String> {
     let seen: Vec<_> = msgs.iter().filter(|m| m.ts <= cursor).cloned().collect();
     let before = seen[seen.len().saturating_sub(autotask::CONTEXT)..].to_vec();
     let chat_name = store.display_name(chat);
-    let answer = ask_haiku(&autotask::prompt(&chat_name, &project.name, &before, &new));
-    // Looked at, whatever the answer: the same messages aren't classified again.
+    // Claude unavailable (offline, not logged in, rate limit): the cursor stays, so these
+    // messages are looked at again with the next ones.
+    let answer = ask_haiku(&autotask::prompt(&chat_name, &project.name, &before, &new))?;
     with_book(|b| {
         b.cursors.insert(ck.clone(), newest);
         ((), true)
     });
-    let Some(v) = autotask::parse(&answer?, &new)? else { return Ok(()) };
+    let Some(v) = autotask::parse(&answer, &new)? else { return Ok(()) };
     let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let task = AutoTask {
         id: id.clone(),
@@ -329,13 +369,40 @@ fn detect(account: &str, chat: &str) -> Result<(), String> {
 // ---------------------------------------------------------------- work
 
 static WORKING: Mutex<()> = Mutex::new(());
+/// Tasks waiting for their turn or working: each one is queued once.
+static QUEUED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Work task `id` on a background thread (one task at a time).
+/// Work task `id` on a background thread (one task at a time). No-op if already queued.
 pub fn work_in_background(id: &str) {
     let id = id.to_string();
+    {
+        let mut q = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
+        if q.contains(&id) {
+            return;
+        }
+        q.push(id.clone());
+    }
     let _ = std::thread::Builder::new().name("wa-auto-work".into()).spawn(move || {
         let _turn = WORKING.lock().unwrap_or_else(|e| e.into_inner());
-        update(&id, |t| t.status = Status::Working);
+        // Discarded while it waited: nothing to do. Checked and marked in one step, so a
+        // discard can't slip in between (it refuses working tasks).
+        let still_there = with_book(|b| match b.tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) => {
+                t.status = Status::Working;
+                (true, true)
+            }
+            None => (false, false),
+        });
+        if still_there {
+            run_task(&id);
+        }
+        QUEUED.lock().unwrap_or_else(|e| e.into_inner()).retain(|q| *q != id);
+    });
+}
+
+fn run_task(id: &str) {
+    let id = id.to_string();
+    {
         match work(&id) {
             Ok(()) => {
                 if let Some(t) = get(&id) {
@@ -344,11 +411,13 @@ pub fn work_in_background(id: &str) {
                 }
             }
             Err(e) => {
-                update(&id, |t| t.status = Status::Failed(e.clone()));
-                crate::notify::notify(crate::notify::Source::WhatsApp, "La tarea automática falló", &id, &e);
+                if let Some(t) = get(&id) {
+                    update(&id, |t| t.status = Status::Failed(e.clone()));
+                    crate::notify::notify(crate::notify::Source::WhatsApp, "La tarea automática falló", &t.title, &e);
+                }
             }
         }
-    });
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -357,6 +426,33 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         return Err(format!("git {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Folder inside every task worktree with what the task is about and what came out of it:
+/// `TAREA.md`, the client's files (`archivos/`), Claude's report and any evidence. Ignored by git
+/// (the repository's `info/exclude`), so it never ends up in a commit.
+pub const EVIDENCE: &str = ".fragua-tarea";
+
+/// A new worktree on `branch` for a task: (repo top, worktree root, cwd inside it). Local, or on
+/// the project's server.
+pub fn make_worktree(project: &workspace_state::Project, id: &str, branch: &str) -> Result<(String, String, String), String> {
+    match &project.remote {
+        Some(remote) => remote_worktree(remote, id, branch),
+        None => local_worktree(project, id, branch),
+    }
+}
+
+/// [`EVIDENCE`] inside worktree `wt` (a path on the server for a remote project).
+pub fn evidence_dir(wt: &str, remote: bool) -> String {
+    if remote { format!("{}/{EVIDENCE}", wt.trim_end_matches('/')) } else { Path::new(wt).join(EVIDENCE).display().to_string() }
+}
+
+/// Add the task into the book (a "Tarea para Claude" the user started by hand).
+pub fn add(task: AutoTask) {
+    with_book(|b| {
+        b.tasks.push(task);
+        ((), true)
+    });
 }
 
 /// (repo top, worktree root, cwd inside it) for a local project.
@@ -371,6 +467,17 @@ fn local_worktree(project: &workspace_state::Project, id: &str, branch: &str) ->
     let name = top.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
     let wt = top.parent().unwrap_or(&top).join(".fragua-worktrees").join(format!("{name}-{id}"));
     git(&top, &["worktree", "add", "-q", "-b", branch, &wt.to_string_lossy(), "HEAD"])?;
+    // `info/exclude` lives in the main repository and applies to all its worktrees.
+    if let Ok(common) = git(&wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        let ex = Path::new(&common).join("info").join("exclude");
+        let have = std::fs::read_to_string(&ex).unwrap_or_default();
+        let line = format!("{EVIDENCE}/");
+        if !have.lines().any(|l| l.trim() == line) {
+            let _ = std::fs::create_dir_all(ex.parent().unwrap_or(Path::new(".")));
+            let sep = if have.is_empty() || have.ends_with('\n') { "" } else { "\n" };
+            let _ = std::fs::write(&ex, format!("{have}{sep}{line}\n"));
+        }
+    }
     let cwd = wt.join(prefix.trim_end_matches('/'));
     Ok((top.display().to_string(), wt.display().to_string(), cwd.display().to_string()))
 }
@@ -379,7 +486,7 @@ fn remote_worktree(remote: &workspace_state::RemoteRoot, id: &str, branch: &str)
     let q = ssh_remote::shell_quote;
     let conn = crate::remote_project::conn(&remote.server)?;
     let script = format!(
-        "cd {} && top=$(git rev-parse --show-toplevel) && rel=$(git rev-parse --show-prefix) && mkdir -p \"$HOME/.fragua/worktrees\" && wt=\"$HOME/.fragua/worktrees/{id}\" && git -C \"$top\" worktree add -q -b {} \"$wt\" HEAD >&2 && printf '%s\\n%s\\n%s\\n' \"$top\" \"$wt\" \"$rel\"",
+        "cd {} && top=$(git rev-parse --show-toplevel) && rel=$(git rev-parse --show-prefix) && mkdir -p \"$HOME/.fragua/worktrees\" && wt=\"$HOME/.fragua/worktrees/{id}\" && git -C \"$top\" worktree add -q -b {} \"$wt\" HEAD >&2 && ex=\"$(git -C \"$wt\" rev-parse --path-format=absolute --git-common-dir)/info/exclude\" && mkdir -p \"$(dirname \"$ex\")\" && {{ grep -qxF '{EVIDENCE}/' \"$ex\" 2>/dev/null || echo '{EVIDENCE}/' >> \"$ex\"; }} && printf '%s\\n%s\\n%s\\n' \"$top\" \"$wt\" \"$rel\"",
         q(&remote.path),
         q(branch)
     );
@@ -398,7 +505,7 @@ fn dir_for(id: &str) -> PathBuf {
 }
 
 const INSTRUCTIONS: &str = "## Cómo trabajarla (modo automático)\n\
-Trabajas SOLO, sin nadie mirando, en una rama aparte creada para esta tarea; tu carpeta de trabajo es una copia (git worktree) del proyecto, así que no tocas el trabajo del programador. Solo tienes herramientas para leer y editar archivos: no puedes ejecutar comandos.\n\
+Trabajas SOLO, sin nadie mirando, en una rama aparte creada para esta tarea; tu carpeta de trabajo es una copia (git worktree) del proyecto, así que no tocas el trabajo del programador. La carpeta `.fragua-tarea/` (ignorada por git) es de la tarea: ahí están el pedido y los archivos del cliente; si dejas notas o evidencia, ponlas en `.fragua-tarea/evidencia/`. Solo tienes herramientas para leer y editar archivos: no puedes ejecutar comandos.\n\
 1. Lee TODO: cada mensaje y cada imagen o documento (ábrelos con Read). Las capturas suelen mostrar el error o cómo debe quedar.\n\
 2. Investiga el proyecto (código, README, CLAUDE.md, docs) para ubicar dónde va el cambio.\n\
 3. Implementa el cambio completo siguiendo la arquitectura y el estilo del proyecto. Si algo es ambiguo, elige la opción más conservadora y anótalo; si es imposible sin más información, no inventes: explica qué falta.\n\
@@ -424,10 +531,7 @@ fn work(id: &str) -> Result<(), String> {
     let branch = t.branch.clone().unwrap_or_else(|| autotask::branch_name(id, &t.title));
     let (repo, wt, cwd) = match (&t.repo, &t.worktree, &t.cwd) {
         (Some(r), Some(w), Some(c)) => (r.clone(), w.clone(), c.clone()),
-        _ => match &project.remote {
-            Some(remote) => remote_worktree(remote, id, &branch)?,
-            None => local_worktree(&project, id, &branch)?,
-        },
+        _ => make_worktree(&project, id, &branch)?,
     };
     update(id, |t| {
         t.branch = Some(branch.clone());
@@ -435,34 +539,34 @@ fn work(id: &str) -> Result<(), String> {
         t.worktree = Some(wt.clone());
         t.cwd = Some(cwd.clone());
     });
-    // Task folder next to the worktree.
-    let g = crate::wa_task::gather(WhatsApp::of(&t.account), &t.chat, &t.start, &t.end, &dir_for(id).join("tarea"))?;
-    let placed = crate::wa_task::place(&g, &project, "auto")?;
+    // The task's folder lives inside the worktree (gathered here first, then copied/uploaded).
+    let g = crate::wa_task::gather(WhatsApp::of(&t.account), &t.chat, &t.start, &t.end, &dir_for(id).join(id))?;
+    let evidence = evidence_dir(&wt, project.remote.is_some());
+    let placed = crate::wa_task::place_in(&g, &project, &evidence)?;
     let instructions = format!("Proyecto: **{}** · rama `{branch}`\n\nResumen del pedido: {}\n\n{INSTRUCTIONS}", project.name, t.summary);
     let doc = crate::wa_task::document(&g, &placed, &instructions);
     let doc_path = crate::wa_task::write_doc(&g, &placed, &project, &doc)?;
-    let args = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config", "--tools", WORK_TOOLS, "--disallowedTools", WORK_DENY, "--max-turns", "80", "--add-dir"];
+    let mut deny = vec![WORK_DENY.to_string()];
+    // `Edit(path)` rules cover every file-editing tool (Write included).
+    deny.extend(NO_WRITE.iter().map(|p| format!("Edit({p})")));
+    let deny = deny.join(",");
+    let args = ["-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config", "--tools", WORK_TOOLS, "--disallowedTools", &deny, "--max-turns", "80", "--add-dir"];
     let stdout = match &project.remote {
         None => {
             let claude = crate::moli::claude_bin().ok_or("no encontré `claude`")?;
-            let out = platform::command(claude)
-                .args(args)
-                .arg(&placed.dir)
-                .current_dir(&cwd)
-                .stdin(std::fs::File::open(&doc_path).map_err(|e| e.to_string())?)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| e.to_string())?;
-            if out.stdout.is_empty() {
-                return Err(format!("claude: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            let mut cmd = platform::command(claude);
+            cmd.args(args).arg(&placed.dir).current_dir(&cwd);
+            let input = std::fs::read(&doc_path).map_err(|e| e.to_string())?;
+            let (_, out, err) = run_deadline(&mut cmd, input, WORK_TIMEOUT)?;
+            if out.trim().is_empty() {
+                return Err(format!("claude: {}", err.trim()));
             }
-            String::from_utf8_lossy(&out.stdout).to_string()
+            out
         }
         Some(remote) => {
             let q = ssh_remote::shell_quote;
             let line = format!("cd {} && claude {} {} < {}", q(&cwd), args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" "), q(&placed.dir), q(&doc_path.to_string_lossy()));
-            let out = ssh_remote::exec(&remote.server, &format!("bash -lc {}", q(&line)), REMOTE_TIMEOUT).map_err(|e| e.to_string())?;
+            let out = ssh_remote::exec(&remote.server, &format!("bash -lc {}", q(&line)), WORK_TIMEOUT).map_err(|e| e.to_string())?;
             if out.code.is_none() {
                 return Err("Claude tardó demasiado en el servidor".into());
             }
@@ -476,6 +580,7 @@ fn work(id: &str) -> Result<(), String> {
     let r: ClaudeJson = serde_json::from_str(json.trim()).map_err(|_| format!("respuesta inesperada de claude: {}", stdout.chars().take(200).collect::<String>()))?;
     let changed = changed_files(&project, &wt).unwrap_or_default();
     let _ = std::fs::write(dir_for(id).join("RESULTADO.md"), &r.result);
+    let _ = crate::wa_task::write_file(&project, &format!("{evidence}/RESULTADO.md"), r.result.as_bytes());
     update(id, |t| {
         t.session = Some(r.session_id.clone()).filter(|s| !s.is_empty());
         t.result = Some(r.result.clone());
@@ -495,8 +600,11 @@ fn changed_files(project: &workspace_state::Project, wt: &str) -> Result<Vec<Str
 
 // ---------------------------------------------------------------- user actions
 
-/// Retry a detected or failed task.
+/// Retry a failed task.
 pub fn retry(id: &str) {
+    if QUEUED.lock().map(|q| q.iter().any(|x| x == id)).unwrap_or(false) {
+        return;
+    }
     update(id, |t| t.status = Status::Detected);
     work_in_background(id);
 }
@@ -508,6 +616,7 @@ pub fn discard(id: &str) -> Result<(), String> {
     if t.status == Status::Working {
         return Err("está trabajando; espera a que termine".into());
     }
+    // Queued but not started: taking it off the book is enough (the worker skips it).
     if let (Some(repo), Some(wt), Some(branch)) = (&t.repo, &t.worktree, &t.branch)
         && branch.starts_with("fragua/wa-")
     {

@@ -69,12 +69,13 @@ static SELECTED: Mutex<Option<String>> = Mutex::new(None);
 
 /// The account the WhatsApp tab shows.
 pub fn selected() -> String {
+    if let Some(id) = SELECTED.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return id;
+    }
+    // Same lock order as the writers (LOCK, then SELECTED): no deadlock with `select`.
+    let _l = LOCK.lock();
     let mut g = SELECTED.lock().unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(|| {
-        let _l = LOCK.lock();
-        load().selected
-    })
-    .clone()
+    g.get_or_insert_with(|| load().selected).clone()
 }
 
 pub fn select(id: &str) {
