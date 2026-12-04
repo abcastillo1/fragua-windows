@@ -10,10 +10,10 @@ Encuentra lo que llena el disco y te ayuda a liberar espacio sin perder nada imp
 
 - **Se puede borrar**: carpetas que vuelven solas — compilaciones (`target`, `build`, `bin/obj`, `.next`), `node_modules` y cachés de pip, npm, Yarn, Gradle, Maven, NuGet, Cargo y temporales. Se borran de verdad (no ocupan la Papelera) y se recrean con el próximo build o install.
 - **Revisar**: cosas que pueden tener datos tuyos (emuladores de Android, `.cache`). Van a la Papelera.
-- **Explorar**: lo que más ocupa dentro de cualquier carpeta, empezando por tu carpeta de usuario.
+- **Explorar**: lo que más ocupa dentro de cualquier unidad o carpeta.
 - **Preguntar a Claude**: para una carpeta que no conoces, Claude dice qué es, si conviene borrarla y cómo vuelve. Solo recibe nombres, tamaños y fechas; nunca el contenido de los archivos.
 
-Busca en las carpetas de tus proyectos de Fragua y en tu carpeta de usuario. Nunca borra la raíz de una unidad, tu carpeta de usuario, Documentos, Descargas, Escritorio ni carpetas del sistema. Nada se borra sin que lo confirmes."#;
+Ve todo el equipo: cada unidad con su espacio libre y usado; toca una para ver qué carpetas ocupan más. La búsqueda recorre todas las unidades (sin entrar en Windows, Archivos de programa ni carpetas del sistema). Nunca borra la raíz de una unidad, tu carpeta de usuario, Documentos, Descargas, Escritorio ni carpetas del sistema. Nada se borra sin que lo confirmes."#;
 
 use super::{Manifest, builtin};
 

@@ -135,10 +135,17 @@ pub fn classify_dir(path: &Path) -> Option<Kind> {
     }
 }
 
-/// Folders that are never walked into when looking for regenerable folders: version control,
-/// and the OS's own trees.
+/// Folders never walked into when looking for regenerable folders: version control, the OS's
+/// own trees, other mounted volumes (macOS `/Volumes`) and per-user app data (its caches are
+/// found by location, [`Places::known_caches`]).
 pub fn skip_walk(name: &str) -> bool {
-    matches!(name, ".git" | ".hg" | ".svn" | "$RECYCLE.BIN" | "System Volume Information" | "Windows" | "Program Files" | "Program Files (x86)" | "ProgramData" | "Library" | "AppData")
+    matches!(
+        name,
+        ".git" | ".hg" | ".svn"
+            | "$RECYCLE.BIN" | "$Recycle.Bin" | "System Volume Information" | "Windows" | "Windows.old" | "$WinREAgent" | "Recovery" | "PerfLogs"
+            | "Program Files" | "Program Files (x86)" | "ProgramData" | "AppData"
+            | "Library" | "System" | "private" | "dev" | "proc" | "sys" | "Volumes"
+    )
 }
 
 /// Where the well-known caches live for this user.

@@ -21,10 +21,9 @@ use crate::theme;
 
 /// Rows under this size are counted but not listed (hundreds of tiny `__pycache__`).
 const MIN_LISTED: u64 = 1024 * 1024;
-/// How deep the search goes under each project folder.
-const PROJECT_DEPTH: usize = 5;
-/// How deep it goes under the home folder (the caches there are found by location instead).
-const HOME_DEPTH: usize = 3;
+/// How deep the search goes from each drive root (`D:/work/client/app/desktop/src-tauri/target`
+/// is 6 levels down). System folders are skipped and a recognised folder is not walked into.
+const DRIVE_DEPTH: usize = 10;
 
 enum Msg {
     Found(Finding),
@@ -65,7 +64,6 @@ enum List {
 
 pub struct DiskSpacePage {
     pub focus: FocusHandle,
-    roots: Vec<PathBuf>,
     places: Arc<Places>,
     tx: UnboundedSender<Msg>,
     cancel: Arc<AtomicBool>,
@@ -76,7 +74,9 @@ pub struct DiskSpacePage {
     small: (usize, u64),
     scanning: bool,
     scanned: bool,
-    explore_path: PathBuf,
+    /// Folder shown in Explorar; `None` until a drive (or the home folder) is picked, so opening
+    /// the tab reads nothing from disk.
+    explore_path: Option<PathBuf>,
     explore: Vec<Item>,
     exploring: bool,
     freed: u64,
@@ -90,8 +90,7 @@ impl Drop for DiskSpacePage {
 }
 
 impl DiskSpacePage {
-    /// `roots`: the folders of the user's projects (searched for build output).
-    pub fn new(roots: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = unbounded::<Msg>();
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.next().await {
@@ -102,10 +101,8 @@ impl DiskSpacePage {
         })
         .detach();
         let places = Arc::new(Places::current());
-        let home = places.home.clone();
         let mut page = DiskSpacePage {
             focus: cx.focus_handle(),
-            roots,
             places,
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -115,14 +112,13 @@ impl DiskSpacePage {
             small: (0, 0),
             scanning: false,
             scanned: false,
-            explore_path: home.clone(),
+            explore_path: None,
             explore: Vec::new(),
             exploring: false,
             freed: 0,
             message: None,
         };
         page.refresh_volumes();
-        page.explore_to(home, cx);
         page
     }
 
@@ -149,7 +145,7 @@ impl DiskSpacePage {
                 self.scanned = true;
             }
             Msg::Children(path, entries, done) => {
-                if path == self.explore_path {
+                if self.explore_path.as_ref() == Some(&path) {
                     let old = std::mem::take(&mut self.explore);
                     self.explore = entries
                         .into_iter()
@@ -214,20 +210,15 @@ impl DiskSpacePage {
         self.review.clear();
         self.small = (0, 0);
         self.message = None;
-        let (tx, cancel, places, roots) = (self.tx.clone(), self.cancel.clone(), self.places.clone(), self.roots.clone());
+        let drives: Vec<PathBuf> = self.volumes.iter().map(|(p, _, _)| p.clone()).collect();
+        let (tx, cancel, places) = (self.tx.clone(), self.cancel.clone(), self.places.clone());
         std::thread::spawn(move || {
+            // Caches first: they sit in skipped folders (AppData, Library) and are the quick wins.
             scan::find_caches(&places, &cancel, |f| {
                 let _ = tx.unbounded_send(Msg::Found(f));
             });
-            scan::find_in_projects(&roots, PROJECT_DEPTH, &cancel, |f| {
+            scan::find_in_projects(&drives, DRIVE_DEPTH, &cancel, |f| {
                 let _ = tx.unbounded_send(Msg::Found(f));
-            });
-            // The home folder last: project folders inside it were already searched deeper.
-            let home = places.home.clone();
-            scan::find_in_projects(&[home], HOME_DEPTH, &cancel, |f| {
-                if !roots.iter().any(|r| f.entry.path.starts_with(r)) {
-                    let _ = tx.unbounded_send(Msg::Found(f));
-                }
             });
             let _ = tx.unbounded_send(Msg::ScanDone);
         });
@@ -235,7 +226,7 @@ impl DiskSpacePage {
     }
 
     fn explore_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.explore_path = path.clone();
+        self.explore_path = Some(path.clone());
         self.explore.clear();
         self.exploring = true;
         let (tx, cancel) = (self.tx.clone(), self.cancel.clone());
@@ -294,21 +285,28 @@ impl DiskSpacePage {
         cx.notify();
     }
 
-    fn volumes_bar(&self) -> gpui::Div {
+    /// One card per drive; clicking it explores the drive.
+    fn volumes_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut row = div().flex().flex_wrap().gap(px(10.));
-        for (path, free, total) in &self.volumes {
+        for (ix, (path, free, total)) in self.volumes.iter().enumerate() {
+            let selected = self.explore_path.as_ref().is_some_and(|p| p.starts_with(path));
+            let root = path.clone();
             let used = 1.0 - *free as f32 / (*total).max(1) as f32;
             let low = (*free as f64) < 0.1 * *total as f64;
             row = row.child(
                 div()
+                    .id(("drive", ix))
                     .flex()
                     .flex_col()
                     .gap(px(6.))
                     .w(px(220.))
                     .p(px(10.))
                     .rounded(px(8.))
+                    .cursor_pointer()
                     .border_1()
-                    .border_color(theme::rgb(theme::BORDER))
+                    .border_color(theme::rgb(if selected { theme::INFO } else { theme::BORDER }))
+                    .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.explore_to(root.clone(), cx)))
                     .child(
                         div()
                             .flex()
@@ -317,7 +315,8 @@ impl DiskSpacePage {
                             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child(path.display().to_string()))
                             .child(div().text_color(theme::rgb(if low { theme::DELETED } else { theme::TEXT_MUTED })).child(format!("{} libres", human_size(*free)))),
                     )
-                    .child(div().h(px(6.)).w_full().rounded(px(3.)).bg(theme::rgb(theme::HOVER)).child(div().h_full().w(gpui::relative(used)).rounded(px(3.)).bg(theme::rgb(if low { theme::DELETED } else { theme::INFO })))),
+                    .child(div().h(px(6.)).w_full().rounded(px(3.)).bg(theme::rgb(theme::HOVER)).child(div().h_full().w(gpui::relative(used)).rounded(px(3.)).bg(theme::rgb(if low { theme::DELETED } else { theme::INFO }))))
+                    .child(div().text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child(format!("{} usados de {}", human_size(total - free), human_size(*total)))),
             );
         }
         row
@@ -430,7 +429,7 @@ impl Render for DiskSpacePage {
         } else if self.scanned {
             format!("{} se pueden borrar · {} para revisar", human_size(clean_total), human_size(review_total))
         } else {
-            "Busca compilaciones, dependencias y cachés en tus proyectos y tu carpeta de usuario.".into()
+            "Toca una unidad para ver qué ocupa, o busca compilaciones, dependencias y cachés en todo el equipo.".into()
         };
         let header = div()
             .flex()
@@ -440,7 +439,7 @@ impl Render for DiskSpacePage {
             .py(px(16.))
             .border_b_1()
             .border_color(theme::rgb(theme::BORDER))
-            .child(self.volumes_bar())
+            .child(self.volumes_bar(cx))
             .child(
                 div()
                     .flex()
@@ -459,12 +458,21 @@ impl Render for DiskSpacePage {
                 .child(self.section(List::Clean, format!("SE PUEDE BORRAR · VUELVE SOLO · {}{small}", human_size(clean_total)), "Nada por ahora.", cx))
                 .child(self.section(List::Review, format!("REVISAR · VA A LA PAPELERA · {}", human_size(review_total)), "Nada por ahora.", cx));
         }
-        let parent = self.explore_path.parent().map(Path::to_path_buf);
-        let explore_title = format!("EXPLORAR · {}{}", self.explore_path.display(), if self.exploring { " · midiendo…" } else { "" });
-        if let Some(p) = parent {
-            body = body.child(div().px(px(10.)).pt(px(14.)).child(button("disk-up", "icons/chevron-up.svg", "Subir").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.explore_to(p.clone(), cx)))));
-        }
-        body = body.child(self.section(List::Explore, explore_title, "Carpeta vacía.", cx));
+        let home = self.places.home.clone();
+        let parent = self.explore_path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        body = body.child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .px(px(10.))
+                .pt(px(14.))
+                .when_some(parent, |d, p| d.child(button("disk-up", "icons/chevron-up.svg", "Subir").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.explore_to(p.clone(), cx)))))
+                .child(button("disk-home", "icons/folder.svg", "Mi carpeta de usuario").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.explore_to(home.clone(), cx)))),
+        );
+        body = match self.explore_path.clone() {
+            Some(path) => body.child(self.section(List::Explore, format!("EXPLORAR · {}{}", path.display(), if self.exploring { " · midiendo…" } else { "" }), "Carpeta vacía.", cx)),
+            None => body.child(div().px(px(10.)).pt(px(10.)).text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Toca una unidad arriba para ver qué carpetas ocupan más espacio.")),
+        };
         div().id("disk-page").track_focus(&self.focus).size_full().flex().flex_col().bg(theme::rgb(theme::APP_BG)).child(header).child(div().id("disk-body").flex_1().min_h_0().overflow_y_scroll().child(body))
     }
 }

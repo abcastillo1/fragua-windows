@@ -108,7 +108,8 @@ The "Espacio en disco" plugin finds what can go with fixed rules in `crates/disk
 build output recognised by name *and* a project marker next to it (`target` + `Cargo.toml` or
 `CACHEDIR.TAG`, `node_modules` + `package.json`, `build` + Gradle files, `bin`/`obj` + a
 `.csproj`, …) and package caches at their known locations (pip, npm, Yarn, Gradle, Maven,
-NuGet, Cargo, the temp folder). A rule match is certain and instant; an LLM guess is neither,
+NuGet, Cargo, the temp folder). The search covers every drive, skipping OS folders, so the
+view is the whole machine, not only the projects open in Fragua. A rule match is certain and instant; an LLM guess is neither,
 so Claude is only asked on demand, per folder, and only sees metadata (path, sizes, file counts,
 dates, extensions) through `claude -p --max-turns 1 --strict-mcp-config`: no tools, no file
 contents. Regenerable folders are deleted for good (moved to the Trash they would free nothing

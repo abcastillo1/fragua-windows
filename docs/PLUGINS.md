@@ -77,12 +77,13 @@ minutes; launcher keywords `meet`, `agenda`, `mail`; tab ⌘⇧P › "Google: Ag
 
 ### Espacio en disco
 
-View › Espacio en disco or ⌘⇧P › "Disco: Espacio en disco". Free space per drive; **Buscar
-qué borrar** lists build output and dependency folders under the projects' folders (5 levels)
-and the home folder (3 levels), plus the package caches at their usual places. **Se puede
+View › Espacio en disco or ⌘⇧P › "Disco: Espacio en disco". One card per drive (free, used,
+total); clicking one explores it. Opening the tab reads nothing from disk. **Buscar qué
+borrar** walks every drive (10 levels, skipping OS folders, `AppData`, `Library` and other
+mounts) for build output and dependency folders, plus the package caches at their usual places. **Se puede
 borrar** rows are deleted for good on a second click (they come back with the next build or
 install); **Revisar** rows (Android emulators, `~/.cache`) go to the Trash. **Explorar** shows
-the biggest entries of any folder, starting at the home folder. **Preguntar a Claude** sends the
+the biggest entries of any drive or folder. **Preguntar a Claude** sends the
 folder's metadata (no file contents) to `claude -p` and shows what it is, whether to delete it
 and how it comes back. See D20. `cargo run -p disk_space --example report -- <folders>` prints
 the same list without the app.
