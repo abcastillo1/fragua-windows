@@ -1040,9 +1040,17 @@ async fn after_connect(shared: &Arc<Shared>, client: &Arc<Client>) {
 /// older versions brought back (a history sync or archive update after the deletion) go away.
 async fn replay_deleted_chats(shared: &Arc<Shared>, client: &Arc<Client>) {
     const KEY: &str = "deleted_chats_replayed";
+    const TRIED: &str = "deleted_chats_replay_at";
     if shared.store.meta(KEY).is_some() {
         return;
     }
+    // At most once a day: when the server's snapshot doesn't validate it fails the same way
+    // every time, and asking repeatedly can get the client rate-limited.
+    let last: i64 = shared.store.meta(TRIED).and_then(|v| v.parse().ok()).unwrap_or(0);
+    if crate::store::now() - last < 24 * 3600 {
+        return;
+    }
+    shared.store.set_meta(TRIED, &crate::store::now().to_string());
     // The outcome is kept in `meta` (there is no log file) to tell why chats didn't go away.
     shared.store.set_meta("deleted_chats_replay_status", "running");
     match client.resync_app_state_collection(whatsapp_rust::WAPatchName::RegularHigh).await {
