@@ -254,6 +254,8 @@ pub struct ChatView {
     items: Vec<Item>,
     sigs: Vec<u64>,
     list: ListState,
+    /// Dragging the scrollbar thumb: pointer offset from the thumb's top.
+    sb_drag: Option<Pixels>,
     oldest: Option<i64>,
     has_more: bool,
     composer: Entity<TextArea>,
@@ -398,6 +400,7 @@ impl ChatView {
             items: Vec::new(),
             sigs: Vec::new(),
             list,
+            sb_drag: None,
             oldest: None,
             has_more: true,
             composer,
@@ -3283,6 +3286,87 @@ impl ChatView {
         Some(gpui::deferred(gpui::anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }
 
+    /// Scrollbar of the message list along the right edge: shows where you are in the chat;
+    /// click or drag the thumb to move (the wheel keeps working as before).
+    fn scrollbar(&self, cx: &mut Context<Self>) -> gpui::Canvas<gpui::Bounds<Pixels>> {
+        let handle = self.list.clone();
+        let view = cx.entity();
+        let dragging = self.sb_drag.is_some();
+        gpui::canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, _| {
+                let th = bounds.size.height;
+                let (vp, max, off) = (handle.viewport_bounds().size.height, handle.max_offset_for_scrollbar().height, -handle.scroll_px_offset_for_scrollbar().y);
+                if max <= px(0.) || th <= px(0.) {
+                    return;
+                }
+                let thumb_h = (th * (vp / (max + vp).max(px(1.)))).max(px(28.)).min(th);
+                let y = bounds.origin.y + (th - thumb_h) * (off / max).clamp(0., 1.);
+                let thumb = gpui::Bounds::new(gpui::point(bounds.origin.x + px(3.), y), gpui::size(px(6.), thumb_h));
+                let alpha = if dragging || bounds.contains(&window.mouse_position()) { 0.6 } else { 0.3 };
+                window.paint_quad(gpui::PaintQuad { corner_radii: gpui::Corners::all(px(3.)), ..gpui::fill(thumb, theme::rgb(theme::TEXT_FAINT).opacity(alpha)) });
+                // The thumb's top follows the pointer.
+                let scroll_to = move |handle: &ListState, y: Pixels, grab: Pixels| {
+                    let room = (th - thumb_h).max(px(1.));
+                    let frac = ((y - grab - bounds.origin.y) / room).clamp(0., 1.);
+                    handle.set_offset_from_scrollbar(gpui::point(px(0.), -(max * frac)));
+                };
+                window.on_mouse_event({
+                    let (view, handle) = (view.clone(), handle.clone());
+                    move |e: &MouseDownEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Bubble || e.button != MouseButton::Left || !bounds.contains(&e.position) {
+                            return;
+                        }
+                        let grab = if thumb.contains(&e.position) { e.position.y - thumb.origin.y } else { thumb_h / 2. };
+                        handle.scrollbar_drag_started();
+                        scroll_to(&handle, e.position.y, grab);
+                        view.update(cx, |v, cx| {
+                            v.sb_drag = Some(grab);
+                            cx.notify();
+                        });
+                    }
+                });
+                window.on_mouse_event({
+                    let (view, handle) = (view.clone(), handle.clone());
+                    move |e: &gpui::MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Bubble {
+                            return;
+                        }
+                        let Some(grab) = view.read(cx).sb_drag else {
+                            // Hover makes the thumb stronger.
+                            if bounds.contains(&e.position) {
+                                view.update(cx, |_, cx| cx.notify());
+                            }
+                            return;
+                        };
+                        if e.pressed_button == Some(MouseButton::Left) {
+                            scroll_to(&handle, e.position.y, grab);
+                            view.update(cx, |_, cx| cx.notify());
+                        } else {
+                            handle.scrollbar_drag_ended();
+                            view.update(cx, |v, cx| {
+                                v.sb_drag = None;
+                                cx.notify();
+                            });
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let view = view.clone();
+                    move |_: &gpui::MouseUpEvent, _, _, cx| {
+                        if view.read(cx).sb_drag.is_some() {
+                            handle.scrollbar_drag_ended();
+                            view.update(cx, |v, cx| {
+                                v.sb_drag = None;
+                                cx.notify();
+                            });
+                        }
+                    }
+                });
+            },
+        )
+    }
+
     /// Second step of "Eliminar…": for everyone (my messages, like WhatsApp within ~2 days)
     /// or only for me.
     fn render_delete_menu(&self, position: Point<Pixels>, m: Rc<ChatMessage>, cx: &mut Context<Self>) -> AnyElement {
@@ -4065,6 +4149,7 @@ impl Render for ChatView {
                     .child(wa_ui::wallpaper_layer())
                     // Room under the last message for the floating composer.
                     .child(messages.pb(px(self.composer_h.get() + 6.)))
+                    .child(self.scrollbar(cx).absolute().top_0().right_0().bottom(px(self.composer_h.get() + 6.)).w(px(12.)))
                     .child({
                         let composer_h = self.composer_h.clone();
                         div()

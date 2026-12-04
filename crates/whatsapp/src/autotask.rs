@@ -42,12 +42,18 @@ fn describe(m: &ChatMessage) -> String {
     if body.chars().count() > 600 {
         body = body.chars().take(600).collect::<String>() + "…";
     }
+    if let Some(q) = &m.quoted {
+        let qwho = q.sender_name.trim_start_matches('~');
+        let target = if qwho.is_empty() { q.id.clone() } else { format!("{} de {qwho}", q.id) };
+        body = format!("(respondiendo a {target}: {}) {body}", crate::task::quoted_preview(q));
+    }
     format!("{} | {who}: {body}", m.id)
 }
 
-/// The prompt for the headless Claude that decides. `before`: context already seen; `new`:
+/// The prompt for the headless Claude that decides. `before`: context already seen; `threads`:
+/// older conversations the new messages reply to ([`crate::task::quoted_threads`]); `new`:
 /// what arrived since the last check (the task, if any, must be inside it).
-pub fn prompt(chat_name: &str, project: &str, before: &[ChatMessage], new: &[ChatMessage]) -> String {
+pub fn prompt(chat_name: &str, project: &str, before: &[ChatMessage], threads: &[ChatMessage], new: &[ChatMessage]) -> String {
     let mut p = format!(
         "Eres el filtro de pedidos de desarrollo de un programador. Lee mensajes de WhatsApp de su cliente \"{chat_name}\" (proyecto \"{project}\") y decide si en los MENSAJES NUEVOS el cliente pide un cambio, arreglo o funcionalidad concreta para el software.\n\
          No es tarea: saludos, agradecimientos, preguntas de estado (\"¿cómo vas?\"), pagos, reuniones, charla, confirmaciones, o algo que ya se está conversando sin pedido nuevo.\n\
@@ -56,6 +62,14 @@ pub fn prompt(chat_name: &str, project: &str, before: &[ChatMessage], new: &[Cha
          {{\"tarea\": true|false, \"inicio\": \"<id>\", \"fin\": \"<id>\", \"titulo\": \"<máx 60 caracteres, imperativo>\", \"resumen\": \"<2-3 frases con lo que hay que hacer>\"}}\n\
          Formato de cada línea: <id> | <quién>: <mensaje>. \"Yo\" es el programador.\n"
     );
+    let threads: Vec<&ChatMessage> = threads.iter().filter(|t| !before.iter().any(|b| b.id == t.id)).collect();
+    if !threads.is_empty() {
+        p.push_str("\nCONVERSACIONES ANTERIORES A LAS QUE RESPONDEN LOS MENSAJES NUEVOS (contexto; el pedido puede referirse a todo ese intercambio):\n");
+        for m in threads {
+            p.push_str(&describe(m));
+            p.push('\n');
+        }
+    }
     if !before.is_empty() {
         p.push_str("\nCONTEXTO (ya visto, no forma parte de la tarea):\n");
         for m in before {
@@ -188,10 +202,15 @@ mod tests {
     fn prompt_lists_ids_voice_and_pictures() {
         let mut v = msg("v1", 2, false, MsgKind::Voice, "");
         v.transcript = Some("pon el logo más grande".into());
-        let p = prompt("Ana", "Tienda", &[msg("old", 1, true, MsgKind::Text, "hola")], &[v, msg("i1", 3, false, MsgKind::Image, "así")]);
+        let p = prompt("Ana", "Tienda", &[msg("old", 1, true, MsgKind::Text, "hola")], &[], &[v, msg("i1", 3, false, MsgKind::Image, "así")]);
         assert!(p.contains("CONTEXTO"));
         assert!(p.contains("v1 | Ana: [nota de voz] \"pon el logo más grande\""), "{p}");
         assert!(p.contains("i1 | Ana: [foto] así"), "{p}");
+        let mut r = msg("r1", 4, false, MsgKind::Text, "no funciona");
+        r.quoted = Some(crate::model::Quoted { id: "q9".into(), sender_name: "Yo".into(), text: "listo, ya subí el cambio".into(), kind: MsgKind::Text });
+        let p = prompt("Ana", "Tienda", &[], &[msg("q9", 0, true, MsgKind::Text, "listo, ya subí el cambio")], &[r]);
+        assert!(p.contains("CONVERSACIONES ANTERIORES"), "{p}");
+        assert!(p.contains("r1 | Ana: (respondiendo a q9 de Yo: \"listo, ya subí el cambio\") no funciona"), "{p}");
     }
 
     #[test]

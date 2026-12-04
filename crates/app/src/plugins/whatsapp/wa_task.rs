@@ -36,6 +36,17 @@ pub fn messages(wa: &WhatsApp, jid: &str, a: &str, b: &str) -> Result<Vec<ChatMe
     task::range(&all, a, b).ok_or_else(|| "No pude armar el rango de mensajes.".into())
 }
 
+/// The older conversations the replies in `msgs` point to ([`task::quoted_threads`]).
+pub fn quoted_threads(wa: &WhatsApp, jid: &str, msgs: &[ChatMessage]) -> Vec<ChatMessage> {
+    let store = wa.store();
+    let Some(oldest) = task::quoted_outside(msgs).iter().filter_map(|id| store.message(jid, id)).map(|m| m.ts).min() else {
+        return Vec::new();
+    };
+    // From a while before the oldest quoted message, so the ones before it are there too.
+    let history = store.messages_from(jid, oldest - 6 * 3600);
+    task::quoted_threads(&history, msgs)
+}
+
 /// A task's messages gathered into a local folder.
 pub struct Gathered {
     /// Local folder (holds `archivos/` and, once written, `TAREA.md`).
@@ -45,6 +56,8 @@ pub struct Gathered {
     pub chat_name: String,
     /// One Markdown line per message.
     pub lines: Vec<String>,
+    /// Older messages (before the range) the client replied to, one Markdown line each.
+    pub cited: Vec<String>,
     /// (local file, name in `archivos/`).
     pub copied: Vec<(PathBuf, String)>,
     /// Media that couldn't be downloaded.
@@ -63,8 +76,19 @@ pub fn gather(wa: &WhatsApp, jid: &str, a: &str, b: &str, dir: &Path) -> Result<
         let _ = whatsapp::transcribe::ensure();
     }
     let work = whatsapp::data_dir().join("tmp");
-    let (mut lines, mut copied, mut missing) = (Vec::new(), Vec::new(), 0);
-    for (i, m) in msgs.iter_mut().enumerate() {
+    // Conversations the client replied to that are older than the range: part of the context.
+    let mut cited = quoted_threads(wa, jid, &msgs);
+    let tag_of = |id: &str| -> Option<String> {
+        if let Some(i) = msgs.iter().position(|m| m.id == id) {
+            return Some((i + 1).to_string());
+        }
+        cited.iter().position(|m| m.id == id).map(|i| format!("C{}", i + 1))
+    };
+    let tags: Vec<Option<String>> = msgs.iter().chain(cited.iter()).map(|m| m.quoted.as_ref().and_then(|q| tag_of(&q.id))).collect();
+    let (mut lines, mut cited_lines, mut copied, mut missing) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    let n_msgs = msgs.len();
+    for (i, m) in msgs.iter_mut().chain(cited.iter_mut()).enumerate() {
+        let (tag, file_tag) = if i < n_msgs { ((i + 1).to_string(), format!("{:02}", i + 1)) } else { (format!("C{}", i - n_msgs + 1), format!("C{}", i - n_msgs + 1)) };
         let mut file = None;
         if m.kind.has_media() {
             let media = match m.media.clone().filter(|p| p.is_file()) {
@@ -82,7 +106,7 @@ pub fn gather(wa: &WhatsApp, jid: &str, a: &str, b: &str, dir: &Path) -> Result<
                         m.transcript = Some(t);
                     }
                     let ext = src.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
-                    let name = task::file_name(i + 1, m, &ext);
+                    let name = task::file_name(&file_tag, m, &ext);
                     if std::fs::copy(&src, files_dir.join(&name)).is_ok() {
                         file = Some(format!("archivos/{name}"));
                         copied.push((files_dir.join(&name), name));
@@ -93,10 +117,11 @@ pub fn gather(wa: &WhatsApp, jid: &str, a: &str, b: &str, dir: &Path) -> Result<
                 Err(_) => missing += 1,
             }
         }
-        lines.push(task::line(m, file.as_deref(), &when(m.ts)));
+        let l = task::line(m, &tag, file.as_deref(), &when(m.ts), tags[i].as_deref());
+        if i < n_msgs { lines.push(l) } else { cited_lines.push(l) }
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    Ok(Gathered { dir: dir.to_path_buf(), name, chat_name: store.display_name(jid), lines, copied, missing, counts: task::counts(&msgs) })
+    Ok(Gathered { dir: dir.to_path_buf(), name, chat_name: store.display_name(jid), lines, cited: cited_lines, copied, missing, counts: task::counts(&msgs) })
 }
 
 /// Where Claude finds the task folder.
@@ -163,6 +188,11 @@ pub fn document(g: &Gathered, placed: &Placed, instructions: &str) -> String {
     p.push_str(&format!("\n## Conversación (\"Yo\" soy yo)\n\nChat: {}\n\n", g.chat_name));
     p.push_str(&g.lines.join("\n"));
     p.push('\n');
+    if !g.cited.is_empty() {
+        p.push_str("\n## Conversaciones anteriores a las que se respondió\n\nNo están en el rango, pero hay mensajes que les responden (\"respondiendo a #C…\"). Por cada mensaje citado van los dos anteriores y los que lo siguieron en ese mismo intercambio: la respuesta puede referirse a todo eso, no solo al mensaje citado.\n\n");
+        p.push_str(&g.cited.join("\n"));
+        p.push('\n');
+    }
     p
 }
 

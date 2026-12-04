@@ -328,7 +328,8 @@ fn detect(account: &str, chat: &str) -> Result<(), String> {
     let chat_name = store.display_name(chat);
     // Claude unavailable (offline, not logged in, rate limit): the cursor stays, so these
     // messages are looked at again with the next ones.
-    let answer = ask_haiku(&autotask::prompt(&chat_name, &project.name, &before, &new))?;
+    let threads = crate::wa_task::quoted_threads(wa, chat, &new);
+    let answer = ask_haiku(&autotask::prompt(&chat_name, &project.name, &before, &threads, &new))?;
     with_book(|b| {
         b.cursors.insert(ck.clone(), newest);
         ((), true)

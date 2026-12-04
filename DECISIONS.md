@@ -279,6 +279,10 @@ after 45 minutes (the classifier after 2), cannot edit `.claude/`, `.mcp.json`, 
 `.github/` or `.vscode/` (`Edit(...)` deny rules, checked with a real run), and the task card
 warns when it changed files that run code (build and package scripts, CI), so the diff is read
 before anything is built or run. A task is queued once; one discarded while waiting never runs.
+A reply to an older message brings the exchange it belongs to, not just the quoted message:
+two messages before it and the ones that followed while that conversation went on (no pause
+over 15 minutes, at most 15), merged and tagged `#C1…` so the reply says which one it answers.
+The detector sees those exchanges too.
 
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
