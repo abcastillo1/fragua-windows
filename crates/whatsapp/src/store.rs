@@ -716,6 +716,26 @@ impl Store {
         out
     }
 
+    /// My text messages, newest first, as (chat, text): in `chat` only, or in every chat but
+    /// `except` (at most `per_chat` from each, so one busy chat doesn't set the style).
+    pub fn my_texts(&self, chat: Option<&str>, except: Option<&str>, limit: usize, per_chat: usize) -> Vec<(String, String)> {
+        let db = self.db();
+        let sql = "SELECT chat, text FROM messages WHERE from_me=1 AND kind='text' AND text<>'' AND (?1 IS NULL OR chat=?1) AND (?2 IS NULL OR chat<>?2) ORDER BY ts DESC LIMIT ?3";
+        let rows: Vec<(String, String)> = db
+            .prepare(sql)
+            .and_then(|mut st| st.query_map(params![chat, except, (limit * 8) as i64], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.flatten().collect()))
+            .unwrap_or_default();
+        let mut per: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        rows.into_iter()
+            .filter(|(c, _)| {
+                let n = per.entry(c.clone()).or_insert(0);
+                *n += 1;
+                *n <= per_chat
+            })
+            .take(limit)
+            .collect()
+    }
+
     /// All messages at or after `from_ts`, oldest first.
     pub fn messages_from(&self, chat: &str, from_ts: i64) -> Vec<ChatMessage> {
         let db = self.db();

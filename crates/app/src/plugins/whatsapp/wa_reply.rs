@@ -120,17 +120,47 @@ fn context(wa: &WhatsApp, jid: &str) -> String {
     out
 }
 
+/// How I write, from my own messages: with this person (tone) and in general (habits, D27).
+pub(crate) fn my_style(wa: &WhatsApp, jid: &str) -> String {
+    use whatsapp::style;
+    let store = wa.store();
+    let here: Vec<String> = store.my_texts(Some(jid), None, 40, 40).into_iter().map(|(_, t)| t).collect();
+    let all: Vec<String> = store.my_texts(None, Some(jid), 400, 25).into_iter().map(|(_, t)| t).collect();
+    let mut out = String::from("\n--- MI FORMA DE ESCRIBIR ---\n");
+    let both: Vec<String> = here.iter().chain(all.iter()).cloned().collect();
+    match style::measure(&both) {
+        Some(st) => out.push_str(&st.describe()),
+        None => out.push_str("(Casi no tengo mensajes propios guardados: sé breve y natural, sin emojis ni signos de más.)\n"),
+    }
+    let mine = style::samples(&here, 30);
+    if !mine.is_empty() {
+        out.push_str("\nAsí le escribo a ESTA persona (manda este tono; del más reciente al más antiguo):\n");
+        for t in mine {
+            out.push_str(&format!("- {t}\n"));
+        }
+    }
+    let others = style::samples(&all, if here.len() >= 15 { 20 } else { 40 });
+    if !others.is_empty() {
+        out.push_str("\nAsí escribo en otros chats (mis costumbres en general):\n");
+        for t in others {
+            out.push_str(&format!("- {t}\n"));
+        }
+    }
+    out
+}
+
 fn prompt(wa: &WhatsApp, jid: &str, instruction: &str, projects: &[workspace_state::Project]) -> String {
     let mut p = String::from(
         "Eres mi asistente para WhatsApp. Redacta el mensaje que yo (\"Yo\") debería enviar AHORA en este chat, respondiendo a lo más reciente que quede pendiente.\n\
          Reglas:\n\
          - Responde ÚNICAMENTE con el texto del mensaje, listo para enviar: sin comillas, sin explicaciones, sin opciones, sin prefijos como \"Respuesta:\".\n\
-         - Imita mi estilo en este chat: idioma, tuteo/usted, longitud, emojis, saludos. Natural y breve, como un mensaje de WhatsApp real.\n\
+         - Escribe EXACTAMENTE como escribo yo (ver \"MI FORMA DE ESCRIBIR\"): mismo tono con esta persona (formal, amiguero, en confianza, con jerga), mismas palabras y muletillas, misma puntuación, mayúsculas, emojis y largo. Si yo casi no uso emojis o \"!\", tú tampoco. Nada de frases de asistente ni de atención al cliente: que nadie note que no lo escribí yo.\n\
          - Las notas de voz vienen con su transcripción; tenlas en cuenta como texto.\n\
          - Si necesitas más contexto puedes usar whatsapp_read_chat (mensajes anteriores con `before`), whatsapp_search o whatsapp_get_media (para ver imágenes). Nunca envíes nada tú.\n\
          - No inventes datos concretos (fechas, cifras, compromisos) que no salgan del chat o del proyecto; si hacen falta, deja la respuesta abierta o pregunta.\n",
     );
     p.push_str(&project_brief(projects, true));
+    p.push_str(&my_style(wa, jid));
     if !instruction.is_empty() {
         p.push_str(&format!("\nIndicación mía para esta respuesta (o borrador a mejorar): {instruction}\n"));
     }

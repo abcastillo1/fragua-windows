@@ -284,6 +284,15 @@ two messages before it and the ones that followed while that conversation went o
 over 15 minutes, at most 15), merged and tagged `#C1…` so the reply says which one it answers.
 The detector sees those exchanges too.
 
+## D27 — Suggested replies write like me, measured from my own messages
+"Imita mi estilo" alone gave generic, assistant-like replies. The prompt now carries how I
+actually write: my messages to this person (the tone with them: formal, friendly, slang) and
+a sample from other chats (at most 25 per chat, so one busy chat doesn't set it), plus numbers
+measured from them (`whatsapp::style`): how often I use emojis, "!", opening "¿", capitals and
+full stops, average length, how I laugh and my usual first words. Habits I rarely use become
+explicit "don't" rules. The client reply proposed by WhatsApp tasks (D22, D24) uses the same
+block. Measured locally from the cache; nothing extra leaves the machine beyond the prompt.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

@@ -245,8 +245,9 @@ pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_s
          3. Antes de editar, dame en pocas líneas lo que entendiste que pide el cliente y tu plan. Si algo es ambiguo o falta información, pregúntame en vez de suponer.\n\
          4. Implementa siguiendo la arquitectura y el estilo que ya tiene el proyecto, y verifica (tests, build o lo que aplique).\n\
          5. No hagas commit, push ni despliegues salvo que yo te lo pida.\n\
-         6. Al final, resume qué cambiaste y propón un mensaje corto para responderle al cliente.\n",
-        project.name
+         6. Al final, resume qué cambiaste y propón un mensaje corto para responderle al cliente, escrito como lo escribiría yo (ver \"MI FORMA DE ESCRIBIR\").\n{}",
+        project.name,
+        crate::wa_reply::my_style(wa, jid)
     );
     let doc = document(&g, &placed, &instructions);
     let prompt_file = write_doc(&g, &placed, project, &doc)?;
