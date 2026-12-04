@@ -176,3 +176,19 @@ fn mentions_show_names() {
     assert_eq!(shown, vec![("@Jose", true), ("@Ana", false), ("@Beto", false), ("@44444444444444", false)]);
     assert_eq!(st.chats()[0].last_text, m.text, "chat list shows names too");
 }
+
+#[test]
+fn edit_keeps_raw_mentions_and_marks_edited() {
+    let st = Store::open(&tmp()).unwrap();
+    let g = "120363000000000001@g.us";
+    st.set_alias("22222222222222@lid", "573000000001@s.whatsapp.net");
+    st.set_contact_name("573000000001@s.whatsapp.net", "Ana");
+    st.insert_message(&NewMessage { chat: g.into(), id: "m1".into(), sender: "me".into(), from_me: true, ts: 10, kind: Some(MsgKind::Text), text: "hola @22222222222222".into(), ..Default::default() });
+    // The composer gets the raw text so the mention still works after the edit.
+    assert_eq!(st.raw_text(g, "m1").as_deref(), Some("hola @22222222222222"));
+    st.edit_text(g, "m1", "hola de nuevo @22222222222222");
+    let m = st.message(g, "m1").unwrap();
+    assert!(m.edited);
+    assert_eq!(m.text, "hola de nuevo @Ana");
+    assert_eq!(st.raw_text(g, "nope"), None);
+}

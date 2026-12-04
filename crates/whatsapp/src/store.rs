@@ -652,6 +652,11 @@ impl Store {
         let _ = db.execute("UPDATE chats SET last_id=?3 WHERE jid=?1 AND last_id=?2", params![chat, old, new]);
     }
 
+    /// Text of a message as stored, with mentions still as `@<number>` (what an edit must send).
+    pub fn raw_text(&self, chat: &str, id: &str) -> Option<String> {
+        self.db().query_row("SELECT text FROM messages WHERE chat=?1 AND id=?2", params![chat, id], |r| r.get(0)).optional().ok().flatten()
+    }
+
     pub fn edit_text(&self, chat: &str, id: &str, text: &str) {
         let _ = self.db().execute("UPDATE messages SET text=?3, edited=1 WHERE chat=?1 AND id=?2", params![chat, id, text]);
     }

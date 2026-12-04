@@ -526,6 +526,31 @@ impl WhatsApp {
         });
     }
 
+    /// Text of one of my messages to put in the composer when editing it (mentions kept as
+    /// `@<number>` so they still work after the edit).
+    pub fn editable_text(&self, chat: &str, id: &str) -> Option<String> {
+        self.shared.store.raw_text(chat, id)
+    }
+
+    /// Replace the text of one of my messages for everyone (WhatsApp allows it for 15 minutes);
+    /// it shows "Editado".
+    pub fn edit_message(&self, chat: &str, id: &str, text: &str) {
+        let (shared, chat, id, text) = (self.shared.clone(), chat.to_string(), id.to_string(), text.to_string());
+        self.rt.spawn(async move {
+            let Some(client) = shared.client() else { return };
+            let Some(jid) = parse_jid(&chat) else { return };
+            let Some(target) = message_ref(&jid, &id, None, true) else { return };
+            match client.edit_message(whatsapp_rust::EditRequest::new(target, wa::Message::text(&text))).await {
+                Ok(_) => {
+                    shared.store.edit_text(&chat, &id, &text);
+                    shared.emit(Update::Messages(chat.clone()));
+                    shared.emit(Update::Chats);
+                }
+                Err(e) => shared.emit(Update::SendFailed { chat: chat.clone(), error: format!("No se pudo editar: {e}") }),
+            }
+        });
+    }
+
     /// Delete one of my messages for everyone (revoke): it shows "Se eliminó este mensaje".
     pub fn delete_for_everyone(&self, chat: &str, id: &str) {
         let (shared, chat, id) = (self.shared.clone(), chat.to_string(), id.to_string());
