@@ -34,6 +34,7 @@ pub fn commands() -> Vec<Command> {
         Run::Action(a) if a.partial_eq(&w::OpenClipboardHistory) => plugins::enabled(plugins::CLIPBOARD),
         Run::Action(a) if a.partial_eq(&w::OpenAgenda) => plugins::enabled(plugins::GOOGLE),
         Run::Action(a) if a.partial_eq(&w::OpenDiskSpace) => plugins::enabled(plugins::DISK_SPACE),
+        Run::Action(a) if a.partial_eq(&w::OpenWaTasks) => plugins::enabled(plugins::WHATSAPP),
         _ => true,
     });
     for m in plugins::external().into_iter().filter(|m| plugins::enabled(&m.id)) {
@@ -98,6 +99,7 @@ fn builtin_commands() -> Vec<Command> {
         c("Portapapeles: Historial", "⌃⌘V", Box::new(w::OpenClipboardHistory)),
         c("Google: Agenda y correo", "", Box::new(w::OpenAgenda)),
         c("Disco: Espacio en disco (liberar espacio)", "", Box::new(w::OpenDiskSpace)),
+        c("WhatsApp: Tareas de clientes (automáticas)", "", Box::new(w::OpenWaTasks)),
         c("App: Settings (schedules, blocked websites)", "⌘,", Box::new(w::OpenSettings)),
         c("Project: Keep Project Open 1 More Hour (emergency)", "", Box::new(w::ExtendProjectHours)),
         c("Developer: Reload Window", "", Box::new(w::ReloadWindow)),

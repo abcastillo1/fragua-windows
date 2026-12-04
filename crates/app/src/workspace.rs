@@ -109,6 +109,7 @@ actions!(
         OpenClipboardHistory,
         OpenAgenda,
         OpenDiskSpace,
+        OpenWaTasks,
     ]
 );
 
@@ -295,7 +296,7 @@ pub struct Workspace {
     /// "Pedir a Claude…" on a chat, prepared and waiting for the window to open its terminal.
     pending_ask: Option<crate::wa_reply::AskPlan>,
     /// A WhatsApp task ready to open in project `.0` (see `start_wa_task`).
-    pending_wa_task: Option<(String, crate::wa_reply::AskPlan)>,
+    pending_wa_task: Option<(String, crate::launcher::ProjectAction)>,
     _ask_task: Option<Task<()>>,
     next_terminal_id: u64,
     /// Saved output for the next terminal spawned (restoring a project's tabs).
@@ -978,7 +979,7 @@ impl Workspace {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
                 match plan {
-                    Ok(plan) => this.pending_wa_task = Some((id, plan)),
+                    Ok(plan) => this.pending_wa_task = Some((id, crate::launcher::ProjectAction::Plan(plan))),
                     Err(e) => this.error = Some(format!("Tarea para Claude: {e}").into()),
                 }
                 cx.notify();
@@ -1230,6 +1231,20 @@ impl Workspace {
             }
             A::Ask { project, prompt_file, model } => self.open_brave_ask(project, prompt_file, model, window, cx),
             A::Plan(plan) => self.open_claude_ask(plan, window, cx),
+            A::InDir { dir, line, label } => {
+                let view = match self.active_remote() {
+                    Some((_, root)) => self.open_ssh_in(&root.server, Some(&dir), window, cx),
+                    None => self.spawn_terminal(Some(PathBuf::from(&dir)), None, window, cx),
+                };
+                if let Some(view) = view {
+                    view.update(cx, |t, cx| {
+                        t.label = Some(label);
+                        t.send_input(&format!("{line}\r"));
+                        cx.notify();
+                    });
+                    self.persist(cx);
+                }
+            }
             A::Actions => {
                 self.sidebar_visible = true;
                 self.sidebar_mode = SidebarMode::Files;
@@ -1926,6 +1941,29 @@ impl Workspace {
             let focus = view.read(cx).focus.clone();
             crate::editor_view::Page { key: "disk-space".into(), title: "Espacio en disco".into(), icon: "icons/database.svg", color: theme::INFO, view: view.into(), focus: Some(focus) }
         });
+    }
+
+    /// "Tareas de clientes": the automatic WhatsApp tasks (D24).
+    pub(crate) fn open_wa_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_page("wa-tasks", window, cx, |_, cx| {
+            let ws = cx.entity().downgrade();
+            let view = cx.new(|cx| crate::wa_tasks_page::WaTasksPage::new(ws, cx));
+            let focus = view.read(cx).focus.clone();
+            crate::editor_view::Page { key: "wa-tasks".into(), title: "Tareas de clientes".into(), icon: "icons/clipboard.svg", color: theme::ADDED, view: view.into(), focus: Some(focus) }
+        });
+    }
+
+    /// A terminal in an automatic task's worktree (`dir`, on the server for a remote project)
+    /// that runs `line`, once `project` is active here.
+    pub(crate) fn open_in_task_dir(&mut self, project: String, dir: String, line: String, label: String, cx: &mut Context<Self>) {
+        self.pending_wa_task = Some((project, crate::launcher::ProjectAction::InDir { dir, line, label }));
+        cx.notify();
+    }
+
+    /// Open a chat on the next frame (from a view that has no window handle at hand).
+    pub(crate) fn open_chat_later(&mut self, jid: String, name: String, cx: &mut Context<Self>) {
+        self.pending_chat = Some((jid, name));
+        cx.notify();
     }
 
     /// Open (or focus) a WhatsApp conversation as an editor tab.
@@ -5420,8 +5458,8 @@ impl Render for Workspace {
         if let Some(plan) = self.pending_ask.take() {
             self.open_claude_ask(plan, window, cx);
         }
-        if let Some((id, plan)) = self.pending_wa_task.take() {
-            self.launcher_run(id, crate::launcher::ProjectAction::Plan(plan), window, cx);
+        if let Some((id, action)) = self.pending_wa_task.take() {
+            self.launcher_run(id, action, window, cx);
         }
         if let Some(panel) = self.whatsapp_panel.clone() {
             let fg = if self.diff_active { None } else { self.active_editor().and_then(|e| e.read(cx).chat_jid(cx).map(str::to_string)) };
@@ -5490,6 +5528,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenClipboardHistory, w, cx| this.open_clipboard(w, cx)))
             .on_action(cx.listener(|this, _: &OpenAgenda, w, cx| this.open_agenda(w, cx)))
             .on_action(cx.listener(|this, _: &OpenDiskSpace, w, cx| this.open_disk_space(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenWaTasks, w, cx| this.open_wa_tasks(w, cx)))
             .on_action(cx.listener(Self::close_diff))
             .on_action(cx.listener(|this, _: &ShowGit, w, cx| this.show_git(w, cx)))
             .on_action(cx.listener(|this, _: &ShowTools, w, cx| this.show_tools(w, cx)))

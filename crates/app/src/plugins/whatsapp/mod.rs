@@ -10,6 +10,8 @@ pub mod wa_link;
 pub mod wa_mcp;
 pub mod wa_reply;
 pub mod wa_task;
+pub mod wa_auto;
+pub mod wa_tasks_page;
 pub mod wa_ui;
 pub mod whatsapp_panel;
 
@@ -38,6 +40,7 @@ pub fn manifest() -> Manifest {
             spec("notifications", "Notificaciones de macOS", "Aviso por cada mensaje nuevo"),
             choice("notify_chats", "Notificar mensajes de", "Marca un chat como favorito con clic derecho en la lista", &[("all", "Todos los chats"), ("important", "Solo favoritos")], "all"),
             spec("dock_badge", "Sin leer en el Dock", "Suma los chats sin leer al badge del ícono"),
+            spec("auto_tasks", "Tareas automáticas de clientes", "En los chats con etiqueta vinculada a un proyecto, Claude detecta los pedidos y los trabaja en una rama aparte (solo lee y edita; nada se sube ni se envía sin ti)"),
             spec("open_links", "Abrir links de WhatsApp aquí", "Los links wa.me y whatsapp:// (de Brave, de Fragua u otras apps) abren el chat en Fragua; en Brave la pestaña se cierra"),
         ],
     )

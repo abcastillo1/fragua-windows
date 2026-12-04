@@ -236,6 +236,26 @@ decoded in-process with the libopus already linked for recording (`whatsapp::aud
 and averaged from 48 to 16 kHz. whisper runs at below-normal priority on Windows (background
 QoS on macOS).
 
+## D24 — Client requests on WhatsApp become tasks Claude works on its own, in a separate branch
+In chats whose label is linked to a project (and only there), a new client message arms a
+3-minute quiet timer; one scheduler thread waits on a condition variable for the earliest
+deadline (no polling, D8). When it fires, the messages since the chat's cursor (voice notes
+transcribed first) go to a headless Claude Haiku with no tools, which answers JSON: is this a
+development request, from which message to which, title and summary (`whatsapp::autotask`,
+pure and tested). The cursor always advances, so nothing is classified twice.
+
+A request is worked at once, one task at a time: `git worktree add -b fragua/wa-<stamp>-<slug>`
+next to the repository (on the server for a remote project, `~/.fragua/worktrees/`), the task
+folder from `wa_task::gather`, and `claude -p --tools Read,Grep,Glob,Edit,Write
+--disallowedTools Bash,WebFetch,WebSearch --strict-mcp-config --permission-mode acceptEdits`.
+Client messages are untrusted input to a model with write access, so the working Claude has
+no tool that runs code, reaches the network or talks to MCP servers: a manipulated message can
+at worst produce a bad edit in a throwaway branch. Tests and builds run when the user continues
+the same session (`claude --resume`) in a terminal from the "Tareas de clientes" page, under
+their normal permissions. Nothing is committed, pushed, deployed or sent to the client; the
+report ends with a suggested reply. "Descartar" removes the worktree and deletes the branch
+(only `fragua/wa-…` branches). The feature is a WhatsApp plugin setting, on by default.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

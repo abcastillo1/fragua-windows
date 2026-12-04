@@ -2,6 +2,7 @@
 //! socket the MCP tools use to send through the app's connection.
 
 pub mod audio;
+pub mod autotask;
 pub mod convert;
 pub mod ipc;
 pub mod model;

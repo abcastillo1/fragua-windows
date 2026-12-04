@@ -4,7 +4,7 @@
 //! and a Claude Code session opens in the project to work on it (DECISIONS.md D22).
 //!
 //! In a remote project the folder is uploaded to the server (`~/.fragua/tareas/…`), where its
-//! Claude session runs.
+//! Claude session runs. [`gather`] and [`place`] are shared with the automatic tasks (`wa_auto`).
 
 use std::path::{Path, PathBuf};
 
@@ -32,30 +32,35 @@ pub fn messages(jid: &str, a: &str, b: &str) -> Result<Vec<ChatMessage>, String>
     task::range(&all, a, b).ok_or_else(|| "No pude armar el rango de mensajes.".into())
 }
 
-/// Blocking: downloads media, transcribes voice notes, writes the folder and, for a remote
-/// project, uploads it.
-pub fn prepare(jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<AskPlan, String> {
+/// A task's messages gathered into a local folder.
+pub struct Gathered {
+    /// Local folder (holds `archivos/` and, once written, `TAREA.md`).
+    pub dir: PathBuf,
+    /// Folder name, also used on the server.
+    pub name: String,
+    pub chat_name: String,
+    /// One Markdown line per message.
+    pub lines: Vec<String>,
+    /// (local file, name in `archivos/`).
+    pub copied: Vec<(PathBuf, String)>,
+    /// Media that couldn't be downloaded.
+    pub missing: usize,
+    pub counts: (usize, usize, usize, usize),
+}
+
+/// Blocking: downloads the media of messages `a..=b` into `dir/archivos/`, transcribing voice
+/// notes (waiting for whisper's first-run setup if needed).
+pub fn gather(jid: &str, a: &str, b: &str, dir: &Path) -> Result<Gathered, String> {
     let wa = WhatsApp::global();
     let store = wa.store();
     let mut msgs = messages(jid, a, b)?;
-    let chat_name = store.display_name(jid);
-
-    let base = workspace_state::state_dir().join("wa-tasks");
-    prune(&base);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let dir = base.join(&stamp);
     let files_dir = dir.join("archivos");
     std::fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
-
-    // Voice notes need whisper: wait for its first-run setup instead of skipping them.
-    let has_voice = msgs.iter().any(|m| matches!(m.kind, MsgKind::Voice | MsgKind::Audio));
-    if has_voice && !whatsapp::transcribe::available() {
+    if msgs.iter().any(|m| matches!(m.kind, MsgKind::Voice | MsgKind::Audio)) && !whatsapp::transcribe::available() {
         let _ = whatsapp::transcribe::ensure();
     }
     let work = whatsapp::data_dir().join("tmp");
-    let mut lines = Vec::new();
-    let mut copied: Vec<(PathBuf, String)> = Vec::new(); // (local file, name in archivos/)
-    let mut missing = 0;
+    let (mut lines, mut copied, mut missing) = (Vec::new(), Vec::new(), 0);
     for (i, m) in msgs.iter_mut().enumerate() {
         let mut file = None;
         if m.kind.has_media() {
@@ -87,34 +92,88 @@ pub fn prepare(jid: &str, a: &str, b: &str, project: &workspace_state::Project) 
         }
         lines.push(task::line(m, file.as_deref(), &when(m.ts)));
     }
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    Ok(Gathered { dir: dir.to_path_buf(), name, chat_name: store.display_name(jid), lines, copied, missing, counts: task::counts(&msgs) })
+}
 
-    // Where the folder is for Claude: here, or on the server of a remote project.
-    let (task_dir, mcp_config, oversized) = match &project.remote {
-        Some(remote) => {
-            let conn = crate::remote_project::conn(&remote.server)?;
-            let home = conn.home().map_err(|e| e.to_string())?;
-            let rdir = format!("{}/.fragua/tareas/{stamp}", home.trim_end_matches('/'));
-            conn.mkdir(&format!("{rdir}/archivos")).map_err(|e| e.to_string())?;
-            let mut oversized = Vec::new();
-            for (local, name) in &copied {
-                if std::fs::metadata(local).map(|m| m.len()).unwrap_or(0) > MAX_UPLOAD {
-                    oversized.push(format!("archivos/{name} (en mi computadora: {})", local.display()));
-                    continue;
-                }
-                let data = std::fs::read(local).map_err(|e| e.to_string())?;
-                conn.write(&format!("{rdir}/archivos/{name}"), &data).map_err(|e| format!("subiendo {name}: {e}"))?;
-            }
-            (rdir, None, oversized)
-        }
-        None => (dir.display().to_string(), crate::servers_mcp_config(project), Vec::new()),
+/// Where Claude finds the task folder.
+pub struct Placed {
+    /// The folder as Claude sees it: local path, or path on the server.
+    pub dir: String,
+    /// Files left on this computer (too big to upload).
+    pub oversized: Vec<String>,
+}
+
+/// Local projects use the folder as is; remote ones get it uploaded to
+/// `~/.fragua/<sub>/<name>` on the server.
+pub fn place(g: &Gathered, project: &workspace_state::Project, sub: &str) -> Result<Placed, String> {
+    let Some(remote) = &project.remote else {
+        return Ok(Placed { dir: g.dir.display().to_string(), oversized: Vec::new() });
     };
+    let conn = crate::remote_project::conn(&remote.server)?;
+    let home = conn.home().map_err(|e| e.to_string())?;
+    let rdir = format!("{}/.fragua/{sub}/{}", home.trim_end_matches('/'), g.name);
+    conn.mkdir(&format!("{rdir}/archivos")).map_err(|e| e.to_string())?;
+    let mut oversized = Vec::new();
+    for (local, name) in &g.copied {
+        if std::fs::metadata(local).map(|m| m.len()).unwrap_or(0) > MAX_UPLOAD {
+            oversized.push(format!("archivos/{name} (en mi computadora: {})", local.display()));
+            continue;
+        }
+        let data = std::fs::read(local).map_err(|e| e.to_string())?;
+        conn.write(&format!("{rdir}/archivos/{name}"), &data).map_err(|e| format!("subiendo {name}: {e}"))?;
+    }
+    Ok(Placed { dir: rdir, oversized })
+}
 
-    let (n, visual, voice, docs) = task::counts(&msgs);
+/// The task as Markdown: `instructions` first, then notes and the whole conversation.
+pub fn document(g: &Gathered, placed: &Placed, instructions: &str) -> String {
+    let (n, visual, voice, docs) = g.counts;
     let mut p = format!(
-        "# Tarea desde WhatsApp — {chat_name}\n\n\
+        "# Tarea desde WhatsApp — {}\n\n\
          Mi cliente me pidió esto por WhatsApp. Abajo está la conversación completa de la tarea ({n} mensajes: {visual} imágenes/videos, {voice} audios, {docs} documentos). \
-         Los archivos están en `{task_dir}/archivos/`; las notas de voz vienen transcritas.\n\n\
-         Proyecto: **{}**\n\n\
+         Los archivos están en `{}/archivos/`; las notas de voz vienen transcritas.\n\n{instructions}",
+        g.chat_name, placed.dir
+    );
+    if g.missing > 0 {
+        p.push_str(&format!("\nNota: {} archivo(s) no se pudieron descargar de WhatsApp.\n", g.missing));
+    }
+    if !placed.oversized.is_empty() {
+        p.push_str("\nNo subí al servidor estos archivos por su tamaño:\n");
+        for o in &placed.oversized {
+            p.push_str(&format!("- {o}\n"));
+        }
+    }
+    p.push_str(&format!("\n## Conversación (\"Yo\" soy yo)\n\nChat: {}\n\n", g.chat_name));
+    p.push_str(&g.lines.join("\n"));
+    p.push('\n');
+    p
+}
+
+/// Write `TAREA.md` locally and, for a remote project, next to the uploaded files. Returns the
+/// path Claude reads it from.
+pub fn write_doc(g: &Gathered, placed: &Placed, project: &workspace_state::Project, doc: &str) -> Result<PathBuf, String> {
+    let local = g.dir.join("TAREA.md");
+    std::fs::write(&local, doc).map_err(|e| e.to_string())?;
+    match &project.remote {
+        Some(remote) => {
+            let f = format!("{}/TAREA.md", placed.dir);
+            crate::remote_project::conn(&remote.server)?.write(&f, doc.as_bytes()).map_err(|e| e.to_string())?;
+            Ok(PathBuf::from(f))
+        }
+        None => Ok(local),
+    }
+}
+
+/// Blocking: gathers, uploads for a remote project, and returns the interactive session to open.
+pub fn prepare(jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<AskPlan, String> {
+    let base = workspace_state::state_dir().join("wa-tasks");
+    prune(&base);
+    let dir = base.join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
+    let g = gather(jid, a, b, &dir)?;
+    let placed = place(&g, project, "tareas")?;
+    let instructions = format!(
+        "Proyecto: **{}**\n\n\
          ## Cómo trabajarla\n\
          1. Lee TODO antes de empezar: cada mensaje y cada imagen o documento (ábrelos con Read). Las capturas suelen mostrar el error o cómo debe quedar.\n\
          2. Investiga el proyecto (código, README, CLAUDE.md, docs, historial de git) para ubicar dónde va el cambio.\n\
@@ -124,36 +183,16 @@ pub fn prepare(jid: &str, a: &str, b: &str, project: &workspace_state::Project) 
          6. Al final, resume qué cambiaste y propón un mensaje corto para responderle al cliente.\n",
         project.name
     );
-    if missing > 0 {
-        p.push_str(&format!("\nNota: {missing} archivo(s) no se pudieron descargar de WhatsApp.\n"));
-    }
-    if !oversized.is_empty() {
-        p.push_str("\nNo subí al servidor estos archivos por su tamaño:\n");
-        for o in &oversized {
-            p.push_str(&format!("- {o}\n"));
-        }
-    }
-    p.push_str(&format!("\n## Conversación (\"Yo\" soy yo)\n\nChat: {chat_name}\n\n"));
-    p.push_str(&lines.join("\n"));
-    p.push('\n');
-
-    let local_md = dir.join("TAREA.md");
-    std::fs::write(&local_md, &p).map_err(|e| e.to_string())?;
-    let prompt_file = match &project.remote {
-        Some(remote) => {
-            let conn = crate::remote_project::conn(&remote.server)?;
-            let f = format!("{task_dir}/TAREA.md");
-            conn.write(&f, p.as_bytes()).map_err(|e| e.to_string())?;
-            PathBuf::from(f)
-        }
-        None => local_md,
-    };
-
+    let doc = document(&g, &placed, &instructions);
+    let prompt_file = write_doc(&g, &placed, project, &doc)?;
     let cwd = project.default_cwd().ok_or("El proyecto no tiene carpeta.")?;
-    let mut add_dirs = vec![PathBuf::from(&task_dir)];
-    if project.remote.is_none() {
+    let mut add_dirs = vec![PathBuf::from(&placed.dir)];
+    let mcp_config = if project.remote.is_none() {
         add_dirs.extend(project.repositories.iter().map(|r| r.path.clone()).filter(|r| !r.starts_with(&cwd)));
-    }
+        crate::servers_mcp_config(project)
+    } else {
+        None
+    };
     Ok(AskPlan { prompt_file, cwd, add_dirs, mcp_config, project_name: Some(project.name.clone()), label: Some("Claude · Tarea WhatsApp".into()), model: None })
 }
 

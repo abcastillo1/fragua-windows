@@ -47,6 +47,7 @@ pub fn init(cx: &mut App) {
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return refresh_dock();
     }
+    super::wa_auto::init(cx);
     // Only start the service when a device was linked before (no cost otherwise).
     let wa_dir = whatsapp::data_dir();
     if !wa_dir.join("session.db").exists() {
@@ -77,6 +78,7 @@ fn listen(cx: &mut App) {
         while let Some(u) = rx.next().await {
             match u {
                 Update::Chats => refresh_dock(),
+                Update::Messages(chat) => super::wa_auto::on_messages(&chat),
                 Update::Notify { chat, title, body } => {
                     let wanted = crate::plugins::setting(crate::plugins::WHATSAPP, "notifications")
                         && (crate::plugins::choice_value(crate::plugins::WHATSAPP, "notify_chats") != "important" || WhatsApp::global().store().chat(&chat).is_some_and(|c| c.important));

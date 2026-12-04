@@ -333,6 +333,9 @@ pub enum ProjectAction {
     Ask { project: Option<String>, prompt_file: PathBuf, model: String },
     /// A Claude session already prepared (WhatsApp task), opened once the project is active.
     Plan(crate::wa_reply::AskPlan),
+    /// A terminal in `dir` (on the server for a remote project) running `line`: an automatic
+    /// WhatsApp task's worktree.
+    InDir { dir: String, line: String, label: String },
 }
 
 #[derive(Clone)]
