@@ -561,7 +561,7 @@ impl Workspace {
         })
         .detach();
         // Linked WhatsApp: the panel exists from the start so the mode tab shows unread chats.
-        if crate::plugins::enabled(crate::plugins::WHATSAPP) && whatsapp::data_dir().join("session.db").exists() {
+        if crate::plugins::enabled(crate::plugins::WHATSAPP) && whatsapp::accounts::list().iter().any(|a| whatsapp::WhatsApp::account_linked(&a.id)) {
             this.ensure_whatsapp_panel(cx);
         }
         // Manual testing: open the music search at launch.
@@ -948,9 +948,9 @@ impl Workspace {
 
     /// "Pedir a Claude…" on a WhatsApp chat: gather the chat (and its linked project) in the
     /// background, then open a Claude Code terminal with it and the instruction.
-    pub(crate) fn ask_claude_about_chat(&mut self, jid: &str, instruction: &str, cx: &mut Context<Self>) {
-        let (jid, instruction) = (jid.to_string(), instruction.to_string());
-        let task = cx.background_executor().spawn(async move { crate::wa_reply::ask_plan(&jid, &instruction) });
+    pub(crate) fn ask_claude_about_chat(&mut self, account: &str, jid: &str, instruction: &str, cx: &mut Context<Self>) {
+        let (jid, instruction, wa) = (jid.to_string(), instruction.to_string(), whatsapp::WhatsApp::of(account));
+        let task = cx.background_executor().spawn(async move { crate::wa_reply::ask_plan(wa, &jid, &instruction) });
         self._ask_task = Some(cx.spawn(async move |this, cx| {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -966,7 +966,8 @@ impl Workspace {
     /// "Tarea para Claude" from a chat: gather the marked messages (downloading media,
     /// transcribing voice notes, uploading them to a remote project's server) in the
     /// background, then switch to the project and open Claude Code on the task (D22).
-    pub(crate) fn start_wa_task(&mut self, jid: &str, start: &str, end: &str, project: &str, cx: &mut Context<Self>) {
+    pub(crate) fn start_wa_task(&mut self, account: &str, jid: &str, start: &str, end: &str, project: &str, cx: &mut Context<Self>) {
+        let wa = whatsapp::WhatsApp::of(account);
         let Some(p) = self.state.project(project).cloned() else {
             self.error = Some("Tarea para Claude: el proyecto ya no existe.".into());
             cx.notify();
@@ -974,7 +975,7 @@ impl Workspace {
         };
         let (jid, start, end) = (jid.to_string(), start.to_string(), end.to_string());
         let id = p.id.clone();
-        let task = cx.background_executor().spawn(async move { crate::wa_task::prepare(&jid, &start, &end, &p) });
+        let task = cx.background_executor().spawn(async move { crate::wa_task::prepare(wa, &jid, &start, &end, &p) });
         self._ask_task = Some(cx.spawn(async move |this, cx| {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1731,7 +1732,7 @@ impl Workspace {
             self.focus_main(window, cx);
         }
         if plugins::enabled(WHATSAPP) {
-            if whatsapp::data_dir().join("session.db").exists() {
+            if whatsapp::accounts::list().iter().any(|a| whatsapp::WhatsApp::account_linked(&a.id)) {
                 self.ensure_whatsapp_panel(cx);
             }
         } else {
@@ -1791,7 +1792,8 @@ impl Workspace {
                 this.pending_chat = Some((jid.clone(), name.clone()));
                 cx.notify();
             }
-            crate::whatsapp_panel::WhatsAppPanelEvent::AskClaude { jid, instruction } => this.ask_claude_about_chat(jid, instruction, cx),
+            crate::whatsapp_panel::WhatsAppPanelEvent::AskClaude { jid, instruction } => this.ask_claude_about_chat(&whatsapp::accounts::selected(), jid, instruction, cx),
+            crate::whatsapp_panel::WhatsAppPanelEvent::AccountChanged => cx.defer(|cx| reload_whatsapp_panels(cx)),
         });
         // The unread badge on the mode tab follows the panel.
         let obs = cx.observe(&panel, |_, _, cx| cx.notify());
@@ -1960,9 +1962,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open a chat on the next frame (from a view that has no window handle at hand).
-    pub(crate) fn open_chat_later(&mut self, jid: String, name: String, cx: &mut Context<Self>) {
+    /// Open a chat of WhatsApp account `account` on the next frame (from a view that has no
+    /// window handle at hand), switching the WhatsApp tab to that account first.
+    pub(crate) fn open_chat_later(&mut self, account: String, jid: String, name: String, cx: &mut Context<Self>) {
+        if whatsapp::accounts::selected() != account {
+            whatsapp::accounts::select(&account);
+            cx.defer(|cx| reload_whatsapp_panels(cx));
+        }
         self.pending_chat = Some((jid, name));
+        cx.notify();
+    }
+
+    /// The WhatsApp panel shows the selected account: build it again for the new one.
+    fn reload_whatsapp_panel(&mut self, cx: &mut Context<Self>) {
+        if self.whatsapp_panel.take().is_some() || self.sidebar_mode == SidebarMode::WhatsApp {
+            self.ensure_whatsapp_panel(cx);
+        }
         cx.notify();
     }
 
@@ -1971,7 +1986,8 @@ impl Workspace {
         self.diff_active = false;
         let key = self.active_key();
         let tabs = self.editors.entry(key.clone()).or_default();
-        let view = if let Some(ix) = tabs.tabs.iter().position(|e| e.read(cx).chat_jid(cx) == Some(jid)) {
+        let account = whatsapp::accounts::selected();
+        let view = if let Some(ix) = tabs.tabs.iter().position(|e| e.read(cx).chat_jid(cx) == Some(jid) && e.read(cx).chat_account(cx) == Some(account.as_str())) {
             tabs.active = ix;
             tabs.tabs[ix].clone()
         } else {
@@ -2563,8 +2579,8 @@ impl Workspace {
                 let path = path.clone();
                 this.open_file(&path, true, window, cx);
             }
-            EditorEvent::AskClaude { jid, instruction } => this.ask_claude_about_chat(jid, instruction, cx),
-            EditorEvent::WaTask { jid, start, end, project } => this.start_wa_task(jid, start, end, project, cx),
+            EditorEvent::AskClaude { account, jid, instruction } => this.ask_claude_about_chat(account, jid, instruction, cx),
+            EditorEvent::WaTask { account, jid, start, end, project } => this.start_wa_task(account, jid, start, end, project, cx),
             EditorEvent::OpenChat { jid, name } => {
                 this.pending_chat = Some((jid.clone(), name.clone()));
                 cx.notify();
@@ -5943,4 +5959,13 @@ fn relaunch_app() {
         None => format!("sleep 1; {} >/dev/null 2>&1 &", q(&path)),
     };
     let _ = platform::command("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+}
+
+/// Another WhatsApp account was selected (D25): every window's panel follows it, and the
+/// account's service is listened to for notifications and automatic tasks.
+pub(crate) fn reload_whatsapp_panels(cx: &mut App) {
+    for ws in workspace_windows(cx) {
+        let _ = ws.update(cx, |w, _, cx| w.reload_whatsapp_panel(cx));
+    }
+    crate::wa_bridge::ensure_listening(cx);
 }

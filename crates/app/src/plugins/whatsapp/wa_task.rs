@@ -24,8 +24,8 @@ fn when(ts: i64) -> String {
 }
 
 /// The chat's messages from `a` to `b` (both included, any order).
-pub fn messages(jid: &str, a: &str, b: &str) -> Result<Vec<ChatMessage>, String> {
-    let store = WhatsApp::global().store();
+pub fn messages(wa: &WhatsApp, jid: &str, a: &str, b: &str) -> Result<Vec<ChatMessage>, String> {
+    let store = wa.store();
     let ma = store.message(jid, a).ok_or("No encontré el mensaje de inicio.")?;
     let mb = store.message(jid, b).ok_or("No encontré el mensaje final.")?;
     let all = store.messages_from(jid, ma.ts.min(mb.ts));
@@ -50,10 +50,9 @@ pub struct Gathered {
 
 /// Blocking: downloads the media of messages `a..=b` into `dir/archivos/`, transcribing voice
 /// notes (waiting for whisper's first-run setup if needed).
-pub fn gather(jid: &str, a: &str, b: &str, dir: &Path) -> Result<Gathered, String> {
-    let wa = WhatsApp::global();
+pub fn gather(wa: &WhatsApp, jid: &str, a: &str, b: &str, dir: &Path) -> Result<Gathered, String> {
     let store = wa.store();
-    let mut msgs = messages(jid, a, b)?;
+    let mut msgs = messages(wa, jid, a, b)?;
     let files_dir = dir.join("archivos");
     std::fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
     if msgs.iter().any(|m| matches!(m.kind, MsgKind::Voice | MsgKind::Audio)) && !whatsapp::transcribe::available() {
@@ -166,11 +165,11 @@ pub fn write_doc(g: &Gathered, placed: &Placed, project: &workspace_state::Proje
 }
 
 /// Blocking: gathers, uploads for a remote project, and returns the interactive session to open.
-pub fn prepare(jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<AskPlan, String> {
+pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<AskPlan, String> {
     let base = workspace_state::state_dir().join("wa-tasks");
     prune(&base);
     let dir = base.join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
-    let g = gather(jid, a, b, &dir)?;
+    let g = gather(wa, jid, a, b, &dir)?;
     let placed = place(&g, project, "tareas")?;
     let instructions = format!(
         "Proyecto: **{}**\n\n\

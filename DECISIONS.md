@@ -256,6 +256,18 @@ their normal permissions. Nothing is committed, pushed, deployed or sent to the 
 report ends with a suggested reply. "Descartar" removes the worktree and deletes the branch
 (only `fragua/wa-…` branches). The feature is a WhatsApp plugin setting, on by default.
 
+## D25 — Several WhatsApp accounts, all connected at once
+Personal and business numbers are linked as separate devices, each with its own service
+(`WhatsApp::of(account)`: its own folder, cache, session and connection), created on first use
+and kept for the process. All linked accounts connect at launch, so notifications (titled with
+the account's name when there is more than one) and automatic tasks (D24) work for every
+account, not only the one on screen. The WhatsApp tab shows one account at a time
+(`WhatsApp::global()` is the selected one, cached in memory because it is called on every
+render); chips on top of the panel switch accounts, "+ Cuenta" adds one and shows its QR,
+right-click renames or removes (logging it out; two clicks). An open chat keeps the account it
+was opened in. The first account keeps the original folder, so existing installs move nothing;
+others live in `whatsapp/accounts/<id>`. Claude's WhatsApp tools read the selected account.
+
 ## Dependency policy
 Only crates that are already pulled by GPUI or are essential: `alacritty_terminal`, `ropey`,
 `tree-sitter` + grammars, `serde`, `serde_json`, `toml`, `anyhow`, `futures`, `libc`,

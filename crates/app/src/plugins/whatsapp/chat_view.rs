@@ -143,11 +143,11 @@ pub enum ChatEvent {
     /// Claude): its preview tab becomes a normal tab. Reading, scrolling or clicking around doesn't.
     Interacted,
     /// "Pedir a Claude…" from the header: open a Claude Code session about this chat.
-    AskClaude { jid: String, instruction: String },
+    AskClaude { account: String, jid: String, instruction: String },
     /// Open the 1:1 chat with someone (group member in the info sheet).
     OpenChat { jid: String, name: String },
     /// "Tarea para Claude": messages `start`..=`end` of `jid` are a task for `project`.
-    Task { jid: String, start: String, end: String, project: String },
+    Task { account: String, jid: String, start: String, end: String, project: String },
 }
 
 /// "Tarea para Claude" selection: first and last message of the task and its project.
@@ -242,6 +242,8 @@ impl TextSel {
 }
 
 pub struct ChatView {
+    /// The account this chat belongs to (the selected one when it was opened, D25).
+    pub wa: &'static WhatsApp,
     pub jid: String,
     pub name: String,
     pub avatar: Option<PathBuf>,
@@ -442,6 +444,7 @@ impl ChatView {
             zoom: None,
             ask: None,
             task: None,
+            wa,
             _listen: listen,
             _tick: None,
             _reload: None,
@@ -464,7 +467,7 @@ impl ChatView {
                     Item::Msg(m) if m.id == q => Some(m.clone()),
                     _ => None,
                 })
-                .or_else(|| WhatsApp::global().store().message(&self.jid, &q).map(Rc::new));
+                .or_else(|| self.wa.store().message(&self.jid, &q).map(Rc::new));
         }
         self.stickers_open = false;
         cx.notify();
@@ -491,8 +494,8 @@ impl ChatView {
                 cx.notify();
             }
             Update::Avatar(c) if c == self.jid => {
-                self.avatar = WhatsApp::global().store().chat(&self.jid).and_then(|s| s.avatar);
-                let full = WhatsApp::global().full_avatar_path(&self.jid);
+                self.avatar = self.wa.store().chat(&self.jid).and_then(|s| s.avatar);
+                let full = self.wa.full_avatar_path(&self.jid);
                 if self.zoom.is_some() && full.exists() {
                     self.zoom = Some(full);
                 }
@@ -500,7 +503,7 @@ impl ChatView {
                 cx.notify();
             }
             Update::Chats => {
-                if let Some(s) = WhatsApp::global().store().chat(&self.jid)
+                if let Some(s) = self.wa.store().chat(&self.jid)
                     && (s.name != self.name || s.unread != self.unread || s.avatar != self.avatar)
                 {
                     self.name = s.name;
@@ -512,7 +515,7 @@ impl ChatView {
             }
             Update::Group(c) if c == self.jid => {
                 if let Some(info) = &mut self.info {
-                    info.members = WhatsApp::global().group_members(&self.jid);
+                    info.members = self.wa.group_members(&self.jid);
                     cx.notify();
                 }
             }
@@ -558,7 +561,7 @@ impl ChatView {
 
     /// Reload everything from the oldest loaded message on; only changed rows are re-measured.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let store = WhatsApp::global().store();
+        let store = self.wa.store();
         let msgs = match self.oldest {
             Some(oldest) => store.messages_from(&self.jid, oldest),
             None => store.messages(&self.jid, None, PAGE),
@@ -618,7 +621,7 @@ impl ChatView {
             .filter(|id| self.prefetched.insert(id.clone()))
             .collect();
         if !ids.is_empty() {
-            WhatsApp::global().prefetch(&self.jid, ids);
+            self.wa.prefetch(&self.jid, ids);
         }
     }
 
@@ -633,7 +636,7 @@ impl ChatView {
         if !self.has_more {
             return;
         }
-        let store = WhatsApp::global().store();
+        let store = self.wa.store();
         let older = store.messages(&self.jid, self.oldest, PAGE);
         if older.len() < PAGE {
             self.has_more = false;
@@ -663,7 +666,7 @@ impl ChatView {
         }
         if !empty && self.last_typing_sent.is_none_or(|t| t.elapsed() > Duration::from_secs(8)) {
             self.last_typing_sent = Some(Instant::now());
-            WhatsApp::global().typing(&self.jid, true);
+            self.wa.typing(&self.jid, true);
         }
         cx.notify();
     }
@@ -671,7 +674,7 @@ impl ChatView {
     fn send(&mut self, cx: &mut Context<Self>) {
         self.interacted(cx);
         let text = self.composer.read(cx).content.trim().to_string();
-        let wa = WhatsApp::global();
+        let wa = self.wa;
         let quote = self.reply_to.as_ref().map(|m| m.id.clone());
         if !self.attachments.is_empty() {
             let files = std::mem::take(&mut self.attachments);
@@ -735,7 +738,7 @@ impl ChatView {
                 let instruction = input.read(cx).content.trim().to_string();
                 if !instruction.is_empty() {
                     this.interacted(cx);
-                    cx.emit(ChatEvent::AskClaude { jid: this.jid.clone(), instruction });
+                    cx.emit(ChatEvent::AskClaude { account: this.wa.account().to_string(), jid: this.jid.clone(), instruction });
                 }
                 this.ask = None;
                 cx.notify();
@@ -758,7 +761,7 @@ impl ChatView {
             cx.notify();
             return;
         }
-        let linked: Vec<String> = crate::wa_reply::linked_projects(&self.jid).into_iter().map(|p| p.id).collect();
+        let linked: Vec<String> = crate::wa_reply::linked_projects(self.wa, &self.jid).into_iter().map(|p| p.id).collect();
         let mut projects: Vec<(String, String, bool)> = workspace_state::StateStore::default_location()
             .load()
             .projects
@@ -779,7 +782,7 @@ impl ChatView {
     /// Click on a message while choosing: first click marks the start, second the end, a third
     /// starts over from that message.
     fn task_mark(&mut self, m: Rc<ChatMessage>, cx: &mut Context<Self>) {
-        let jid = self.jid.clone();
+        let (jid, wa) = (self.jid.clone(), self.wa);
         let Some(t) = self.task.as_mut() else { return };
         match (&t.start, &t.end) {
             (Some(_), None) => t.end = Some(m),
@@ -789,7 +792,7 @@ impl ChatView {
             }
         }
         t.counts = match (&t.start, &t.end) {
-            (Some(a), Some(b)) => crate::wa_task::messages(&jid, &a.id, &b.id).ok().map(|v| whatsapp::task::counts(&v)),
+            (Some(a), Some(b)) => crate::wa_task::messages(wa, &jid, &a.id, &b.id).ok().map(|v| whatsapp::task::counts(&v)),
             _ => None,
         };
         cx.notify();
@@ -798,7 +801,7 @@ impl ChatView {
     fn send_task(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.task.as_ref() else { return };
         let (Some(a), Some(b), Some(project)) = (&t.start, &t.end, &t.project) else { return };
-        let ev = ChatEvent::Task { jid: self.jid.clone(), start: a.id.clone(), end: b.id.clone(), project: project.clone() };
+        let ev = ChatEvent::Task { account: self.wa.account().to_string(), jid: self.jid.clone(), start: a.id.clone(), end: b.id.clone(), project: project.clone() };
         self.task = None;
         self.interacted(cx);
         cx.emit(ev);
@@ -976,7 +979,7 @@ impl ChatView {
             }
         });
         window.focus(&input.focus_handle(cx));
-        let chats = WhatsApp::global().store().chats();
+        let chats = self.wa.store().chats();
         self.forward = Some(Forward { msg, input, chats, picked: Vec::new(), _sub: sub });
         cx.notify();
     }
@@ -984,7 +987,7 @@ impl ChatView {
     fn send_forward(&mut self, cx: &mut Context<Self>) {
         let Some(f) = self.forward.take() else { return };
         if !f.picked.is_empty() {
-            WhatsApp::global().forward(&f.msg.chat, &f.msg.id, f.picked);
+            self.wa.forward(&f.msg.chat, &f.msg.id, f.picked);
             self.interacted(cx);
         }
         cx.notify();
@@ -1158,7 +1161,7 @@ impl ChatView {
             return;
         }
         s.query = q.clone();
-        s.hits = if q.is_empty() { Vec::new() } else { WhatsApp::global().store().search(&q, Some(&self.jid), 1000) };
+        s.hits = if q.is_empty() { Vec::new() } else { self.wa.store().search(&q, Some(&self.jid), 1000) };
         s.current = 0;
         if !s.hits.is_empty() {
             self.jump_to_hit(cx);
@@ -1255,7 +1258,7 @@ impl ChatView {
 
     fn toggle_info(&mut self, cx: &mut Context<Self>) {
         if self.info.take().is_none() {
-            let wa = WhatsApp::global();
+            let wa = self.wa;
             let members = if self.is_group { wa.group_members(&self.jid) } else { None };
             let tab = if self.is_group { InfoTab::Members } else { InfoTab::Media };
             self.info = Some(Info { tab, media: Vec::new(), docs: Vec::new(), links: Vec::new(), members, loaded: false, copied: None });
@@ -1271,9 +1274,9 @@ impl ChatView {
     }
 
     fn load_info(&mut self, cx: &mut Context<Self>) {
-        let jid = self.jid.clone();
+        let (jid, wa) = (self.jid.clone(), self.wa);
         let task = cx.background_executor().spawn(async move {
-            let store = WhatsApp::global().store();
+            let store = wa.store();
             (
                 store.chat_media(&jid, &[MsgKind::Image, MsgKind::Video], 300),
                 store.chat_media(&jid, &[MsgKind::Document, MsgKind::Audio], 300),
@@ -1287,7 +1290,7 @@ impl ChatView {
             let _ = this.update(cx, |this, cx| {
                 let missing: Vec<String> = media.iter().filter(|m| m.media.is_none() && m.kind == MsgKind::Image).map(|m| m.id.clone()).filter(|id| this.prefetched.insert(id.clone())).collect();
                 if !missing.is_empty() {
-                    WhatsApp::global().prefetch(&this.jid, missing);
+                    this.wa.prefetch(&this.jid, missing);
                 }
                 if let Some(info) = &mut this.info {
                     info.media = media;
@@ -1306,7 +1309,7 @@ impl ChatView {
         if self.is_group {
             return None;
         }
-        let canon = WhatsApp::global().store().canonical(&self.jid);
+        let canon = self.wa.store().canonical(&self.jid);
         Some(whatsapp::store::phone_label(&canon))
     }
 
@@ -1323,7 +1326,7 @@ impl ChatView {
             InfoTab::Docs => info.docs.clone(),
             InfoTab::Links => info.links.clone(),
         };
-        let wa = WhatsApp::global();
+        let wa = self.wa;
         let full = wa.full_avatar_path(&self.jid);
         let big = if full.exists() { Some(full) } else { self.avatar.clone() };
         let (contact, push) = if self.is_group { (None, None) } else { wa.store().contact_names(&wa.store().canonical(&self.jid)) };
@@ -1758,11 +1761,11 @@ impl ChatView {
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
         self.interacted(cx);
-        match crate::voice::Recorder::start(&WhatsApp::global().dir().join("tmp")) {
+        match crate::voice::Recorder::start(&self.wa.dir().join("tmp")) {
             Ok(r) => {
                 self.recorder = Some(r);
                 self.error = None;
-                WhatsApp::global().typing(&self.jid, true);
+                self.wa.typing(&self.jid, true);
                 self.start_tick(cx);
             }
             Err(e) => self.error = Some(e.into()),
@@ -1772,17 +1775,17 @@ impl ChatView {
 
     fn stop_recording(&mut self, send: bool, cx: &mut Context<Self>) {
         let Some(rec) = self.recorder.take() else { return };
-        WhatsApp::global().typing(&self.jid, false);
+        self.wa.typing(&self.jid, false);
         if !send {
             rec.cancel();
             cx.notify();
             return;
         }
-        let out = WhatsApp::global().dir().join("tmp");
+        let out = self.wa.dir().join("tmp");
         match rec.finish(&out) {
             Ok((file, secs, wave)) => {
                 let quote = self.reply_to.take().map(|m| m.id.clone());
-                WhatsApp::global().send_voice(&self.jid, file, secs, wave, quote.as_deref());
+                self.wa.send_voice(&self.jid, file, secs, wave, quote.as_deref());
             }
             Err(e) => self.error = Some(e.into()),
         }
@@ -1834,7 +1837,7 @@ impl ChatView {
         }
         let Some(media) = m.media.clone() else {
             self.play_after = Some(m.id.clone());
-            WhatsApp::global().download(&m.chat, &m.id);
+            self.wa.download(&m.chat, &m.id);
             cx.notify();
             return;
         };
@@ -1874,7 +1877,7 @@ impl ChatView {
             Some(p) => cx.emit(ChatEvent::OpenFile(p.clone())),
             None => {
                 self.open_after.insert(m.id.clone());
-                WhatsApp::global().download(&m.chat, &m.id);
+                self.wa.download(&m.chat, &m.id);
                 cx.notify();
             }
         }
@@ -1945,7 +1948,7 @@ impl ChatView {
             return Some(media);
         }
         let ext = if sticker { "png" } else { "jpg" };
-        let dest = WhatsApp::global().dir().join("thumbs").join(format!("{}-{max}.{ext}", key.replace(['/', ':'], "_")));
+        let dest = self.wa.dir().join("thumbs").join(format!("{}-{max}.{ext}", key.replace(['/', ':'], "_")));
         if dest.exists() {
             self.previews.insert(key.to_string(), Some(dest.clone()));
             return Some(dest);
@@ -1986,7 +1989,7 @@ impl ChatView {
         if let Some(p) = self.previews.get(&m.id) {
             return p.clone();
         }
-        let dest = WhatsApp::global().dir().join("thumbs").join(format!("{}-pdf.jpg", m.id.replace(['/', ':'], "_")));
+        let dest = self.wa.dir().join("thumbs").join(format!("{}-pdf.jpg", m.id.replace(['/', ':'], "_")));
         if dest.exists() {
             self.previews.insert(m.id.clone(), Some(dest.clone()));
             return Some(dest);
@@ -2012,7 +2015,7 @@ impl ChatView {
         if let Some(t) = self.thumbs.get(&m.id) {
             return t.clone();
         }
-        let wa = WhatsApp::global();
+        let wa = self.wa;
         let dir = wa.dir().join("thumbs");
         let path = dir.join(format!("{}.jpg", m.id.replace(['/', ':'], "_")));
         let found = if path.exists() {
@@ -2490,7 +2493,7 @@ impl ChatView {
     fn open_phone(&mut self, position: Point<Pixels>, label: String, digits: String, cx: &mut Context<Self>) {
         self.sel = None;
         self.selecting = false;
-        let rx = WhatsApp::global().check_number(&digits);
+        let rx = self.wa.check_number(&digits);
         self.phone_pop = Some(PhonePop { position, label, digits: digits.clone(), state: PhoneState::Checking });
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2545,7 +2548,7 @@ impl ChatView {
             PhoneState::Found(jid) => {
                 let jid = jid.clone();
                 list.child(item("phone-chat", "Enviar mensaje").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let name = WhatsApp::global().store().display_name(&jid);
+                    let name = this.wa.store().display_name(&jid);
                     this.phone_pop = None;
                     cx.emit(ChatEvent::OpenChat { jid: jid.clone(), name });
                     cx.notify();
@@ -2568,7 +2571,7 @@ impl ChatView {
     }
 
     fn render_body(&mut self, m: &Rc<ChatMessage>, cx: &mut Context<Self>) -> AnyElement {
-        let wa = WhatsApp::global();
+        let wa = self.wa;
         let caption = (!m.text.is_empty()).then(|| self.render_text(&m.id, &m.text, theme::TEXT, cx));
         match m.kind {
             MsgKind::Text | MsgKind::Location | MsgKind::Contact | MsgKind::Poll | MsgKind::Other => {
@@ -2801,7 +2804,7 @@ impl ChatView {
         };
         let started = playing || current > 0.;
         if m.kind == MsgKind::Voice && m.media.is_none() {
-            WhatsApp::global().download(&m.chat, &m.id);
+            self.wa.download(&m.chat, &m.id);
         }
         self.ensure_waveform(m, cx);
         let wave = self.waveforms.get(&m.id).cloned().unwrap_or_else(|| placeholder_wave(&m.id));
@@ -2827,7 +2830,7 @@ impl ChatView {
         let waiting = self.play_after.as_deref() == Some(m.id.as_str());
         let avatar = if voice || !mine {
             let who = if mine { whatsapp::service::ME.to_string() } else if self.is_group { m.sender.clone() } else { self.jid.clone() };
-            let path = if !mine && !self.is_group { self.avatar.clone() } else { WhatsApp::global().person_avatar(&who) };
+            let path = if !mine && !self.is_group { self.avatar.clone() } else { self.wa.person_avatar(&who) };
             let name = if mine { "Tú".to_string() } else if self.is_group { m.sender_name.clone() } else { self.name.clone() };
             Some((path, name))
         } else {
@@ -2967,7 +2970,7 @@ impl ChatView {
         }
         let text = match m.transcript.as_deref() {
             None => {
-                WhatsApp::global().transcribe(&m.chat, &m.id);
+                self.wa.transcribe(&m.chat, &m.id);
                 None
             }
             Some(t) => Some(t.trim().to_string()),
@@ -3061,7 +3064,7 @@ impl ChatView {
             let m = m.clone();
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx: &mut Context<Self>| {
                 let emoji = if selected { "" } else { e.as_str() };
-                WhatsApp::global().react(&m.chat, &m.id, emoji);
+                this.wa.react(&m.chat, &m.id, emoji);
                 note_reaction(emoji);
                 this.interacted(cx);
                 this.react_bar = None;
@@ -3196,7 +3199,7 @@ impl ChatView {
                 .child(e.to_string())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let emoji = if selected { "" } else { e2.as_str() };
-                    WhatsApp::global().react(&m2.chat, &m2.id, emoji);
+                    this.wa.react(&m2.chat, &m2.id, emoji);
                     note_reaction(emoji);
                     this.interacted(cx);
                     this.menu = None;
@@ -3247,9 +3250,9 @@ impl ChatView {
             })));
         }
         if m.kind == MsgKind::Sticker && m.media.is_some() {
-            let fav = WhatsApp::global().is_favorite_sticker(&m.chat, &m.id);
+            let fav = self.wa.is_favorite_sticker(&m.chat, &m.id);
             list = list.child(item("m-fav", if fav { "Quitar de favoritos".into() } else { "Añadir a favoritos".into() }).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                WhatsApp::global().toggle_favorite_sticker(&m_fav.chat, &m_fav.id);
+                this.wa.toggle_favorite_sticker(&m_fav.chat, &m_fav.id);
                 this.menu = None;
                 cx.notify();
             })));
@@ -3313,7 +3316,7 @@ impl ChatView {
             .child(div().px(px(12.)).pt(px(4.)).pb(px(6.)).text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child("¿Eliminar mensaje?"))
             .when(for_all, |d| {
                 d.child(item("m-del-all", "Eliminar para todos", theme::DELETED).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    WhatsApp::global().delete_for_everyone(&m_all.chat, &m_all.id);
+                    this.wa.delete_for_everyone(&m_all.chat, &m_all.id);
                     this.sel = None;
                     this.menu = None;
                     this.interacted(cx);
@@ -3321,7 +3324,7 @@ impl ChatView {
                 })))
             })
             .child(item("m-del-me", "Eliminar para mí", theme::DELETED).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                WhatsApp::global().delete_for_me(&m_me.chat, &m_me.id, m_me.ts);
+                this.wa.delete_for_me(&m_me.chat, &m_me.id, m_me.ts);
                 this.sel = None;
                 this.menu = None;
                 this.interacted(cx);
@@ -3415,7 +3418,7 @@ impl ChatView {
     }
 
     fn render_sticker_grid(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let favs = WhatsApp::global().store().stickers();
+        let favs = self.wa.store().stickers();
         if favs.is_empty() {
             div()
                 .p(px(16.))
@@ -3444,15 +3447,15 @@ impl ChatView {
                         .hover(|st| st.bg(theme::rgb(theme::HOVER)))
                         .children(still.map(|p| gpui::img(p).size_full().object_fit(gpui::ObjectFit::Contain)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            WhatsApp::global().send_sticker(&this.jid, &id);
+                            this.wa.send_sticker(&this.jid, &id);
                             this.interacted(cx);
                             this.stickers_open = false;
                             cx.notify();
                         }))
                         .on_mouse_down(MouseButton::Right, {
                             let id = s.id.clone();
-                            cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                                WhatsApp::global().store().remove_sticker(&id);
+                            cx.listener(move |this: &mut Self, _: &MouseDownEvent, _, cx| {
+                                this.wa.store().remove_sticker(&id);
                                 cx.notify();
                             })
                         })
@@ -3468,9 +3471,9 @@ impl ChatView {
             return;
         }
         self.interacted(cx);
-        let (jid, instruction) = (self.jid.clone(), self.composer.read(cx).content.trim().to_string());
+        let (jid, instruction, wa) = (self.jid.clone(), self.composer.read(cx).content.trim().to_string(), self.wa);
         self.error = None;
-        let task = cx.background_executor().spawn(async move { crate::wa_reply::suggest(&jid, &instruction) });
+        let task = cx.background_executor().spawn(async move { crate::wa_reply::suggest(wa, &jid, &instruction) });
         self.drafting = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3895,7 +3898,7 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.unread_pending && window.is_window_active() {
             self.unread_pending = false;
-            WhatsApp::global().mark_read(&self.jid);
+            self.wa.mark_read(&self.jid);
         }
         let typing = self.typing.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(8)).map(|(w, _)| match w {
             Some(w) => format!("{} está escribiendo…", w.trim_start_matches('~')),

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -89,9 +89,11 @@ impl Shared {
 pub struct WhatsApp {
     shared: Arc<Shared>,
     rt: tokio::runtime::Runtime,
+    account: String,
 }
 
-static GLOBAL: OnceLock<WhatsApp> = OnceLock::new();
+/// One service per account, created on first use and kept for the process (D25).
+static SERVICES: Mutex<Vec<&'static WhatsApp>> = Mutex::new(Vec::new());
 
 /// `<state dir>/whatsapp` (`~/Library/Application Support/juan-terminal/whatsapp` on macOS).
 pub fn data_dir() -> PathBuf {
@@ -156,44 +158,73 @@ fn image_thumb(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 }
 
 impl WhatsApp {
-    /// The process-wide service (created on first use; reconnects if a session exists).
+    /// The service of the account shown in the WhatsApp tab (see [`crate::accounts`]).
     pub fn global() -> &'static WhatsApp {
-        GLOBAL.get_or_init(|| {
-            let dir = data_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            let store = Arc::new(Store::open(&dir.join("cache.db")).expect("whatsapp cache"));
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("whatsapp").enable_all().build().expect("tokio runtime");
-            let shared = Arc::new(Shared {
-                store,
-                dir,
-                subs: Mutex::new(Vec::new()),
-                status: Mutex::new(Status::Idle),
-                client: Mutex::new(None),
-                bot: Mutex::new(None),
-                open: Mutex::new(HashSet::new()),
-                downloading: Mutex::new(HashSet::new()),
-                pending: Mutex::new(HashMap::new()),
-                next_id: AtomicU64::new(1),
-                last_claude_send: Mutex::new(None),
-                avatars_running: Mutex::new(false),
-                avatar_tried: Mutex::new(HashSet::new()),
-                transcribing: Mutex::new(HashSet::new()),
-                members: Mutex::new(HashMap::new()),
-                prefetch_slots: tokio::sync::Semaphore::new(4),
-                whisper: tokio::sync::Mutex::new(()),
-            });
-            let wa = WhatsApp { shared, rt };
-            wa.start_ipc();
-            if wa.is_paired() {
-                wa.start();
-            }
-            wa
-        })
+        Self::of(&crate::accounts::selected())
     }
 
-    /// Already created (doesn't start the service).
+    /// The selected account's service if it was created already (doesn't start one).
     pub fn try_global() -> Option<&'static WhatsApp> {
-        GLOBAL.get()
+        let id = crate::accounts::selected();
+        SERVICES.lock().ok()?.iter().copied().find(|w| w.account == id)
+    }
+
+    /// The service of account `account` (created on first use; reconnects if linked).
+    pub fn of(account: &str) -> &'static WhatsApp {
+        let mut list = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = list.iter().copied().find(|w| w.account == account) {
+            return w;
+        }
+        let wa: &'static WhatsApp = Box::leak(Box::new(Self::create(account)));
+        list.push(wa);
+        drop(list);
+        wa.start_ipc();
+        if wa.is_paired() {
+            wa.start();
+        }
+        wa
+    }
+
+    /// Services created so far.
+    pub fn running() -> Vec<&'static WhatsApp> {
+        SERVICES.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    /// Whether account `account` was linked to a phone (without starting its service).
+    pub fn account_linked(account: &str) -> bool {
+        crate::accounts::dir(account).join("session.db").exists()
+    }
+
+    fn create(account: &str) -> WhatsApp {
+        let dir = crate::accounts::dir(account);
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Arc::new(Store::open(&dir.join("cache.db")).expect("whatsapp cache"));
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("whatsapp").enable_all().build().expect("tokio runtime");
+        let shared = Arc::new(Shared {
+            store,
+            dir,
+            subs: Mutex::new(Vec::new()),
+            status: Mutex::new(Status::Idle),
+            client: Mutex::new(None),
+            bot: Mutex::new(None),
+            open: Mutex::new(HashSet::new()),
+            downloading: Mutex::new(HashSet::new()),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            last_claude_send: Mutex::new(None),
+            avatars_running: Mutex::new(false),
+            avatar_tried: Mutex::new(HashSet::new()),
+            transcribing: Mutex::new(HashSet::new()),
+            members: Mutex::new(HashMap::new()),
+            prefetch_slots: tokio::sync::Semaphore::new(4),
+            whisper: tokio::sync::Mutex::new(()),
+        });
+        WhatsApp { shared, rt, account: account.to_string() }
+    }
+
+    /// Id of this service's account ([`crate::accounts::MAIN`] for the first one).
+    pub fn account(&self) -> &str {
+        &self.account
     }
 
     pub fn store(&self) -> &Arc<Store> {

@@ -68,7 +68,7 @@ impl WaTasksPage {
             Status::Failed(_) => ("Falló", theme::DELETED),
         };
         let when = chrono::TimeZone::timestamp_opt(&chrono::Local, t.created, 0).single().map(|d| d.format("%d/%m %H:%M").to_string()).unwrap_or_default();
-        let mut meta = format!("{} · {} · {when}", t.chat_name, t.project_name);
+        let mut meta = format!("{} · {}{} · {when}", t.chat_name, t.project_name, wa_auto::account_suffix(&t.account));
         if let Some(b) = &t.branch {
             meta.push_str(&format!(" · {b}"));
         }
@@ -97,10 +97,10 @@ impl WaTasksPage {
                 cx.notify();
             })));
         }
-        let (jid, name) = (t.chat.clone(), t.chat_name.clone());
+        let (account, jid, name) = (t.account.clone(), t.chat.clone(), t.chat_name.clone());
         actions = actions.child(button(("wa-t-chat", ix), "icons/whatsapp.svg", "Abrir chat").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            let (jid, name) = (jid.clone(), name.clone());
-            let _ = this.ws.update(cx, |w, cx| w.open_chat_later(jid, name, cx));
+            let (account, jid, name) = (account.clone(), jid.clone(), name.clone());
+            let _ = this.ws.update(cx, |w, cx| w.open_chat_later(account, jid, name, cx));
             let _ = window;
         })));
         if t.status != Status::Working {

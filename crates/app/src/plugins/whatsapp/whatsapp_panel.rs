@@ -18,6 +18,15 @@ pub enum WhatsAppPanelEvent {
     OpenChat { jid: String, name: String },
     /// "Pedir a Claude…": open a Claude Code session about this chat with the instruction.
     AskClaude { jid: String, instruction: String },
+    /// Another account was selected, added or removed: the panel is rebuilt for it (D25).
+    AccountChanged,
+}
+
+/// What the account name input is for.
+#[derive(Clone)]
+enum AcctMode {
+    Add,
+    Rename(String),
 }
 
 /// Label-chip value for "Sin etiqueta" (chats without any label).
@@ -129,6 +138,13 @@ pub struct WhatsAppPanel {
     _reload: Option<Task<()>>,
     _sub: Subscription,
     _label_sub: Subscription,
+    acct_input: Entity<TextInput>,
+    acct_mode: Option<AcctMode>,
+    /// Right-click menu on an account chip: (position, account id).
+    acct_menu: Option<(gpui::Point<gpui::Pixels>, String)>,
+    /// "Quitar cuenta" clicked once.
+    acct_confirm: bool,
+    _acct_sub: Subscription,
 }
 
 impl EventEmitter<WhatsAppPanelEvent> for WhatsAppPanel {}
@@ -206,7 +222,14 @@ impl WhatsAppPanel {
             }
             TextInputEvent::Changed => {}
         });
+        let acct_input = cx.new(|cx| TextInput::new("Nombre (ej. Empresa)", cx));
+        let acct_sub = cx.subscribe(&acct_input, |this, _, e: &TextInputEvent, cx| this.on_account_input(e, cx));
         let mut this = Self {
+            acct_input,
+            acct_mode: None,
+            acct_menu: None,
+            acct_confirm: false,
+            _acct_sub: acct_sub,
             status: wa.status(),
             all: Rc::new(Vec::new()),
             chats: Rc::new(Vec::new()),
@@ -947,6 +970,160 @@ impl WhatsAppPanel {
             .into_any_element()
     }
 
+    // ---- accounts (D25) ----
+
+    fn on_account_input(&mut self, e: &TextInputEvent, cx: &mut Context<Self>) {
+        match e {
+            TextInputEvent::Submit { .. } => {
+                let name = self.acct_input.read(cx).content.trim().to_string();
+                match self.acct_mode.take() {
+                    Some(AcctMode::Add) => {
+                        whatsapp::accounts::add(&name);
+                        cx.emit(WhatsAppPanelEvent::AccountChanged);
+                    }
+                    Some(AcctMode::Rename(id)) => {
+                        whatsapp::accounts::rename(&id, &name);
+                    }
+                    None => {}
+                }
+                self.acct_input.update(cx, |i, cx| i.set_text("", cx));
+                cx.notify();
+            }
+            TextInputEvent::Cancel => {
+                self.acct_mode = None;
+                self.acct_input.update(cx, |i, cx| i.set_text("", cx));
+                cx.notify();
+            }
+            TextInputEvent::Changed => {}
+        }
+    }
+
+    fn start_account_input(&mut self, mode: AcctMode, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match &mode {
+            AcctMode::Rename(id) => whatsapp::accounts::name(id),
+            AcctMode::Add => String::new(),
+        };
+        self.acct_input.update(cx, |i, cx| i.set_text(&text, cx));
+        self.acct_mode = Some(mode);
+        self.acct_menu = None;
+        let fh = self.acct_input.focus_handle(cx);
+        window.focus(&fh);
+        cx.notify();
+    }
+
+    /// Account chips on top of the panel: switch with a click, "+" adds one (linked with its
+    /// own QR), right-click renames or removes.
+    fn render_accounts(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let selected = whatsapp::accounts::selected();
+        let accounts = whatsapp::accounts::list();
+        let running = WhatsApp::running();
+        let mut row = div().id("wa-accounts").flex().items_center().gap(px(6.)).px(px(10.)).pb(px(6.)).flex_none().overflow_x_scroll();
+        for (i, a) in accounts.iter().enumerate() {
+            let on = a.id == selected;
+            let unread = if on { 0 } else { running.iter().find(|w| w.account() == a.id).map(|w| w.store().total_unread()).unwrap_or(0) };
+            let (id_click, id_menu) = (a.id.clone(), a.id.clone());
+            row = row.child(
+                div()
+                    .id(("wa-acct", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .border_1()
+                    .border_color(theme::rgb(if on { wa_ui::GREEN } else { theme::BORDER }))
+                    .when(on, |d| d.bg(gpui::Hsla { a: 0.16, ..theme::rgb(wa_ui::GREEN) }).font_weight(gpui::FontWeight::SEMIBOLD))
+                    .text_color(theme::rgb(if on { theme::TEXT } else { theme::TEXT_MUTED }))
+                    .hover(|s| s.glass_hover())
+                    .child(a.name.clone())
+                    .when(unread > 0, |d| {
+                        d.child(div().px(px(5.)).rounded_full().bg(theme::rgb(wa_ui::GREEN)).text_size(px(10.)).text_color(theme::rgb(0x0b141a)).child(unread.to_string()))
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if whatsapp::accounts::selected() != id_click {
+                            whatsapp::accounts::select(&id_click);
+                            this.acct_menu = None;
+                            cx.emit(WhatsAppPanelEvent::AccountChanged);
+                        }
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                            this.acct_menu = Some((e.position, id_menu.clone()));
+                            this.acct_confirm = false;
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        let adding = self.acct_mode.is_some();
+        row = row.child(if adding {
+            div()
+                .flex_none()
+                .w(px(150.))
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(12.))
+                .glass()
+                .text_size(px(12.))
+                .child(self.acct_input.clone())
+                .into_any_element()
+        } else {
+            div()
+                .id("wa-acct-add")
+                .flex_none()
+                .px(px(9.))
+                .py(px(3.))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(theme::rgb(theme::TEXT_MUTED))
+                .hover(|s| s.glass_hover())
+                .child("+ Cuenta")
+                .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Agregar otra cuenta de WhatsApp (personal, empresa…)")).into())
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_account_input(AcctMode::Add, window, cx)))
+                .into_any_element()
+        });
+        row.into_any_element()
+    }
+
+    /// Right-click menu of an account chip.
+    fn render_account_menu(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (pos, id) = self.acct_menu.clone()?;
+        let mut list = menu_box(cx.listener(|this, _, _, cx| {
+            this.acct_menu = None;
+            cx.notify();
+        }));
+        let rid = id.clone();
+        list = list.child(menu_row("wa-acct-rename").child("Renombrar").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_account_input(AcctMode::Rename(rid.clone()), window, cx))));
+        if id != whatsapp::accounts::MAIN {
+            let confirm = self.acct_confirm;
+            list = list.child(
+                menu_row("wa-acct-remove")
+                    .text_color(theme::rgb(theme::DELETED))
+                    .child(if confirm { "¿Seguro? Cierra la sesión de esta cuenta" } else { "Quitar cuenta" })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.acct_confirm {
+                            this.acct_confirm = true;
+                            cx.notify();
+                            return;
+                        }
+                        WhatsApp::of(&id).logout();
+                        whatsapp::accounts::remove(&id);
+                        this.acct_menu = None;
+                        cx.emit(WhatsAppPanelEvent::AccountChanged);
+                    })),
+            );
+        }
+        Some(gpui::deferred(gpui::anchored().position(pos).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
+    }
+
     fn render_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if let Some((pos, id)) = self.label_menu {
             let label = self.labels.iter().find(|l| l.id == id);
@@ -1169,11 +1346,15 @@ impl Render for WhatsAppPanel {
         let hits = self.hits.clone();
         let searching = !self.query.read(cx).content.trim().is_empty();
         let menu = self.render_menu(window, cx);
+        let acct_menu = self.render_account_menu(cx);
+        let accounts = self.render_accounts(cx);
         div()
             .flex()
             .flex_col()
             .size_full()
             .children(menu)
+            .children(acct_menu)
+            .child(accounts)
             .when(linked && !full_card, |d| {
                 d.child(
                     div()

@@ -41,8 +41,10 @@ pub fn init(cx: &mut gpui::App) {
             }
             was = now;
             let ok = cx.update(|cx| {
-                if now && let Some(wa) = whatsapp::WhatsApp::try_global() {
-                    wa.reconnect();
+                if now {
+                    for wa in whatsapp::WhatsApp::running() {
+                        wa.reconnect();
+                    }
                 }
                 cx.refresh_windows();
             });

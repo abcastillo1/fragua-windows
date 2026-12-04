@@ -20,8 +20,8 @@ const TRANSCRIBE_LAST: usize = 5;
 const READ_TOOLS: &str = "mcp__juan-terminal__whatsapp_read_chat,mcp__juan-terminal__whatsapp_search,mcp__juan-terminal__whatsapp_get_media,mcp__juan-terminal__whatsapp_list_chats";
 
 /// Projects linked (through labels) to chat `jid`.
-pub fn linked_projects(jid: &str) -> Vec<workspace_state::Project> {
-    let store = WhatsApp::global().store();
+pub fn linked_projects(wa: &WhatsApp, jid: &str) -> Vec<workspace_state::Project> {
+    let store = wa.store();
     let Some(chat) = store.chat(jid) else { return Vec::new() };
     let ids: Vec<String> = store.labels().into_iter().filter(|l| chat.labels.contains(&l.id)).filter_map(|l| l.project).collect();
     if ids.is_empty() {
@@ -76,8 +76,7 @@ fn project_brief(projects: &[workspace_state::Project], read_only: bool) -> Stri
 }
 
 /// Everything Claude should know about the chat, as text.
-fn context(jid: &str) -> String {
-    let wa = WhatsApp::global();
+fn context(wa: &WhatsApp, jid: &str) -> String {
     let store = wa.store();
     let mut msgs = store.messages(jid, None, HISTORY);
     // Make sure the latest voice notes have their text.
@@ -121,7 +120,7 @@ fn context(jid: &str) -> String {
     out
 }
 
-fn prompt(jid: &str, instruction: &str, projects: &[workspace_state::Project]) -> String {
+fn prompt(wa: &WhatsApp, jid: &str, instruction: &str, projects: &[workspace_state::Project]) -> String {
     let mut p = String::from(
         "Eres mi asistente para WhatsApp. Redacta el mensaje que yo (\"Yo\") debería enviar AHORA en este chat, respondiendo a lo más reciente que quede pendiente.\n\
          Reglas:\n\
@@ -136,7 +135,7 @@ fn prompt(jid: &str, instruction: &str, projects: &[workspace_state::Project]) -
         p.push_str(&format!("\nIndicación mía para esta respuesta (o borrador a mejorar): {instruction}\n"));
     }
     p.push_str("\n--- CONTEXTO DEL CHAT ---\n");
-    p.push_str(&context(jid));
+    p.push_str(&context(wa, jid));
     p
 }
 
@@ -175,10 +174,10 @@ fn gate_settings() -> Option<PathBuf> {
 
 /// Suggested reply for `jid` (blocking: tens of seconds, minutes when it digs into a project).
 /// `instruction` is whatever the user had typed in the composer.
-pub fn suggest(jid: &str, instruction: &str) -> Result<String, String> {
+pub fn suggest(wa: &WhatsApp, jid: &str, instruction: &str) -> Result<String, String> {
     let claude = crate::moli::claude_bin().ok_or("No encontré `claude` instalado.")?;
-    let projects = linked_projects(jid);
-    let prompt = prompt(jid, instruction, &projects);
+    let projects = linked_projects(wa, jid);
+    let prompt = prompt(wa, jid, instruction, &projects);
     let folders = project_folders(&projects);
     let mut cmd = platform::command(claude);
     cmd.args(["-p", "--output-format", "text"]);
@@ -243,8 +242,8 @@ pub struct AskPlan {
 }
 
 /// Blocking (may transcribe voice notes).
-pub fn ask_plan(jid: &str, instruction: &str) -> Result<AskPlan, String> {
-    let projects = linked_projects(jid);
+pub fn ask_plan(wa: &WhatsApp, jid: &str, instruction: &str) -> Result<AskPlan, String> {
+    let projects = linked_projects(wa, jid);
     let folders = project_folders(&projects);
     let mut p = String::from(
         "Te paso una conversación de mi WhatsApp y una instrucción sobre ella. Haz lo que pide la instrucción.\n\
@@ -255,7 +254,7 @@ pub fn ask_plan(jid: &str, instruction: &str) -> Result<AskPlan, String> {
     p.push_str(&format!("\nINSTRUCCIÓN: {instruction}\n"));
     p.push_str(&project_brief(&projects, false));
     p.push_str("\n--- CONTEXTO DEL CHAT ---\n");
-    p.push_str(&context(jid));
+    p.push_str(&context(wa, jid));
     let dir = workspace_state::state_dir().join("wa-ask");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Keep only the latest few prompt files.

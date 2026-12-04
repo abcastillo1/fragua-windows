@@ -71,7 +71,7 @@ fn text(s: impl Into<String>) -> Value {
 }
 
 fn store() -> Result<Store, String> {
-    let path = whatsapp::data_dir().join("cache.db");
+    let path = whatsapp::accounts::dir(&whatsapp::accounts::selected()).join("cache.db");
     if !path.exists() {
         return Err("WhatsApp no está vinculado en Fragua (abre la pestaña WhatsApp en la barra lateral y escanea el QR).".into());
     }
@@ -220,7 +220,7 @@ fn get_media(args: &Value) -> Result<Vec<Value>, String> {
     }
     let path = match m.media {
         Some(p) => p,
-        None => PathBuf::from(whatsapp::ipc::request_download(&whatsapp::data_dir(), &jid, id)?),
+        None => PathBuf::from(whatsapp::ipc::request_download(&whatsapp::accounts::dir(&whatsapp::accounts::selected()), &jid, id)?),
     };
     let mut out = vec![text(format!("Archivo: {}", path.display()))];
     if matches!(m.kind, MsgKind::Image | MsgKind::Sticker) {
@@ -250,7 +250,7 @@ fn send(args: &Value) -> Result<Vec<Value>, String> {
         files,
         quote: arg_str(args, "reply_to").map(str::to_string),
     };
-    whatsapp::ipc::request_send(&whatsapp::data_dir(), &req).map(|m| vec![text(m)])
+    whatsapp::ipc::request_send(&whatsapp::accounts::dir(&whatsapp::accounts::selected()), &req).map(|m| vec![text(m)])
 }
 
 pub fn call(name: &str, args: &Value) -> Option<(Vec<Value>, bool)> {

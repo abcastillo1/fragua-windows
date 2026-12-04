@@ -41,6 +41,9 @@ pub enum Status {
 pub struct AutoTask {
     /// Timestamp-based, also the folder and worktree name.
     pub id: String,
+    /// WhatsApp account the chat belongs to (D25; empty: the main one).
+    #[serde(default)]
+    pub account: String,
     pub chat: String,
     pub chat_name: String,
     pub project: String,
@@ -172,12 +175,18 @@ static SCHEDULE: Mutex<Option<Schedule>> = Mutex::new(None);
 static WAKE: Condvar = Condvar::new();
 static SCHEDULER: AtomicBool = AtomicBool::new(false);
 
-/// Called for every `Update::Messages(chat)`. Cheap: a label check and the newest message.
-pub fn on_messages(chat: &str) {
+/// Schedule key and cursor key: account and chat.
+fn key(account: &str, chat: &str) -> String {
+    format!("{account}\u{1}{chat}")
+}
+
+/// Called for every `Update::Messages(chat)` of account `wa`. Cheap: a label check and the
+/// newest message.
+pub fn on_messages(wa: &WhatsApp, chat: &str) {
     if !crate::plugins::setting(crate::plugins::WHATSAPP, SETTING) {
         return;
     }
-    let store = WhatsApp::global().store();
+    let store = wa.store();
     let Some(summary) = store.chat(chat) else { return };
     if summary.labels.is_empty() || !store.labels().iter().any(|l| l.project.is_some() && summary.labels.contains(&l.id)) {
         return;
@@ -188,11 +197,12 @@ pub fn on_messages(chat: &str) {
     }
     let mut g = SCHEDULE.lock().unwrap_or_else(|e| e.into_inner());
     let s = g.get_or_insert_with(|| Schedule { due: HashMap::new(), last: HashMap::new() });
-    if s.last.get(chat) == Some(&newest.id) {
+    let k = key(wa.account(), chat);
+    if s.last.get(&k) == Some(&newest.id) {
         return;
     }
-    s.last.insert(chat.to_string(), newest.id);
-    s.due.insert(chat.to_string(), Instant::now() + Duration::from_secs(autotask::QUIET_SECS));
+    s.last.insert(k.clone(), newest.id);
+    s.due.insert(k, Instant::now() + Duration::from_secs(autotask::QUIET_SECS));
     drop(g);
     if !SCHEDULER.swap(true, Ordering::SeqCst) {
         let _ = std::thread::Builder::new().name("wa-auto".into()).spawn(scheduler);
@@ -217,7 +227,8 @@ fn scheduler() {
                 }
             }
         };
-        if let Err(e) = detect(&chat) {
+        let (account, chat) = chat.split_once('\u{1}').unwrap_or(("", &chat));
+        if let Err(e) = detect(account, chat) {
             eprintln!("wa-auto {chat}: {e}");
         }
     }
@@ -244,14 +255,15 @@ fn ask_haiku(prompt: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn detect(chat: &str) -> Result<(), String> {
-    let project = crate::wa_reply::linked_projects(chat).into_iter().next().ok_or("sin proyecto vinculado")?;
-    let wa = WhatsApp::global();
+fn detect(account: &str, chat: &str) -> Result<(), String> {
+    let wa = WhatsApp::of(account);
+    let project = crate::wa_reply::linked_projects(wa, chat).into_iter().next().ok_or("sin proyecto vinculado")?;
     let store = wa.store();
+    let ck = key(account, chat);
     let msgs = store.messages(chat, None, autotask::MAX_NEW + autotask::CONTEXT);
     let newest = msgs.last().map(|m| m.ts).unwrap_or(0);
     // First time for this chat: only the last half hour counts as new.
-    let cursor = with_book(|b| (b.cursors.get(chat).copied(), false)).unwrap_or_else(|| whatsapp::store::now() - 1800);
+    let cursor = with_book(|b| (b.cursors.get(&ck).copied(), false)).unwrap_or_else(|| whatsapp::store::now() - 1800);
     let mut new = autotask::fresh(&msgs, cursor);
     if new.is_empty() {
         return Ok(());
@@ -278,13 +290,14 @@ fn detect(chat: &str) -> Result<(), String> {
     let answer = ask_haiku(&autotask::prompt(&chat_name, &project.name, &before, &new));
     // Looked at, whatever the answer: the same messages aren't classified again.
     with_book(|b| {
-        b.cursors.insert(chat.to_string(), newest);
+        b.cursors.insert(ck.clone(), newest);
         ((), true)
     });
     let Some(v) = autotask::parse(&answer?, &new)? else { return Ok(()) };
     let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let task = AutoTask {
         id: id.clone(),
+        account: account.to_string(),
         chat: chat.to_string(),
         chat_name: chat_name.clone(),
         project: project.id.clone(),
@@ -308,7 +321,7 @@ fn detect(chat: &str) -> Result<(), String> {
         b.tasks.push(task);
         ((), true)
     });
-    crate::notify::notify(crate::notify::Source::WhatsApp, "Tarea detectada", &format!("{chat_name} · {}", project.name), &format!("{} — Claude empieza a trabajarla en una rama aparte", v.title));
+    crate::notify::notify(crate::notify::Source::WhatsApp, "Tarea detectada", &format!("{chat_name} · {}{}", project.name, account_suffix(account)), &format!("{} — Claude empieza a trabajarla en una rama aparte", v.title));
     work_in_background(&id);
     Ok(())
 }
@@ -423,7 +436,7 @@ fn work(id: &str) -> Result<(), String> {
         t.cwd = Some(cwd.clone());
     });
     // Task folder next to the worktree.
-    let g = crate::wa_task::gather(&t.chat, &t.start, &t.end, &dir_for(id).join("tarea"))?;
+    let g = crate::wa_task::gather(WhatsApp::of(&t.account), &t.chat, &t.start, &t.end, &dir_for(id).join("tarea"))?;
     let placed = crate::wa_task::place(&g, &project, "auto")?;
     let instructions = format!("Proyecto: **{}** · rama `{branch}`\n\nResumen del pedido: {}\n\n{INSTRUCTIONS}", project.name, t.summary);
     let doc = crate::wa_task::document(&g, &placed, &instructions);
@@ -517,4 +530,9 @@ pub fn discard(id: &str) -> Result<(), String> {
         ((), true)
     });
     Ok(())
+}
+
+/// " · Empresa" when there are several WhatsApp accounts, so it's clear which one.
+pub fn account_suffix(account: &str) -> String {
+    if whatsapp::accounts::list().len() > 1 { format!(" · {}", whatsapp::accounts::name(account)) } else { String::new() }
 }
