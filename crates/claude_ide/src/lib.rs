@@ -238,16 +238,42 @@ fn remove_stale_lockfiles(dir: &Path) {
             continue; // never touch other IDEs' files
         }
         let pid = v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-        // kill(pid, 0) fails with ESRCH when the process is gone.
-        let alive = pid > 0 && (unsafe { kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1));
+        let alive = pid > 0 && process_alive(pid);
         if !alive {
             let _ = std::fs::remove_file(&p);
         }
     }
 }
 
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
+#[cfg(unix)]
+fn process_alive(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // kill(pid, 0) fails with ESRCH when the process is gone (EPERM: alive, not ours).
+    (unsafe { kill(pid, 0) }) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: i32) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+    // PROCESS_QUERY_LIMITED_INFORMATION; STILL_ACTIVE = 259.
+    unsafe {
+        let h = OpenProcess(0x1000, 0, pid as u32);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == 259
+    }
 }
 
 fn write_lockfile(inner: &Inner) -> anyhow::Result<()> {
