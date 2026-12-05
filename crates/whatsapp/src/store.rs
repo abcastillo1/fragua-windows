@@ -158,6 +158,7 @@ impl Store {
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        add_functions(&conn)?;
         conn.execute_batch(SCHEMA)?;
         // Added later: local-only "important" flag (only these count toward the Dock badge).
         let _ = conn.execute("ALTER TABLE chats ADD COLUMN important INTEGER NOT NULL DEFAULT 0", []);
@@ -192,6 +193,7 @@ impl Store {
     pub fn open_read_only(path: &Path) -> anyhow::Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        add_functions(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -227,12 +229,27 @@ impl Store {
             let tx = db.unchecked_transaction();
             if let Ok(tx) = tx {
                 let _ = tx.execute("INSERT OR IGNORE INTO chats(jid,name,is_group) SELECT ?2,name,is_group FROM chats WHERE jid=?1", params![lid, pn]);
+                // Keep what the user set on the LID chat (archived, pinned, muted, favourite)
+                // and its picture.
+                let _ = tx.execute(
+                    "UPDATE chats SET
+                        archived=MAX(archived,(SELECT archived FROM chats WHERE jid=?1)),
+                        pinned=MAX(pinned,(SELECT pinned FROM chats WHERE jid=?1)),
+                        muted_until=(SELECT CASE WHEN chats.muted_until=-1 OR l.muted_until=-1 THEN -1 ELSE MAX(chats.muted_until,l.muted_until) END FROM chats l WHERE l.jid=?1),
+                        important=MAX(important,(SELECT important FROM chats WHERE jid=?1)),
+                        avatar=COALESCE(avatar,(SELECT avatar FROM chats WHERE jid=?1)),
+                        avatar_checked=MAX(avatar_checked,(SELECT avatar_checked FROM chats WHERE jid=?1))
+                     WHERE jid=?2",
+                    params![lid, pn],
+                );
                 let _ = tx.execute(
                     "UPDATE chats SET last_ts=MAX(last_ts,(SELECT last_ts FROM chats WHERE jid=?1)), unread=unread+(SELECT unread FROM chats WHERE jid=?1) WHERE jid=?2",
                     params![lid, pn],
                 );
                 let _ = tx.execute("UPDATE OR IGNORE messages SET chat=?2 WHERE chat=?1", params![lid, pn]);
                 let _ = tx.execute("UPDATE OR IGNORE reactions SET chat=?2 WHERE chat=?1", params![lid, pn]);
+                // Rows that collided (already there under the phone number) stay orphaned.
+                let _ = tx.execute("DELETE FROM reactions WHERE chat=?1", [lid]);
                 let _ = tx.execute("UPDATE OR IGNORE chat_labels SET jid=?2 WHERE jid=?1", params![lid, pn]);
                 let _ = tx.execute("DELETE FROM chat_labels WHERE jid=?1", [lid]);
                 let _ = tx.execute("DELETE FROM chats WHERE jid=?1", [lid]);
@@ -756,9 +773,10 @@ impl Store {
     /// the search to one conversation.
     pub fn search(&self, query: &str, chat: Option<&str>, limit: usize) -> Vec<ChatMessage> {
         let db = self.db();
-        let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        // SQLite's LIKE folds ASCII only: compare Unicode-lowercased text ("JOSÉ" ~ "josé").
+        let like = format!("%{}%", query.to_lowercase().replace('%', "\\%").replace('_', "\\_"));
         let sql = format!(
-            "SELECT {} FROM messages m WHERE text LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR chat=?2)
+            "SELECT {} FROM messages m WHERE wa_lower(text) LIKE ?1 ESCAPE '\\' AND (?2 IS NULL OR chat=?2)
              AND (?2 IS NOT NULL OR NOT EXISTS (SELECT 1 FROM chats c WHERE c.jid=m.chat AND c.archived=1))
              ORDER BY ts DESC LIMIT ?3",
             Self::MSG_COLS
@@ -890,6 +908,15 @@ impl Store {
     pub fn total_unread(&self) -> u32 {
         self.chats().iter().filter(|c| c.important).map(|c| c.unread).sum()
     }
+}
+
+/// SQL helpers: `wa_lower(text)` is Unicode lowercase (SQLite's lower() and LIKE fold ASCII
+/// only, so "Ñ"/"É" didn't match "ñ"/"é" in searches).
+fn add_functions(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function("wa_lower", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        Ok(ctx.get::<Option<String>>(0)?.map(|s| s.to_lowercase()))
+    })
 }
 
 /// New value of `status` given `new` (a SQL parameter): statuses only move forward, except that

@@ -54,6 +54,26 @@ fn receipts_clear_failed_and_history_failed_keeps_status() {
 }
 
 #[test]
+fn lid_alias_keeps_archived_and_muted() {
+    let st = Store::open(&tmp()).unwrap();
+    st.insert_message(&msg("777@lid", "x1", 50, "hola", false, false));
+    st.upsert_chat("777@lid", &ChatMeta { archived: Some(true), muted_until: Some(-1), ..Default::default() });
+    st.set_alias("777@lid", "57311@s.whatsapp.net");
+    assert!(st.is_archived("57311@s.whatsapp.net"), "archived kept");
+    assert!(st.is_muted("57311@s.whatsapp.net"), "muted kept");
+}
+
+#[test]
+fn search_folds_case_of_accented_letters() {
+    let st = Store::open(&tmp()).unwrap();
+    st.insert_message(&msg("555@s.whatsapp.net", "s1", 10, "Hola JOSÉ, ya llegó el Ñandú", false, false));
+    assert_eq!(st.search("josé", None, 10).len(), 1);
+    assert_eq!(st.search("ñandú", None, 10).len(), 1);
+    assert_eq!(st.search("LLEGÓ", None, 10).len(), 1);
+    assert_eq!(st.search("100%", None, 10).len(), 0, "% is literal");
+}
+
+#[test]
 fn archived_and_hidden_are_excluded() {
     let st = Store::open(&tmp()).unwrap();
     st.insert_message(&msg("333@s.whatsapp.net", "c1", 10, "x", false, false));
@@ -86,7 +106,7 @@ fn search_status_reactions_resolve() {
     st.insert_message(&msg("444@s.whatsapp.net", "m1", 1, "Reunión mañana 100% confirmada", true, false));
     st.insert_message(&msg("444@s.whatsapp.net", "m2", 2, "perfecto", false, false));
     assert_eq!(st.search("100%", None, 10).len(), 1, "% is literal");
-    assert_eq!(st.search("REUNIÓN", Some("444@s.whatsapp.net"), 10).len(), 0, "LIKE is ASCII case-insensitive only");
+    assert_eq!(st.search("REUNIÓN", Some("444@s.whatsapp.net"), 10).len(), 1, "accented letters fold case too (wa_lower)");
     assert_eq!(st.search("reunión", Some("444@s.whatsapp.net"), 10).len(), 1);
     st.set_status("444@s.whatsapp.net", &["m1".into()], MsgStatus::Read);
     st.set_status("444@s.whatsapp.net", &["m1".into()], MsgStatus::Delivered);

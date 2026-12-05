@@ -85,8 +85,9 @@ pub fn duration(secs: u32) -> String {
 /// Status to show for one of our messages. With read receipts off in the account's privacy
 /// settings, WhatsApp hides "read" in 1:1 chats (it's reciprocal), so it shows as delivered.
 /// Groups always show reads; voice notes keep "played", which that setting doesn't disable.
-pub fn shown_status(status: MsgStatus, is_group: bool) -> MsgStatus {
-    if status == MsgStatus::Read && !is_group && whatsapp::WhatsApp::global().read_receipts_disabled() {
+/// `wa`: the account the message belongs to (not necessarily the selected one).
+pub fn shown_status(wa: &whatsapp::WhatsApp, status: MsgStatus, is_group: bool) -> MsgStatus {
+    if status == MsgStatus::Read && !is_group && wa.read_receipts_disabled() {
         MsgStatus::Delivered
     } else {
         status

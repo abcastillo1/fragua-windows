@@ -118,8 +118,9 @@ pub struct WhatsAppPanel {
     menu: Option<(gpui::Point<gpui::Pixels>, Vec<String>)>,
     /// Chats picked with ⌘-click / ⇧-click for bulk actions (archive, labels, favourites).
     selected: std::collections::HashSet<String>,
-    /// Last ⌘/plain-clicked row: ⇧-click selects the range from it.
-    select_anchor: Option<usize>,
+    /// Last ⌘/plain-clicked chat: ⇧-click selects the range from it. A jid, not a row index:
+    /// the list re-sorts with every new message and changes with filters and search.
+    select_anchor: Option<String>,
     /// Chat shown in the foreground tab (highlighted in the list).
     active_chat: Option<String>,
     /// Right-click menu on a label chip: (position, label id).
@@ -886,7 +887,7 @@ impl WhatsAppPanel {
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .when(c.last_from_me && typing.is_none(), |d| d.children(wa_ui::ticks(wa_ui::shown_status(c.last_status, c.is_group))))
+                            .when(c.last_from_me && typing.is_none(), |d| d.children(wa_ui::ticks(wa_ui::shown_status(WhatsApp::global(), c.last_status, c.is_group))))
                             .child(match typing {
                                 Some(t) => div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::rgb(wa_ui::GREEN)).child(t),
                                 None => div()
@@ -931,10 +932,10 @@ impl WhatsAppPanel {
                     if !this.selected.remove(&jid) {
                         this.selected.insert(jid.clone());
                     }
-                    this.select_anchor = Some(ix);
+                    this.select_anchor = Some(jid.clone());
                     cx.notify();
                 } else if m.shift {
-                    let from = this.select_anchor.unwrap_or(ix);
+                    let from = this.select_anchor.as_ref().and_then(|a| this.chats.iter().position(|c| c.jid == *a)).unwrap_or(ix);
                     let (a, b) = (from.min(ix), from.max(ix));
                     for c in this.chats.iter().skip(a).take(b - a + 1) {
                         this.selected.insert(c.jid.clone());
@@ -945,10 +946,10 @@ impl WhatsAppPanel {
                     if !this.selected.remove(&jid) {
                         this.selected.insert(jid.clone());
                     }
-                    this.select_anchor = Some(ix);
+                    this.select_anchor = Some(jid.clone());
                     cx.notify();
                 } else {
-                    this.select_anchor = Some(ix);
+                    this.select_anchor = Some(jid.clone());
                     cx.emit(WhatsAppPanelEvent::OpenChat { jid: jid.clone(), name: name.clone() });
                 }
             }))

@@ -100,7 +100,7 @@ fn listen(wa: &'static WhatsApp, cx: &mut App) {
                 Update::Notify { chat, title, body } => {
                     let wanted = crate::plugins::setting(crate::plugins::WHATSAPP, "notifications")
                         && (crate::plugins::choice_value(crate::plugins::WHATSAPP, "notify_chats") != "important" || wa.store().chat(&chat).is_some_and(|c| c.important));
-                    if wanted && !(app_is_active() && crate::chat_view::is_chat_open(&chat)) {
+                    if wanted && !(app_is_active() && crate::chat_view::is_chat_open(wa.account(), &chat)) {
                         let head = format!("WhatsApp{}", super::wa_auto::account_suffix(wa.account()));
                         crate::notify::notify(crate::notify::Source::WhatsApp, &head, &title, &body);
                     }
@@ -109,15 +109,17 @@ fn listen(wa: &'static WhatsApp, cx: &mut App) {
                     // Never sent straight away: the message lands in the chat's composer, where
                     // the user reviews, edits and sends it.
                     let (id, jid, name) = (req.id, req.chat.clone(), req.chat_name.clone());
-                    crate::chat_view::queue_draft(req);
+                    // Opened in the account the request came from, whichever is selected now.
+                    crate::chat_view::queue_draft(wa.account(), req);
                     wa.answer_send(id, whatsapp::SendAnswer::Drafted);
+                    let account = wa.account().to_string();
                     let _ = cx.update(|cx| {
                         let ws = cx
                             .active_window()
                             .and_then(|w| w.downcast::<crate::workspace::Workspace>())
                             .or_else(|| crate::workspace::workspace_windows(cx).into_iter().next());
                         if let Some(ws) = ws {
-                            let _ = ws.update(cx, |w, window, cx| w.open_chat(&jid, &name, window, cx));
+                            let _ = ws.update(cx, |w, window, cx| w.open_chat_in(&account, &jid, &name, window, cx));
                         }
                     });
                 }

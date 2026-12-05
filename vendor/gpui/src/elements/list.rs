@@ -482,6 +482,41 @@ impl ListState {
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().last_layout_bounds.unwrap_or_default()
     }
+
+    /// Scroll by `delta` (positive = down) the way the wheel does: clamped to the real range,
+    /// padding included, and a bottom-aligned list that reaches the end follows new items
+    /// again. (The scrollbar offsets ignore the padding, and at the bottom they report the
+    /// whole content height, so keys built on them got stuck.) Returns whether it's at the top.
+    pub fn scroll_by_clamped(&self, delta: Pixels) -> bool {
+        let state = &mut *self.0.borrow_mut();
+        if state.reset {
+            return false;
+        }
+        let height = state.last_layout_bounds.map_or(px(0.), |b| b.size.height);
+        let padding = state.last_padding.unwrap_or_default();
+        let scroll_max = (state.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
+        let current = match state.logical_scroll_top {
+            None if state.alignment == ListAlignment::Bottom => scroll_max,
+            _ => state.scroll_top(&state.logical_scroll_top()),
+        };
+        let new_scroll_top = (current + delta).max(px(0.)).min(scroll_max);
+        if state.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
+            state.logical_scroll_top = None;
+        } else {
+            let (start, ..) = state.items.find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
+            state.logical_scroll_top = Some(ListOffset { item_ix: start.count, offset_in_item: new_scroll_top - start.height });
+        }
+        new_scroll_top <= px(0.)
+    }
+
+    /// Back to the end: a bottom-aligned list follows new items again.
+    pub fn scroll_to_end(&self) {
+        let state = &mut *self.0.borrow_mut();
+        state.logical_scroll_top = match state.alignment {
+            ListAlignment::Bottom => None,
+            ListAlignment::Top => Some(ListOffset { item_ix: state.items.summary().count, offset_in_item: px(0.) }),
+        };
+    }
 }
 
 impl StateInner {

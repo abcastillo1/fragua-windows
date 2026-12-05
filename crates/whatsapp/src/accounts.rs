@@ -135,8 +135,11 @@ pub fn dir(id: &str) -> PathBuf {
     if id == MAIN { crate::data_dir() } else { crate::data_dir().join("accounts").join(id) }
 }
 
+/// Lowest free `cuentaN`. An id whose folder is still on disk is not free: a removed account
+/// keeps its folder (and its service stays alive in this process), so reusing the id would hand
+/// the new account the old one's session, stickers and state.
 fn new_id(existing: &[Account]) -> String {
-    (2..).map(|n| format!("cuenta{n}")).find(|id| !existing.iter().any(|a| a.id == *id)).unwrap_or_default()
+    (2..).map(|n| format!("cuenta{n}")).find(|id| !existing.iter().any(|a| a.id == *id) && !dir(id).exists()).unwrap_or_default()
 }
 
 #[cfg(test)]

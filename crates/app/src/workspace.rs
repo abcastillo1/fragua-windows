@@ -1991,6 +1991,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open a chat of WhatsApp account `account`, switching the WhatsApp tab to it first (a
+    /// chat view belongs to the selected account).
+    pub(crate) fn open_chat_in(&mut self, account: &str, jid: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if whatsapp::accounts::selected() != account {
+            whatsapp::accounts::select(account);
+            cx.defer(reload_whatsapp_panels);
+        }
+        self.open_chat(jid, name, window, cx);
+    }
+
     /// Open (or focus) a WhatsApp conversation as an editor tab.
     pub(crate) fn open_chat(&mut self, jid: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.diff_active = false;

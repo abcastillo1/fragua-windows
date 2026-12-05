@@ -40,8 +40,8 @@ pub use whatsapp::audio::{decode_ogg_opus, wav_bytes};
 /// A playable file for `media`: Ogg/Opus is decoded to `<media>.wav` once; other formats
 /// (mp3, m4a…) play as they are.
 pub fn playable(media: &Path) -> Result<PathBuf, String> {
-    let is_ogg = matches!(media.extension().and_then(|e| e.to_str()), Some("ogg" | "opus" | "oga"));
-    if !is_ogg {
+    let ext = media.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if !matches!(ext.as_deref(), Some("ogg" | "opus" | "oga")) {
         return Ok(media.to_path_buf());
     }
     let wav = media.with_extension("wav");
@@ -50,7 +50,18 @@ pub fn playable(media: &Path) -> Result<PathBuf, String> {
     }
     let bytes = std::fs::read(media).map_err(|e| e.to_string())?;
     let (pcm, ch) = decode_ogg_opus(&bytes)?;
-    std::fs::write(&wav, wav_bytes(&pcm, ch, RATE)).map_err(|e| e.to_string())?;
+    // Written aside and renamed into place: play and the waveform can decode the same note at
+    // once, and neither may read a half-written WAV (or, on Windows, overwrite one the player
+    // already has open).
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tmp = media.with_extension(format!("wav.{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(&tmp, wav_bytes(&pcm, ch, RATE)).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, &wav) {
+        let _ = std::fs::remove_file(&tmp);
+        if !wav.exists() {
+            return Err(e.to_string());
+        }
+    }
     Ok(wav)
 }
 

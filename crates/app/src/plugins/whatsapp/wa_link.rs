@@ -74,7 +74,7 @@ pub fn open_link(url: &str, cx: &mut App) -> bool {
     let target = cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| workspace_windows(cx).first().copied());
     let Some(target) = target else { return false };
     if !link.text.is_empty() {
-        super::chat_view::queue_draft(whatsapp::ipc::SendRequest { id: 0, chat: jid.clone(), chat_name: name.clone(), text: link.text, files: Vec::new(), quote: None });
+        super::chat_view::queue_draft(&whatsapp::accounts::selected(), whatsapp::ipc::SendRequest { id: 0, chat: jid.clone(), chat_name: name.clone(), text: link.text, files: Vec::new(), quote: None });
     }
     let _ = target.update(cx, |ws, window, cx| {
         ws.open_chat(&jid, &name, window, cx);

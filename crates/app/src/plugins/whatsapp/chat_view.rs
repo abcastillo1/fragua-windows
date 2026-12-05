@@ -119,21 +119,23 @@ fn note_reaction(emoji: &str) {
     let _ = std::fs::write(path, list.join("\n"));
 }
 
-/// Chats open in a tab somewhere (notifications for them are skipped while the app is active).
-static OPEN_CHATS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Chats open in a tab somewhere, as (account, jid): notifications for them are skipped while
+/// the app is active. The same contact can write to two of my numbers.
+static OPEN_CHATS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// Messages Claude asked to send (whatsapp_send), waiting to land in their chat's composer.
-static DRAFTS: std::sync::Mutex<Vec<whatsapp::ipc::SendRequest>> = std::sync::Mutex::new(Vec::new());
+/// Messages Claude asked to send (whatsapp_send), waiting to land in their chat's composer,
+/// with the account they belong to (a draft must not be sent from another number).
+static DRAFTS: std::sync::Mutex<Vec<(String, whatsapp::ipc::SendRequest)>> = std::sync::Mutex::new(Vec::new());
 
-pub fn queue_draft(req: whatsapp::ipc::SendRequest) {
+pub fn queue_draft(account: &str, req: whatsapp::ipc::SendRequest) {
     if let Ok(mut v) = DRAFTS.lock() {
-        v.retain(|r| r.chat != req.chat);
-        v.push(req);
+        v.retain(|(a, r)| !(a == account && r.chat == req.chat));
+        v.push((account.to_string(), req));
     }
 }
 
-pub fn is_chat_open(jid: &str) -> bool {
-    OPEN_CHATS.lock().map(|v| v.iter().any(|j| j == jid)).unwrap_or(false)
+pub fn is_chat_open(account: &str, jid: &str) -> bool {
+    OPEN_CHATS.lock().map(|v| v.iter().any(|(a, j)| a == account && j == jid)).unwrap_or(false)
 }
 
 pub enum ChatEvent {
@@ -344,7 +346,7 @@ impl EventEmitter<ChatEvent> for ChatView {}
 impl Drop for ChatView {
     fn drop(&mut self) {
         if let Ok(mut v) = OPEN_CHATS.lock()
-            && let Some(i) = v.iter().position(|j| *j == self.jid)
+            && let Some(i) = v.iter().position(|(a, j)| a == self.wa.account() && *j == self.jid)
         {
             v.remove(i);
         }
@@ -394,7 +396,7 @@ impl ChatView {
             }
         });
         if let Ok(mut v) = OPEN_CHATS.lock() {
-            v.push(jid.clone());
+            v.push((wa.account().to_string(), jid.clone()));
         }
         let summary = wa.store().chat(&jid);
         let mut this = Self {
@@ -468,7 +470,8 @@ impl ChatView {
 
     /// Move a queued Claude draft for this chat into the composer (text, files, quoted message).
     pub fn take_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(req) = DRAFTS.lock().ok().and_then(|mut v| v.iter().position(|r| r.chat == self.jid).map(|i| v.remove(i))) else { return };
+        let account = self.wa.account();
+        let Some((_, req)) = DRAFTS.lock().ok().and_then(|mut v| v.iter().position(|(a, r)| a == account && r.chat == self.jid).map(|i| v.remove(i))) else { return };
         self.composer.update(cx, |c, cx| c.set_text(&req.text, cx));
         self.attachments = req.files;
         if let Some(q) = req.quote {
@@ -606,7 +609,19 @@ impl ChatView {
         if old_len == 0 {
             self.list.reset(items.len());
         } else if first_diff < old_len || sigs.len() != old_len {
-            self.list.splice(first_diff..old_len, sigs.len() - first_diff);
+            // Splice only the rows that changed: gpui moves the view to the start of the spliced
+            // range when the top visible row is inside it, so replacing everything from the
+            // first change on (a photo downloaded, a reaction on an older message) made the
+            // chat jump while reading.
+            let max_suffix = old_len.min(sigs.len()) - first_diff;
+            let suffix = self.sigs.iter().rev().zip(sigs.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+            let (old_end, new_count) = (old_len - suffix, sigs.len() - suffix - first_diff);
+            let top = self.list.logical_scroll_top();
+            self.list.splice(first_diff..old_end, new_count);
+            // Same number of rows and the top row was one of them: keep the exact position.
+            if top.item_ix < old_len && (first_diff..old_end).contains(&top.item_ix) && old_end - first_diff == new_count {
+                self.list.scroll_to(top);
+            }
         }
         self.items = items;
         self.sigs = sigs;
@@ -686,12 +701,9 @@ impl ChatView {
     /// Scroll the messages a step (arrow keys) or a screenful (page keys); reaching the top
     /// loads older ones like the wheel does.
     fn scroll_keys(&mut self, down: bool, page: bool, cx: &mut Context<Self>) {
-        let max = self.list.max_offset_for_scrollbar().height;
-        let cur = -self.list.scroll_px_offset_for_scrollbar().y;
         let step = if page { (self.list.viewport_bounds().size.height * 0.85).max(px(80.)) } else { px(70.) };
-        let to = if down { (cur + step).min(max) } else { (cur - step).max(px(0.)) };
-        self.list.set_offset_from_scrollbar(gpui::point(px(0.), -to));
-        if !down && to <= px(1.) {
+        let at_top = self.list.scroll_by_clamped(if down { step } else { -step });
+        if !down && at_top {
             self.load_older(cx);
         }
         cx.notify();
@@ -2166,7 +2178,7 @@ impl ChatView {
             .text_color(theme::rgb(if overlay_time { 0xffffff } else { theme::TEXT_MUTED }))
             .when(m.edited, |d| d.child("Editado"))
             .child(wa_ui::clock(m.ts))
-            .when(mine, |d| d.children(wa_ui::ticks(wa_ui::shown_status(m.status, self.is_group))));
+            .when(mine, |d| d.children(wa_ui::ticks(wa_ui::shown_status(self.wa, m.status, self.is_group))));
         let quoted = m.quoted.as_ref().map(|q| {
             div()
                 .flex()
@@ -2502,7 +2514,7 @@ impl ChatView {
     fn render_text(&self, id: &str, text: &str, color: u32, cx: &mut Context<Self>) -> AnyElement {
         let links = find_links(text);
         let phones: Vec<(std::ops::Range<usize>, String)> =
-            find_phones(text, &own_country_code()).into_iter().filter(|(r, _)| !links.iter().any(|l| l.start < r.end && r.start < l.end)).collect();
+            find_phones(text, &country_code_of(self.wa)).into_iter().filter(|(r, _)| !links.iter().any(|l| l.start < r.end && r.start < l.end)).collect();
         let matches = match &self.search {
             Some(s) if !s.query.is_empty() => find_matches(text, &s.query),
             _ => Vec::new(),
@@ -3342,7 +3354,7 @@ impl ChatView {
         }
         if let Some(p) = m.media.clone().filter(|_| m.kind.has_media()) {
             let _ = m_show;
-            list = list.child(item("m-finder", "Mostrar en Finder".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            list = list.child(item("m-finder", if cfg!(windows) { "Mostrar en el Explorador" } else { "Mostrar en Finder" }.into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.reveal_path(&p);
                 this.menu = None;
                 cx.notify();
@@ -3382,7 +3394,13 @@ impl ChatView {
                 let scroll_to = move |handle: &ListState, y: Pixels, grab: Pixels| {
                     let room = (th - thumb_h).max(px(1.));
                     let frac = ((y - grab - bounds.origin.y) / room).clamp(0., 1.);
-                    handle.set_offset_from_scrollbar(gpui::point(px(0.), -(max * frac)));
+                    if frac >= 0.999 {
+                        // The scrollbar range leaves out the composer's padding: at the end of
+                        // the track go to the real bottom (and follow new messages again).
+                        handle.scroll_to_end();
+                    } else {
+                        handle.set_offset_from_scrollbar(gpui::point(px(0.), -(max * frac)));
+                    }
                 };
                 window.on_mouse_event({
                     let (view, handle) = (view.clone(), handle.clone());
@@ -3931,9 +3949,14 @@ fn word_at(text: &str, ix: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// Country code of my own number (digits before the last 10), "57" when unknown.
+/// Country code of the selected account's number (digits before the last 10), "57" when unknown.
 pub(crate) fn own_country_code() -> String {
-    let own = WhatsApp::try_global().and_then(|w| w.own_jid()).unwrap_or_default();
+    WhatsApp::try_global().map(country_code_of).unwrap_or_else(|| "57".into())
+}
+
+/// Country code of `wa`'s own number, "57" when unknown.
+pub(crate) fn country_code_of(wa: &WhatsApp) -> String {
+    let own = wa.own_jid().unwrap_or_default();
     let digits: String = own.split('@').next().unwrap_or("").chars().filter(char::is_ascii_digit).collect();
     if digits.len() > 10 { digits[..digits.len() - 10].to_string() } else { "57".into() }
 }
@@ -4234,7 +4257,7 @@ impl Render for ChatView {
                                     .when(self.task.is_some(), |d| d.glass_button())
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_task(cx))),
                             )
-                            .child(pill_btn("chat-search", "icons/search.svg", "Buscar en el chat (⌘F)").on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_search(w, cx))))
+                            .child(pill_btn("chat-search", "icons/search.svg", if cfg!(windows) { "Buscar en el chat (Ctrl+F)" } else { "Buscar en el chat (⌘F)" }).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_search(w, cx))))
                             .child(
                                 pill_btn("chat-info-btn", "icons/more.svg", if info_open { "Cerrar info." } else { "Info. del contacto" })
                                     .when(info_open, |d| d.glass_button())

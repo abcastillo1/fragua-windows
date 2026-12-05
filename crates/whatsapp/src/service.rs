@@ -305,7 +305,7 @@ impl WhatsApp {
                 c.logout().await;
             }
             stop_bot(&shared).await;
-            forget_session(&shared);
+            forget_session(&shared).await;
             shared.set_status(Status::Idle);
             shared.emit(Update::Chats);
         });
@@ -914,9 +914,25 @@ async fn stop_bot(shared: &Arc<Shared>) {
     }
 }
 
-fn forget_session(shared: &Shared) {
+/// Delete the device session and the cache. Windows refuses to delete a file that is still
+/// open: tasks spawned with the client (avatars, downloads) can hold the session database for a
+/// moment after the bot stops, so retry for a few seconds and, failing that, move it aside. A
+/// session left in place would be reused at the next start instead of showing a new QR.
+async fn forget_session(shared: &Shared) {
     for f in ["session.db", "session.db-wal", "session.db-shm"] {
-        let _ = std::fs::remove_file(shared.dir.join(f));
+        let path = shared.dir.join(f);
+        for attempt in 0..20 {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound && attempt < 19 => tokio::time::sleep(Duration::from_millis(250)).await,
+                _ => break,
+            }
+        }
+        if path.exists() {
+            let aside = shared.dir.join(format!("{f}.old-{}", crate::store::now()));
+            if let Err(e) = std::fs::rename(&path, &aside) {
+                log::warn!("whatsapp logout: couldn't remove {}: {e}", path.display());
+            }
+        }
     }
     shared.store.clear();
     let _ = std::fs::remove_dir_all(shared.dir.join("media"));
@@ -956,7 +972,7 @@ async fn on_event(shared: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             let s = shared.clone();
             tokio::spawn(async move {
                 stop_bot(&s).await;
-                forget_session(&s);
+                forget_session(&s).await;
                 s.set_status(Status::LoggedOut(format!("Se cerró la sesión desde el teléfono ({reason}).")));
                 s.emit(Update::Chats);
             });
