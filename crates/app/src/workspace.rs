@@ -301,6 +301,8 @@ pub struct Workspace {
     next_terminal_id: u64,
     /// Saved output for the next terminal spawned (restoring a project's tabs).
     pending_restore: Option<String>,
+    /// Windows: message the next terminal's PowerShell prints above its first prompt.
+    pending_notice: Option<String>,
     /// Repos found by rediscovery, applied to the Git panel when a window is at hand.
     pending_git_repos: Option<Vec<(String, PathBuf)>>,
     /// Launcher action waiting for its project to become active.
@@ -450,6 +452,7 @@ impl Workspace {
             _ask_task: None,
             next_terminal_id: 1,
             pending_restore: None,
+            pending_notice: None,
             pending_git_repos: None,
             pending_launch: None,
             tools_panel: None,
@@ -816,20 +819,27 @@ impl Workspace {
 
     /// Claude Code tab; with `resume`, it continues that session (`claude --resume <id>`).
     fn open_claude_resume(&mut self, cwd: Option<PathBuf>, repository: Option<String>, resume: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // Windows: the app has the user's full PATH, so a miss is real. Say how to get it instead
+        // of PowerShell's "not recognized" error, printed above the prompt (not typed into the
+        // shell, which would echo the whole command).
+        // A remote project's terminal is ssh: Claude runs on the server there.
+        let missing = cfg!(windows) && self.active_remote().is_none() && crate::moli::claude_bin().is_none();
+        if missing {
+            // Printed by PowerShell itself (fragua.ps1): text put on the grid before the shell
+            // starts is pushed off screen by ConPTY's initial clear.
+            self.pending_notice = Some("Claude Code isn't installed (or not on PATH). Install it with: npm install -g @anthropic-ai/claude-code".into());
+        }
         if let Some(view) = self.spawn_terminal(cwd, repository, window, cx) {
-            let mut line = match resume.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+            let line = match resume.filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
                 Some(id) => format!("claude --resume {id}\r"),
                 None => "claude\r".to_string(),
             };
-            // Windows: the app has the user's full PATH, so a miss is real. Say how to get it
-            // instead of PowerShell's "not recognized" error.
-            if cfg!(windows) && code_quality::which("claude").is_none() {
-                line = "Write-Host \"Claude Code isn't installed (or not on PATH). Install it with: npm install -g @anthropic-ai/claude-code\" -ForegroundColor Yellow\r".into();
-            }
             view.update(cx, |t, cx| {
                 t.label = Some("Claude".into());
                 // Typed ahead: the shell reads it once its startup files are loaded.
-                t.send_input(&line);
+                if !missing {
+                    t.send_input(&line);
+                }
                 cx.notify();
             });
             self.persist(cx);
@@ -1092,6 +1102,18 @@ impl Workspace {
                 let _ = std::fs::create_dir_all(d);
             }
             env.insert("JT_CWD_FILE".into(), f.to_string_lossy().into_owned());
+            // `claude` found off PATH (native installer folder, VS Code extension): put its
+            // folder on this shell's PATH so typing `claude` works (and fragua.ps1 wraps it).
+            if code_quality::which("claude").is_none()
+                && let Some(dir) = crate::moli::claude_bin().as_deref().and_then(|p| p.parent())
+            {
+                let path = env.get("PATH").cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+                env.insert("PATH".into(), format!("{};{path}", dir.display()));
+            }
+            // One-off message fragua.ps1 prints above the first prompt.
+            if let Some(n) = self.pending_notice.take() {
+                env.insert("JT_NOTICE".into(), n);
+            }
         }
         if let Some(p) = self.active_project() {
             env.insert("JT_PROJECT_ID".into(), p.id.clone());
@@ -5332,8 +5354,11 @@ fn mode_tab(id: &'static str, icon_path: &'static str, label: &'static str, acti
         .items_center()
         .justify_center()
         .gap(px(5.))
-        .px(px(8.))
-        .min_w(px(36.))
+        // Shrink to share the row: with every plugin tab on (WhatsApp…) 36 px each overflowed
+        // the default 260 px sidebar and cut off the last tab.
+        .flex_1()
+        .min_w(px(24.))
+        .max_w(px(40.))
         .h(px(34.))
         .rounded(px(6.))
         .cursor_pointer()

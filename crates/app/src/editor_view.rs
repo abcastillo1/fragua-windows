@@ -1303,7 +1303,7 @@ impl EditorView {
                 cx.open_with_system(p);
                 cx.notify();
             }
-            crate::md_export::ExportEvent::Error(_) => {}
+            crate::md_export::ExportEvent::Error => {}
         })
         .detach();
         self.export = Some(dialog);

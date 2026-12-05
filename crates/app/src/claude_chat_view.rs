@@ -321,7 +321,7 @@ impl ClaudeChat {
         let args = claude_chat::claude_args(resume, self.model.as_deref());
         match &self.target {
             Target::Local { cwd } => {
-                let mut cmd = platform::command(code_quality::which("claude").unwrap_or_else(|| PathBuf::from("claude")));
+                let mut cmd = platform::command(crate::moli::claude_bin().unwrap_or_else(|| PathBuf::from("claude")));
                 cmd.args(&args).current_dir(cwd);
                 if let Some((k, v)) = crate::claude_account::env() {
                     cmd.env(k, v);

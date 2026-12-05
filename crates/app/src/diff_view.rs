@@ -240,7 +240,7 @@ impl DiffView {
         let view = cx.entity();
         canvas(
             |bounds, _, _| bounds,
-            move |bounds, _, window, cx| {
+            move |bounds, _, window, _cx| {
                 let handle = scroll.clone();
                 let th = bounds.size.height;
                 let (vp, max, off) = (handle.viewport_bounds().size.height, handle.max_offset_for_scrollbar().height, -handle.scroll_px_offset_for_scrollbar().y);

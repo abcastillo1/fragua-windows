@@ -106,3 +106,10 @@ if ($env:JT_CLAUDE_SETTINGS -and (Test-Path -LiteralPath $env:JT_CLAUDE_SETTINGS
         }
     }
 }
+
+# One-off message from Fragua (e.g. "Claude Code isn't installed"), shown above the first
+# prompt; not inherited by programs started from this shell.
+if ($env:JT_NOTICE) {
+    Write-Host $env:JT_NOTICE -ForegroundColor Yellow
+    Remove-Item Env:JT_NOTICE -ErrorAction SilentlyContinue
+}

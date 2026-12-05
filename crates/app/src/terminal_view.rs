@@ -165,6 +165,9 @@ pub struct TerminalView {
     focus_handle: FocusHandle,
     snapshot: Snapshot,
     title: Option<String>,
+    /// `title` is only the shell's executable (ConPTY's default title on Windows), not one a
+    /// program chose: a tab's own `label` (Claude, ssh, dev…) wins over it.
+    title_is_exe: bool,
     pub initial_cwd: Option<PathBuf>,
     pub repository: Option<String>,
     /// Fixed label (e.g. "Claude") shown when the app hasn't set a title.
@@ -274,6 +277,7 @@ impl TerminalView {
             focus_handle,
             snapshot: Snapshot::default(),
             title: None,
+            title_is_exe: false,
             initial_cwd,
             repository,
             label: None,
@@ -309,7 +313,7 @@ impl TerminalView {
     }
 
     pub fn title(&self) -> SharedString {
-        if let Some(t) = self.title.as_ref().filter(|t| !t.is_empty()) {
+        if let Some(t) = self.title.as_ref().filter(|t| !t.is_empty() && !(self.title_is_exe && self.label.is_some())) {
             return t.clone().into();
         }
         if let Some(label) = &self.label {
@@ -764,6 +768,7 @@ impl TerminalView {
                 cx.notify()
             }
             SessionEvent::Title(t) => {
+                self.title_is_exe = title_is_exe(&t);
                 self.title = Some(clean_title(t));
                 cx.emit(TerminalViewEvent::TitleChanged);
             }
@@ -1474,13 +1479,21 @@ const PATH_STOP: &[char] = &['"', '\'', '`', '(', ')', '<', '>', '[', ']', '{', 
 /// ConPTY titles a console with its program's full path
 /// (`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`), and some shells prefix
 /// "Administrator: ": keep just the program name (`powershell`). Other titles pass through.
+fn title_body(t: &str) -> &str {
+    t.strip_prefix("Administrator: ").or_else(|| t.strip_prefix("Administrador: ")).unwrap_or(t)
+}
+
+/// The title is a bare executable path (ConPTY's default: the shell's exe).
+fn title_is_exe(t: &str) -> bool {
+    let body = title_body(t);
+    Path::new(body).is_absolute() && body.to_ascii_lowercase().ends_with(".exe")
+}
+
 fn clean_title(t: String) -> String {
-    let body = t.strip_prefix("Administrator: ").or_else(|| t.strip_prefix("Administrador: ")).unwrap_or(&t);
-    let looks_like_exe = Path::new(body).is_absolute() && body.to_ascii_lowercase().ends_with(".exe");
-    if !looks_like_exe {
+    if !title_is_exe(&t) {
         return t;
     }
-    Path::new(body).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(t)
+    Path::new(title_body(&t)).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(t)
 }
 
 /// Token (non-space, non-quote run) around char index `col` of `line`, with its char range.
@@ -2266,7 +2279,12 @@ mod tone_tests {
         {
             assert_eq!(clean_title(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into()), "powershell");
             assert_eq!(clean_title(r"Administrator: C:\Program Files\PowerShell\7\pwsh.exe".into()), "pwsh");
+            // ConPTY's default title is only the shell's exe: a tab label wins over it.
+            assert!(title_is_exe(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"));
+            assert!(title_is_exe(r"Administrador: C:\Program Files\PowerShell\7\pwsh.exe"));
         }
+        assert!(!title_is_exe("✳ Claude Code"));
+        assert!(!title_is_exe("vim notes.md"));
     }
 
     #[test]

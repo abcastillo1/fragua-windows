@@ -418,7 +418,8 @@ mod stamp {
 pub enum ExportEvent {
     Close,
     Done(PathBuf),
-    Error(String),
+    /// Export failed; the dialog stays open and shows the message itself.
+    Error,
 }
 
 pub struct ExportDialog {
@@ -543,8 +544,8 @@ impl ExportDialog {
                 match res {
                     Ok(()) => cx.emit(ExportEvent::Done(out)),
                     Err(e) => {
-                        this.error = Some(e.clone());
-                        cx.emit(ExportEvent::Error(e));
+                        this.error = Some(e);
+                        cx.emit(ExportEvent::Error);
                     }
                 }
                 cx.notify();

@@ -1247,6 +1247,24 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn conpty_keeps_restored_output_in_history() {
+        // ConPTY paints its screen from (0,0) and clears it first, so restored output can't
+        // stay on screen as on macOS (that needs PSEUDOCONSOLE_INHERIT_CURSOR). It must still
+        // be kept: pushed into the scrollback above the new shell's screen.
+        let config = SessionConfig { restore: Some("old1\r\nold2\r\n".into()), ..cmd("echo fresh") };
+        let (mut s, mut rx) = TerminalSession::spawn(config, TermDims::new(40, 10, 8, 16), Palette::dark()).unwrap();
+        assert_eq!(run_until_exit(&mut s, &mut rx), Some(0));
+        let mut snap = Snapshot::default();
+        s.snapshot(&mut snap);
+        let rows: Vec<String> = (0..10).map(|r| snap.row_text(r).trim().to_string()).collect();
+        assert!(rows.iter().any(|r| r == "fresh"), "{rows:?}");
+        assert_eq!((s.search("old1", 10).0.len(), s.search("old2", 10).0.len()), (1, 1), "restored output lost");
+        let dump = s.dump_ansi(100).unwrap();
+        assert!(dump.find("old2") < dump.find("fresh"), "restored output above the new: {dump:?}");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn spawn_again_runs_the_same_program() {
         let (mut s, mut rx) = TerminalSession::spawn(cmd("echo again"), TermDims::new(40, 10, 8, 16), Palette::dark()).unwrap();
         assert_eq!(run_until_exit(&mut s, &mut rx), Some(0));

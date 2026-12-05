@@ -208,8 +208,34 @@ fn app_bin_dir() -> PathBuf {
     workspace_state::state_dir().join("bin")
 }
 
+/// The `claude` CLI: PATH, then the native installer's folder (not always on PATH), then, on
+/// Windows, the copy bundled with the VS Code / Cursor extension (often the only one there).
 pub fn claude_bin() -> Option<PathBuf> {
-    code_quality::which("claude").into_iter().chain([home().join(".local/bin/claude")]).find(|p| p.is_file())
+    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+    code_quality::which("claude")
+        .into_iter()
+        .chain([home().join(".local").join("bin").join(exe)])
+        .chain(if cfg!(windows) { extension_claude() } else { None })
+        .find(|p| p.is_file())
+}
+
+/// `claude.exe` of the newest Claude Code extension installed in VS Code or Cursor.
+fn extension_claude() -> Option<PathBuf> {
+    let mut found: Vec<(Vec<u32>, PathBuf)> = Vec::new();
+    for editor in [".vscode", ".vscode-insiders", ".cursor"] {
+        let Ok(entries) = std::fs::read_dir(home().join(editor).join("extensions")) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix("anthropic.claude-code-") else { continue };
+            let bin = e.path().join("resources").join("native-binary").join("claude.exe");
+            if bin.is_file() {
+                // "2.1.337-win32-x64" → [2, 1, 337]: compare versions numerically.
+                let version = rest.split('-').next().unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0)).collect();
+                found.push((version, bin));
+            }
+        }
+    }
+    found.into_iter().max_by(|a, b| a.0.cmp(&b.0)).map(|(_, p)| p)
 }
 
 /// Whether anything from the old Obscura integration is left (MCP registration or binaries).

@@ -1770,7 +1770,7 @@ pub fn youtube_link(url: &str) -> Option<(String, bool)> {
     let id = match host {
         "youtu.be" => path.split('/').next().map(str::to_string),
         "youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => match path.split('/').collect::<Vec<_>>()[..] {
-            ["watch", ..] | ["watch"] => param("v"),
+            ["watch", ..] => param("v"),
             ["shorts" | "live" | "embed" | "v", id, ..] => Some(id.to_string()),
             _ => None,
         },
