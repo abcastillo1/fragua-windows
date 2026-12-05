@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use editor::markdown::{CharStyle, MdBlock, is_separator_row, line_styles, row_cells};
+use editor::markdown::{CharStyle, MdBlock, image_line, is_separator_row, line_styles, row_cells};
 use editor::{HIGHLIGHT_NAMES, HighlightSpan};
 use gpui::{
     App, Bounds, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle, FontWeight,
@@ -50,6 +50,10 @@ pub struct MdLine {
     pub col_bytes: Vec<usize>,
     pub block: MdBlock,
     pub table: Option<TableRow>,
+    /// Images of an image-only line, placed relative to (content left, line top).
+    pub images: Vec<(std::sync::Arc<gpui::RenderImage>, Bounds<Pixels>)>,
+    /// Image line not being edited: only the images are painted.
+    pub hide_text: bool,
 }
 
 /// Line layout reused across frames while only the scroll offset changes.
@@ -166,6 +170,7 @@ enum Paint {
 
 pub struct Prepaint {
     quads: Vec<(Bounds<Pixels>, Hsla)>,
+    images: Vec<(Bounds<Pixels>, std::sync::Arc<gpui::RenderImage>)>,
     texts: Vec<Paint>,
     /// Line numbers (painted unclipped by the content mask of the text column).
     gutter: Vec<(Point<Pixels>, Pixels, ShapedLine)>,
@@ -301,7 +306,7 @@ impl Element for MarkdownElement {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let focused = self.view.read(cx).focus_handle_ref().is_focused(window);
-        self.view.update(cx, |view, _| {
+        self.view.update(cx, |view, cx| {
             let ts = window.text_system().clone();
             let scale = view.font_scale();
             let prose = gpui::font(theme::UI_FONT);
@@ -394,6 +399,8 @@ impl Element for MarkdownElement {
                             wrapped: None,
                             col_bytes: vec![],
                             block,
+                            images: Vec::new(),
+                            hide_text: false,
                             table: Some(TableRow { cells, header: sep_line.is_some_and(|s| k < s), separator, table_start: start }),
                         });
                         y += height;
@@ -416,8 +423,35 @@ impl Element for MarkdownElement {
                     continue;
                 };
                 let text_top = px(above * scale);
-                let height = text_top + wrapped.size(lh).height;
-                lines.push(MdLine { line: i, y, height, line_height: lh, text_top, wrapped: Some(wrapped), col_bytes, block, table: None });
+                let mut height = text_top + wrapped.size(lh).height;
+                // Image-only line: the images (the raw Markdown too while editing it).
+                let ready: Vec<(std::sync::Arc<gpui::RenderImage>, f32, f32)> = match (block, image_line(text)) {
+                    (MdBlock::Paragraph, Some(list)) => {
+                        let dir = view.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+                        list.iter().filter_map(|m| crate::md_images::resolve(&m.src, dir.as_deref())).filter_map(|k| view.md_image(&k, cx)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let mut images = Vec::new();
+                let hide_text = !ready.is_empty() && !editing;
+                if !ready.is_empty() {
+                    let gap = px(6.);
+                    let top = if editing { height + gap } else { px(8.) };
+                    let (mut x, mut row_y, mut row_h) = (px(0.), px(0.), px(0.));
+                    for (img, w, h) in ready {
+                        let (w, h) = crate::md_images::fit(w, h, f32::from(width), 600.);
+                        let (w, h) = (px(w), px(h));
+                        if x > px(0.) && x + w > width {
+                            row_y += row_h + gap;
+                            (x, row_h) = (px(0.), px(0.));
+                        }
+                        images.push((img, Bounds::new(point(x, top + row_y), size(w, h))));
+                        x += w + gap;
+                        row_h = row_h.max(h);
+                    }
+                    height = top + row_y + row_h + px(8.);
+                }
+                lines.push(MdLine { line: i, y, height, line_height: lh, text_top, wrapped: Some(wrapped), col_bytes, block, table: None, images, hide_text });
                 y += height;
                 i += 1;
             }
@@ -489,6 +523,7 @@ impl Element for MarkdownElement {
             }
 
             let mut quads = Vec::new();
+            let mut images = Vec::new();
             let mut paints = Vec::new();
             let mut cursor = None;
             let find = view.find_ranges();
@@ -570,7 +605,11 @@ impl Element for MarkdownElement {
                     let c = layout.caret(l, cur_col, text);
                     cursor = Some(Bounds::new(point(origin.x + c.x, origin.y + c.y), size(px(2.), l.line_height)));
                 }
+                for (img, b) in &l.images {
+                    images.push((Bounds::new(point(left + b.origin.x, ly + b.origin.y), b.size), img.clone()));
+                }
                 match (&l.table, &l.wrapped) {
+                    _ if l.hide_text => {}
                     (Some(t), _) => {
                         if !t.separator {
                             for c in &t.cells {
@@ -589,7 +628,7 @@ impl Element for MarkdownElement {
                 Some((c.origin, c.size.height, w))
             });
             view.set_md_layout(layout);
-            Prepaint { quads, texts: paints, gutter, overlay, cursor: if focused { cursor } else { None }, marked }
+            Prepaint { quads, images, texts: paints, gutter, overlay, cursor: if focused { cursor } else { None }, marked }
         })
     }
 
@@ -600,6 +639,9 @@ impl Element for MarkdownElement {
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for (b, c) in state.quads.drain(..) {
                 window.paint_quad(fill(b, c));
+            }
+            for (b, img) in state.images.drain(..) {
+                let _ = window.paint_image(b, gpui::Corners::all(px(4.)), img, 0, false);
             }
             for p in &state.texts {
                 match p {

@@ -350,6 +350,8 @@ pub struct EditorView {
     /// Bumped whenever `spans` change (cache key for the markdown layout).
     pub(crate) spans_gen: u64,
     pub(crate) md_cache: Option<crate::markdown_live::MdCache>,
+    /// Images of the live Markdown view by resolved source (path or URL).
+    md_images: std::collections::HashMap<String, crate::md_images::Loaded>,
     wrap_cache: Option<WrapCache>,
     /// Columns per visual row in the last layout (`usize::MAX` = no wrap).
     wrap_cols: usize,
@@ -434,6 +436,7 @@ impl EditorView {
             preview: false,
             spans_gen: 0,
             md_cache: None,
+            md_images: Default::default(),
             wrap_cache: None,
             wrap_cols: usize::MAX,
             visual_goal: None,
@@ -652,6 +655,40 @@ impl EditorView {
             self.svg_task = Some((v, scale, task));
         }
         self.svg_raster.as_ref().map(|(_, _, i)| i.clone())
+    }
+
+    /// A Markdown image, loading it in the background the first time (the layout is redone
+    /// when it arrives). `key` comes from `md_images::resolve`.
+    pub(crate) fn md_image(&mut self, key: &str, cx: &mut Context<Self>) -> Option<(std::sync::Arc<gpui::RenderImage>, f32, f32)> {
+        use crate::md_images::Loaded;
+        match self.md_images.get(key) {
+            Some(Loaded::Ready(i, w, h)) => return Some((i.clone(), *w, *h)),
+            Some(_) => return None,
+            None => {}
+        }
+        self.md_images.insert(key.to_string(), Loaded::Loading);
+        let (k, svg) = (key.to_string(), cx.svg_renderer());
+        cx.spawn(async move |this, cx| {
+            let k2 = k.clone();
+            let out = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::md_images::load(&k2, |bytes| {
+                        let (w, h) = svg.svg_size(bytes).ok().filter(|(w, h)| *w > 0. && *h > 0.)?;
+                        // Rasterized at 2× (Retina), shown at the SVG's own size.
+                        let scale = 2f32.min((16_000_000. / (w * h)).sqrt());
+                        Some((svg.render_image(bytes, scale).ok()?, w, h))
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.md_images.insert(k, out.map(|(i, w, h)| Loaded::Ready(i, w, h)).unwrap_or(Loaded::Failed));
+                this.md_cache = None;
+                cx.notify();
+            });
+        })
+        .detach();
+        None
     }
 
     // ---- markdown tables ------------------------------------------------------------------

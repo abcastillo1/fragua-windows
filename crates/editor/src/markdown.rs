@@ -226,6 +226,10 @@ fn inline(chars: &[char], start: usize, styles: &mut [CharStyle]) {
             if let Some(close) = (i + 1..n).find(|&j| chars[j] == ']') {
                 if close + 1 < n && chars[close + 1] == '(' {
                     if let Some(paren) = (close + 2..n).find(|&j| chars[j] == ')') {
+                        // Image: `![alt](src)` shows its alt text like a link.
+                        if i > 0 && chars[i - 1] == '!' {
+                            styles[i - 1].marker = true;
+                        }
                         styles[i].marker = true;
                         for s in &mut styles[close..=paren] {
                             s.marker = true;
@@ -247,6 +251,101 @@ fn find_pair(chars: &[char], from: usize, pat: &[char; 2]) -> Option<usize> {
     (from..chars.len().saturating_sub(1)).find(|&j| chars[j] == pat[0] && chars[j + 1] == pat[1] && j > from)
 }
 
+/// One image in Markdown or HTML: alt text and source as written (path or URL).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MdImage {
+    pub alt: String,
+    pub src: String,
+}
+
+/// Parse `![alt](src "title")` at the start of `s`; returns the image and the rest.
+fn md_image(s: &str) -> Option<(MdImage, &str)> {
+    let rest = s.strip_prefix("![")?;
+    let close = rest.find("](")?;
+    let alt = rest[..close].to_string();
+    let after = &rest[close + 2..];
+    let (src, rest) = if let Some(a) = after.strip_prefix('<') {
+        let end = a.find('>')?;
+        let tail = &a[end + 1..];
+        (a[..end].to_string(), &tail[tail.find(')')? + 1..])
+    } else {
+        let end = after.find(')')?;
+        let inner = after[..end].trim();
+        // Drop an optional title: `src "title"`.
+        let src = inner.split_once(char::is_whitespace).map(|(a, _)| a).unwrap_or(inner);
+        (src.to_string(), &after[end + 1..])
+    };
+    (!src.is_empty()).then_some((MdImage { alt, src }, rest))
+}
+
+/// `<img … src="x" alt="y" …>` at the start of `s`.
+fn html_image(s: &str) -> Option<(MdImage, &str)> {
+    let lower = s.to_ascii_lowercase();
+    if !lower.starts_with("<img") {
+        return None;
+    }
+    let end = s.find('>')?;
+    let tag = &s[..end];
+    let attr = |name: &str| -> Option<String> {
+        let l = tag.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(k) = l[from..].find(name).map(|k| k + from) {
+            from = k + name.len();
+            // Whole attribute name only (not `data-src`).
+            if k > 0 && !l.as_bytes()[k - 1].is_ascii_whitespace() {
+                continue;
+            }
+            let v = l[from..].trim_start().strip_prefix('=')?.trim_start();
+            let off = tag.len() - v.len();
+            let q = v.chars().next()?;
+            return Some(if q == '"' || q == '\'' {
+                let body = &tag[off + 1..];
+                body[..body.find(q)?].to_string()
+            } else {
+                let body = &tag[off..];
+                body.split(|c: char| c.is_whitespace() || c == '/').next()?.to_string()
+            });
+        }
+        None
+    };
+    let src = attr("src")?;
+    Some((MdImage { alt: attr("alt").unwrap_or_default(), src }, &s[end + 1..]))
+}
+
+/// Images of a line made only of images (badges row, a screenshot…), linked ones included
+/// (`[![alt](src)](href)`), Markdown or `<img>`. `None` when the line has other text.
+pub fn image_line(line: &str) -> Option<Vec<MdImage>> {
+    let mut s = line.trim();
+    if let Some(inner) = s.strip_prefix("<p").filter(|_| s.ends_with("</p>")) {
+        // `<p align="center"><img …></p>`
+        s = inner[inner.find('>')? + 1..inner.len() - 4].trim();
+    }
+    let mut out = Vec::new();
+    while !s.is_empty() {
+        if let Some((img, rest)) = md_image(s).or_else(|| html_image(s)) {
+            out.push(img);
+            s = rest.trim_start();
+        } else if let Some(inner) = s.strip_prefix('[').filter(|r| r.starts_with("![") || r.to_ascii_lowercase().starts_with("<img")) {
+            // Linked image: `[![alt](src)](href)`.
+            let (img, rest) = md_image(inner).or_else(|| html_image(inner))?;
+            let rest = rest.strip_prefix("](")?;
+            out.push(img);
+            s = rest[rest.find(')')? + 1..].trim_start();
+        } else if let Some(inner) = s.strip_prefix("<a ").or_else(|| s.strip_prefix("<a>")) {
+            // `<a href=…><img …></a>`
+            let inner = &inner[inner.find('>').map(|k| k + 1).unwrap_or(0)..];
+            let (img, rest) = html_image(inner.trim_start())?;
+            out.push(img);
+            s = rest.trim_start().strip_prefix("</a>")?.trim_start();
+        } else if let Some(rest) = s.strip_prefix("<br>").or_else(|| s.strip_prefix("<br/>")).or_else(|| s.strip_prefix("<br />")) {
+            s = rest.trim_start();
+        } else {
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Position of the task checkbox char (`[ ]`'s inner char) for toggling, if this is a task item.
 pub fn task_toggle_col(line: &str, block: MdBlock) -> Option<usize> {
     match block {
@@ -258,6 +357,23 @@ pub fn task_toggle_col(line: &str, block: MdBlock) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_lines() {
+        let one = |src: &str, alt: &str| vec![MdImage { alt: alt.into(), src: src.into() }];
+        assert_eq!(image_line("![shot](img/a.png)"), Some(one("img/a.png", "shot")));
+        assert_eq!(image_line("  ![](<a b.png> \"t\")  "), Some(one("a b.png", "")));
+        assert_eq!(image_line("![x](a.png \"title\")"), Some(one("a.png", "x")));
+        assert_eq!(image_line("<img src=\"logo.svg\" width=\"200\" alt='Logo'/>"), Some(one("logo.svg", "Logo")));
+        assert_eq!(image_line("<p align=\"center\"><img data-src=\"no\" src=\"y.png\"></p>"), Some(one("y.png", "")));
+        assert_eq!(image_line("[![ci](https://x/badge.svg)](https://x) [![v](b.svg)](y)").map(|v| v.len()), Some(2));
+        assert_eq!(image_line("<a href=\"z\"><img src=\"q.png\"></a>"), Some(one("q.png", "")));
+        assert_eq!(image_line("see ![x](a.png)"), None);
+        assert_eq!(image_line("plain text"), None);
+        // Inline image in a sentence: the `!` is hidden, the alt reads as a link.
+        let st = line_styles("a ![x](p.png)", MdBlock::Paragraph);
+        assert!(st[2].marker && st[3].marker && st[4].link);
+    }
 
     fn shown(line: &str, block: MdBlock) -> String {
         let styles = line_styles(line, block);

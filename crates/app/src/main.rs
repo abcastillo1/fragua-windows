@@ -10,6 +10,7 @@ mod asset_view;
 mod default_apps;
 mod folder_icons;
 mod md_export;
+mod md_images;
 mod office;
 mod pdf_view;
 mod pptx_view;
