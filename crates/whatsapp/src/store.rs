@@ -425,6 +425,11 @@ impl Store {
         }
     }
 
+    /// Time of the chat's last message (None for an unknown chat).
+    pub fn last_ts(&self, jid: &str) -> Option<i64> {
+        self.db().query_row("SELECT last_ts FROM chats WHERE jid=?1", [jid], |r| r.get(0)).optional().ok().flatten()
+    }
+
     fn deleted_upto(db: &Connection, jid: &str) -> Option<i64> {
         db.query_row("SELECT upto FROM deleted_chats WHERE jid=?1", [jid], |r| r.get(0)).optional().ok().flatten()
     }

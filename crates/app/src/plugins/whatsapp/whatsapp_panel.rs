@@ -124,6 +124,8 @@ pub struct WhatsAppPanel {
     /// Instruction for Claude about the chat, typed inside the chat menu.
     ask_input: Entity<TextInput>,
     asking: bool,
+    /// The chat menu is asking to confirm "Eliminar chat".
+    confirm_delete: bool,
     _ask_sub: Subscription,
     _listen: Task<()>,
     _reload: Option<Task<()>>,
@@ -238,6 +240,7 @@ impl WhatsAppPanel {
             creating_label: false,
             ask_input,
             asking: false,
+            confirm_delete: false,
             _ask_sub: ask_sub,
             _listen: listen,
             _reload: None,
@@ -488,6 +491,18 @@ impl WhatsAppPanel {
             self.selected.remove(j);
         }
         self.menu = None;
+        cx.notify();
+    }
+
+    /// Delete chats here and on the phone, archived or not.
+    fn delete_chats(&mut self, jids: &[String], cx: &mut Context<Self>) {
+        let wa = WhatsApp::global();
+        for j in jids {
+            wa.delete_chat(j);
+            self.selected.remove(j);
+        }
+        self.menu = None;
+        self.confirm_delete = false;
         cx.notify();
     }
 
@@ -941,6 +956,7 @@ impl WhatsAppPanel {
                     this.menu = Some((e.position, targets));
                     this.creating_label = false;
                     this.asking = false;
+                    this.confirm_delete = false;
                     cx.notify();
                 }),
             )
@@ -1002,8 +1018,29 @@ impl WhatsAppPanel {
             this.menu = None;
             this.creating_label = false;
             this.asking = false;
+            this.confirm_delete = false;
             cx.notify();
         }));
+        if self.confirm_delete {
+            let title = match n {
+                1 => format!("¿Eliminar el chat con {}?", chats.first().map(|c| c.name.clone()).unwrap_or_default()),
+                _ => format!("¿Eliminar {n} chats?"),
+            };
+            let t = targets.clone();
+            list = list
+                .max_w(px(300.))
+                .child(div().px(px(12.)).pt(px(4.)).text_size(px(12.5)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(div().px(px(12.)).pt(px(2.)).pb(px(6.)).text_size(px(11.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child("Se borran los mensajes de este equipo y también en el teléfono. Un mensaje nuevo vuelve a abrir el chat."))
+                .child(menu_item("wa-del-chat-ok", if n == 1 { "Eliminar chat".to_string() } else { format!("Eliminar {n} chats") }).text_color(theme::rgb(theme::DELETED)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.delete_chats(&t, cx);
+                })))
+                .child(menu_item("wa-del-chat-cancel", "Cancelar".to_string()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.confirm_delete = false;
+                    this.menu = None;
+                    cx.notify();
+                })));
+            return Some(gpui::deferred(gpui::anchored().position(pos).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element());
+        }
         if self.asking {
             let name = chats.first().map(|c| c.name.clone()).unwrap_or_default();
             list = list
@@ -1053,6 +1090,16 @@ impl WhatsAppPanel {
                 this.archive(&t, archive, cx);
             }))
         })
+        .child(
+            menu_item("wa-delete-chat", if n == 1 { "Eliminar chat…".to_string() } else { format!("Eliminar {n} chats…") })
+                .text_color(theme::rgb(theme::DELETED))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.confirm_delete = true;
+                    this.creating_label = false;
+                    this.asking = false;
+                    cx.notify();
+                })),
+        )
         .child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER)))
         .child(div().px(px(12.)).py(px(2.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if n > 1 { format!("ETIQUETAS ({n} CHATS)") } else { "ETIQUETAS".to_string() }));
         for (i, l) in self.labels.iter().enumerate() {

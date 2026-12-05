@@ -303,6 +303,26 @@ impl WhatsApp {
         });
     }
 
+    /// Delete a chat here and on the phone (app-state sync), archived or not. Messages up to
+    /// the last one are removed and the deletion is remembered, so a late history sync doesn't
+    /// bring the chat back; a new message opens it again, like on the phone.
+    pub fn delete_chat(&self, chat: &str) {
+        let upto = self.shared.store.last_ts(chat).unwrap_or_else(crate::store::now);
+        self.shared.store.delete_chat(chat, Some(upto));
+        self.shared.emit(Update::Chats);
+        self.shared.emit(Update::Messages(chat.to_string()));
+        let Some(client) = self.shared.client() else { return };
+        let Some(jid) = parse_jid(chat) else { return };
+        self.rt.spawn(async move {
+            let range = with!(wa::sync_action_value::SyncActionMessageRange { last_message_timestamp: Some(upto) });
+            // On accounts whose `regular_high` collection never synced the server refuses
+            // this; the chat is still gone here.
+            if let Err(e) = client.chat_actions().delete_chat(&jid, true, Some(range)).await {
+                eprintln!("whatsapp: delete chat {jid}: {e}");
+            }
+        });
+    }
+
     pub fn create_label(&self, name: &str) -> Option<i64> {
         let id = self.shared.store.create_label(name);
         self.shared.emit(Update::Chats);
