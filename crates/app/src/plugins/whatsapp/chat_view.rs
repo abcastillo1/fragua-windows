@@ -507,6 +507,17 @@ impl ChatView {
                 self.error = Some(format!("No se pudo enviar: {error}").into());
                 cx.notify();
             }
+            // Stop showing "…" / "Descargando…" for media the user was waiting on.
+            Update::DownloadFailed { chat, id } if chat == self.jid => {
+                let waited = self.open_after.remove(&id) | (self.play_after.as_deref() == Some(id.as_str()));
+                if self.play_after.as_deref() == Some(id.as_str()) {
+                    self.play_after = None;
+                }
+                if waited {
+                    self.error = Some("No se pudo descargar el archivo (sin conexión o ya no está disponible en el teléfono).".into());
+                }
+                cx.notify();
+            }
             Update::Typing { chat, who } if chat == self.jid => {
                 self.typing = who.map(|w| (Some(w).filter(|w| !w.is_empty()), Instant::now()));
                 cx.notify();
@@ -686,7 +697,8 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Nothing older on this computer: ask the phone (once per oldest message).
+    /// Nothing older on this computer: ask the phone (once per oldest message while waiting
+    /// for its answer; again after that, e.g. the phone was off or we were reconnecting).
     fn ask_phone(&mut self, cx: &mut Context<Self>) {
         let Some(oldest) = self.items.iter().find_map(|i| match i {
             Item::Msg(m) => Some(m.clone()),
@@ -694,11 +706,14 @@ impl ChatView {
         }) else {
             return;
         };
-        if self.phone_asked.as_ref().is_some_and(|(id, _)| *id == oldest.id) {
+        if self.waiting_phone() && self.phone_asked.as_ref().is_some_and(|(id, _)| *id == oldest.id) {
+            return;
+        }
+        // Not connected: nothing was asked, so no "Cargando…" banner either.
+        if !self.wa.fetch_older(&self.jid, &oldest, 50) {
             return;
         }
         self.phone_asked = Some((oldest.id.clone(), std::time::Instant::now()));
-        self.wa.fetch_older(&self.jid, &oldest, 50);
         // Hide "Cargando…" if the phone never answers (off, or nothing older).
         cx.spawn(async move |this, cx| {
             Timer::after(Duration::from_secs(PHONE_WAIT_SECS)).await;
@@ -1899,7 +1914,7 @@ impl ChatView {
         }
         let Some(media) = m.media.clone() else {
             self.play_after = Some(m.id.clone());
-            self.wa.download(&m.chat, &m.id);
+            self.wa.download_retry(&m.chat, &m.id);
             cx.notify();
             return;
         };
@@ -1939,7 +1954,7 @@ impl ChatView {
             Some(p) => cx.emit(ChatEvent::OpenFile(p.clone())),
             None => {
                 self.open_after.insert(m.id.clone());
-                self.wa.download(&m.chat, &m.id);
+                self.wa.download_retry(&m.chat, &m.id);
                 cx.notify();
             }
         }
@@ -2229,7 +2244,7 @@ impl ChatView {
                 .border_color(theme::rgb(wa_ui::CHAT_BG))
                 .text_size(px(12.))
                 .children(counts.into_iter().map(|(e, n)| if n > 1 { format!("{e}{n}") } else { e }))
-                .tooltip(move |_, cx| cx.new(|_| crate::git_panel::Tooltip(Box::leak(tip.clone().into_boxed_str()))).into())
+                .tooltip(move |_, cx| cx.new(|_| crate::git_panel::DynTooltip(tip.clone().into())).into())
         });
         let content: AnyElement = if audio {
             let player = self.render_audio(&m, footer, cx);

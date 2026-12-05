@@ -29,6 +29,8 @@ pub const ME: &str = "me";
 /// Minimum gap between two sends requested by Claude.
 #[cfg_attr(not(unix), allow(dead_code))]
 const CLAUDE_SEND_GAP: Duration = Duration::from_secs(3);
+/// How long a failed media download waits before the chat's render may try it again.
+const DOWNLOAD_RETRY: Duration = Duration::from_secs(60);
 
 /// What the app did with a send Claude requested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,9 @@ struct Shared {
     /// Chats open in a tab: incoming messages there are read right away.
     open: Mutex<HashSet<String>>,
     downloading: Mutex<HashSet<(String, String)>>,
+    /// Downloads that failed lately (offline, expired on the CDN): automatic retries from the
+    /// chat's render wait [`DOWNLOAD_RETRY`], or they'd loop (failure → reload → render → retry).
+    download_failed: Mutex<HashMap<(String, String), Instant>>,
     pending: Mutex<HashMap<u64, std::sync::mpsc::Sender<SendAnswer>>>,
     next_id: AtomicU64,
     last_claude_send: Mutex<Option<Instant>>,
@@ -209,6 +214,7 @@ impl WhatsApp {
             bot: Mutex::new(None),
             open: Mutex::new(HashSet::new()),
             downloading: Mutex::new(HashSet::new()),
+            download_failed: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             last_claude_send: Mutex::new(None),
@@ -640,19 +646,36 @@ impl WhatsApp {
 
     /// Ask the phone for up to `count` messages of `chat` older than `oldest`: linked devices
     /// only get recent history. They come back as a history sync ([`Update::Messages`]).
-    pub fn fetch_older(&self, chat: &str, oldest: &crate::model::ChatMessage, count: i32) {
-        let (Some(client), Some(jid)) = (self.shared.client(), parse_jid(chat)) else { return };
+    /// False when nothing was asked (not connected).
+    pub fn fetch_older(&self, chat: &str, oldest: &crate::model::ChatMessage, count: i32) -> bool {
+        let (Some(client), Some(jid)) = (self.shared.client().filter(|_| is_connected(&self.shared)), parse_jid(chat)) else { return false };
         let (id, from_me, ts_ms) = (oldest.id.clone(), oldest.from_me, oldest.ts * 1000);
         self.rt.spawn(async move {
             if let Err(e) = client.fetch_message_history(&jid, &id, from_me, ts_ms, count).await {
                 log::warn!("whatsapp fetch_older: {e}");
             }
         });
+        true
     }
 
-    /// Download the media of a message into the cache (no-op if already there / in flight).
+    /// Download the media of a message into the cache (no-op if already there / in flight, or
+    /// if it failed less than [`DOWNLOAD_RETRY`] ago: this is called from the chat's render).
     pub fn download(&self, chat: &str, id: &str) {
         let key = (chat.to_string(), id.to_string());
+        if self.shared.download_failed.lock().unwrap().get(&key).is_some_and(|t| t.elapsed() < DOWNLOAD_RETRY) {
+            return;
+        }
+        self.start_download(key);
+    }
+
+    /// Download asked for by the user (play, open): tries again even if it just failed.
+    pub fn download_retry(&self, chat: &str, id: &str) {
+        let key = (chat.to_string(), id.to_string());
+        self.shared.download_failed.lock().unwrap().remove(&key);
+        self.start_download(key);
+    }
+
+    fn start_download(&self, key: (String, String)) {
         if !self.shared.downloading.lock().unwrap().insert(key.clone()) {
             return;
         }
@@ -660,10 +683,19 @@ impl WhatsApp {
         self.rt.spawn(async move {
             let res = download(&shared, &key.0, &key.1).await;
             shared.downloading.lock().unwrap().remove(&key);
-            if let Err(e) = res {
-                log::warn!("whatsapp download {}: {e}", key.1);
+            match res {
+                Ok(_) => {
+                    shared.download_failed.lock().unwrap().remove(&key);
+                    shared.emit(Update::Messages(key.0));
+                }
+                Err(e) => {
+                    log::warn!("whatsapp download {}: {e}", key.1);
+                    shared.download_failed.lock().unwrap().insert(key.clone(), Instant::now());
+                    // Nothing changed in the store: no Messages (that reload re-renders and
+                    // asks again); the chat drops its "downloading…" state instead.
+                    shared.emit(Update::DownloadFailed { chat: key.0, id: key.1 });
+                }
             }
-            shared.emit(Update::Messages(key.0));
         });
     }
 
@@ -685,7 +717,10 @@ impl WhatsApp {
                 match res {
                     Ok(_) if !had => shared.emit(Update::Messages(key.0)),
                     Ok(_) => {}
-                    Err(e) => log::warn!("whatsapp prefetch {}: {e}", key.1),
+                    Err(e) => {
+                        log::warn!("whatsapp prefetch {}: {e}", key.1);
+                        shared.download_failed.lock().unwrap().insert(key, Instant::now());
+                    }
                 }
             });
         }
@@ -1148,7 +1183,13 @@ fn fetch_avatars(shared: Arc<Shared>, client: Arc<Client>) {
                         .is_some();
                         ok.then_some(dest)
                     }
-                    _ => None,
+                    Ok(None) => None,
+                    // Timeout / disconnect: keep the picture we have and retry next time,
+                    // instead of wiping it for the whole refresh period.
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        continue;
+                    }
                 };
                 shared.store.set_avatar(&jid, path.as_deref());
                 if path.is_some() {
@@ -1207,7 +1248,8 @@ async fn on_history(shared: &Arc<Shared>, client: &Arc<Client>, h: &LazyHistoryS
             None => continue,
         };
         let ts = conv.conversation_timestamp.or(conv.last_msg_timestamp).unwrap_or(0) as i64;
-        let muted = conv.mute_end_time.map(|t| mute_until(Some(t as i64))).unwrap_or(0);
+        // Absent mute info (on-demand history chunks) leaves the chat's mute as it is.
+        let muted = conv.mute_end_time.map(|t| mute_until(Some(t as i64)));
         shared.store.upsert_chat(
             &chat,
             &ChatMeta {
@@ -1216,7 +1258,7 @@ async fn on_history(shared: &Arc<Shared>, client: &Arc<Client>, h: &LazyHistoryS
                 unread: conv.unread_count.or(conv.marked_as_unread.filter(|u| *u).map(|_| 1)),
                 archived: conv.archived,
                 pinned: conv.pinned.map(|p| p > 0),
-                muted_until: Some(muted),
+                muted_until: muted,
                 last_ts: Some(ts),
             },
         );
@@ -1240,14 +1282,15 @@ async fn on_history(shared: &Arc<Shared>, client: &Arc<Client>, h: &LazyHistoryS
             }
             let ts = w.message_timestamp.unwrap_or(0) as i64;
             let status = if from_me {
-                match w.status.map(|s| s as i32).unwrap_or(0) {
-                    0 => MsgStatus::Failed,
-                    1 => MsgStatus::Pending,
-                    2 => MsgStatus::Sent,
-                    3 => MsgStatus::Delivered,
-                    4 => MsgStatus::Read,
-                    5 => MsgStatus::Played,
-                    _ => MsgStatus::Sent,
+                // No status field is not an error. Pending (1) is another device's message still
+                // on its way: stored as Sent, or the outbox would send it again from here.
+                match w.status.map(|s| s as i32) {
+                    None => MsgStatus::Sent,
+                    Some(0) => MsgStatus::Failed,
+                    Some(3) => MsgStatus::Delivered,
+                    Some(4) => MsgStatus::Read,
+                    Some(5) => MsgStatus::Played,
+                    Some(_) => MsgStatus::Sent,
                 }
             } else {
                 MsgStatus::None
@@ -1329,11 +1372,9 @@ async fn on_message(shared: &Arc<Shared>, client: &Arc<Client>, msg: &wa::Messag
     let unseen = !from_me;
     let ts = info.timestamp.timestamp();
     let status = if from_me { MsgStatus::Sent } else { MsgStatus::None };
+    // A reply from the phone marks the chat read inside insert_message (only when it is newer
+    // than every incoming message); reactions, edits and revokes from me don't.
     let is_new = store_parsed(shared, &chat, &info.id, &sender, from_me, ts, status, unseen, msg).await;
-    if from_me {
-        // Replied from the phone: the chat is read there.
-        shared.store.mark_read(&chat);
-    }
     if is_new && live && !from_me && shared.store.message(&chat, &info.id).is_some_and(|m| m.kind == MsgKind::Voice) {
         transcribe_note(shared, &tokio::runtime::Handle::current(), &chat, &info.id);
     }
@@ -1506,7 +1547,8 @@ async fn send_file(shared: &Shared, chat: &str, path: &Path, caption: &str, quot
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut kind = if voice.is_some() { MsgKind::Voice } else { kind_of_path(path) };
     // Only Opus/Ogg plays as an audio bubble everywhere; other audio goes as a document.
-    if kind == MsgKind::Audio && !matches!(path.extension().and_then(|e| e.to_str()), Some("ogg" | "opus" | "mp3" | "m4a" | "aac")) {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if kind == MsgKind::Audio && !matches!(ext.as_deref(), Some("ogg" | "opus" | "mp3" | "m4a" | "aac")) {
         kind = MsgKind::Document;
     }
     let mime = mime_of(path);

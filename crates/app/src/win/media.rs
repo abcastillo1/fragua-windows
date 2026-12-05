@@ -112,10 +112,6 @@ impl Player {
         }
     }
 
-    pub fn is_playing(&self) -> bool {
-        self.time_control() == 2
-    }
-
     pub fn time(&self) -> f64 {
         self.inner.PlaybackSession().and_then(|s| s.Position()).map(secs).unwrap_or(0.).max(0.)
     }

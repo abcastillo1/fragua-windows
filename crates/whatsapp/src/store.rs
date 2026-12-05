@@ -499,7 +499,7 @@ impl Store {
         if exists {
             // History can deliver a message we already got live: keep our status/seen, fill blanks.
             let _ = db.execute(
-                "UPDATE messages SET proto=COALESCE(proto,?3), status=MAX(status,?4), forwarded=MAX(forwarded,?5) WHERE chat=?1 AND id=?2",
+                &format!("UPDATE messages SET proto=COALESCE(proto,?3), status={}, forwarded=MAX(forwarded,?5) WHERE chat=?1 AND id=?2", status_update_sql("?4")),
                 params![m.chat, m.id, m.proto, m.status.as_i64(), m.forwarded],
             );
             return false;
@@ -554,8 +554,9 @@ impl Store {
 
     pub fn set_status(&self, chat: &str, ids: &[String], status: MsgStatus) {
         let db = self.db();
+        let sql = format!("UPDATE messages SET status={} WHERE chat=?1 AND id=?2", status_update_sql("?3"));
         for id in ids {
-            let _ = db.execute("UPDATE messages SET status=MAX(status,?3) WHERE chat=?1 AND id=?2", params![chat, id, status.as_i64()]);
+            let _ = db.execute(&sql, params![chat, id, status.as_i64()]);
         }
     }
 
@@ -889,6 +890,14 @@ impl Store {
     pub fn total_unread(&self) -> u32 {
         self.chats().iter().filter(|c| c.important).map(|c| c.unread).sum()
     }
+}
+
+/// New value of `status` given `new` (a SQL parameter): statuses only move forward, except that
+/// a receipt clears Failed (the server got the message after all) and a Failed arriving here
+/// (history) never overwrites a known status. A real send error uses `replace_status`.
+fn status_update_sql(new: &str) -> String {
+    let failed = MsgStatus::Failed.as_i64();
+    format!("CASE WHEN {new}={failed} THEN status WHEN status={failed} THEN {new} ELSE MAX(status,{new}) END")
 }
 
 pub fn now() -> i64 {

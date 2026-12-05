@@ -41,7 +41,7 @@ pub fn sensitive(changed: &[String]) -> Vec<String> {
 }
 
 /// Run `cmd` (stdin from `input`), killing it after `timeout`: (success, stdout, stderr).
-fn run_deadline(cmd: &mut std::process::Command, input: Vec<u8>, timeout: Duration) -> Result<(bool, String, String), String> {
+pub(crate) fn run_deadline(cmd: &mut std::process::Command, input: Vec<u8>, timeout: Duration) -> Result<(bool, String, String), String> {
     use std::io::Read;
     let mut child = platform::new_process_group(cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -619,27 +619,56 @@ pub fn discard(id: &str) -> Result<(), String> {
         return Err("está trabajando; espera a que termine".into());
     }
     // Queued but not started: taking it off the book is enough (the worker skips it).
-    if let (Some(repo), Some(wt), Some(branch)) = (&t.repo, &t.worktree, &t.branch)
-        && branch.starts_with("fragua/wa-")
-    {
+    if let (Some(repo), Some(wt), Some(branch)) = (&t.repo, &t.worktree, &t.branch) {
         let project = workspace_state::StateStore::default_location().load().projects.into_iter().find(|p| p.id == t.project);
-        match project.as_ref().and_then(|p| p.remote.as_ref()) {
-            Some(remote) => {
-                let q = ssh_remote::shell_quote;
-                let conn = crate::remote_project::conn(&remote.server)?;
-                conn.run(&format!("git -C {r} worktree remove --force {w}; git -C {r} branch -D {b}", r = q(repo), w = q(wt), b = q(branch))).map_err(|e| e.to_string())?;
-            }
-            None => {
-                let _ = git(Path::new(repo), &["worktree", "remove", "--force", wt]);
-                let _ = git(Path::new(repo), &["branch", "-D", branch]);
-            }
-        }
+        remove_worktree(project.as_ref(), repo, wt, branch)?;
     }
     let _ = std::fs::remove_dir_all(dir_for(id));
     with_book(|b| {
         b.tasks.retain(|t| t.id != id);
         ((), true)
     });
+    Ok(())
+}
+
+/// Remove a task's worktree and its branch (only `fragua/wa-…`, made by us), here or on the
+/// project's server. Blocking.
+pub fn remove_worktree(project: Option<&workspace_state::Project>, repo: &str, wt: &str, branch: &str) -> Result<(), String> {
+    if branch.starts_with("fragua/wa-") {
+        match project.and_then(|p| p.remote.as_ref()) {
+            // Failures count only if the worktree / branch is still there: then the task stays
+            // on the book (so it can be discarded again) instead of leaking them silently.
+            Some(remote) => {
+                let q = ssh_remote::shell_quote;
+                let conn = crate::remote_project::conn(&remote.server)?;
+                let script = format!(
+                    "(git -C {r} worktree remove --force {w} || [ ! -e {w} ]) && git -C {r} worktree prune && (git -C {r} branch -D {b} || ! git -C {r} rev-parse --verify --quiet refs/heads/{b} >/dev/null)",
+                    r = q(repo),
+                    w = q(wt),
+                    b = q(branch)
+                );
+                let reply = conn.run(&script).map_err(|e| e.to_string())?;
+                if reply.code != 0 {
+                    return Err(format!("no pude borrar el worktree o la rama en el servidor: {}", reply.stderr.trim()));
+                }
+            }
+            None => {
+                let repo = Path::new(repo);
+                if let Err(e) = git(repo, &["worktree", "remove", "--force", wt])
+                    && Path::new(wt).exists()
+                {
+                    // Windows can't delete a folder some process has as its working directory.
+                    return Err(format!("{e}. Cierra las terminales abiertas en la carpeta de la tarea y vuelve a intentarlo."));
+                }
+                let _ = git(repo, &["worktree", "prune"]);
+                if let Err(e) = git(repo, &["branch", "-D", branch])
+                    && git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+                {
+                    return Err(e);
+                }
+            }
+        }
+    }
     Ok(())
 }
 

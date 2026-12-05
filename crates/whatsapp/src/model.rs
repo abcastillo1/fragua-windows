@@ -238,6 +238,8 @@ pub enum Update {
     Notify { chat: String, title: String, body: String },
     /// Sending from the app failed (shown in the chat).
     SendFailed { chat: String, error: String },
+    /// A media download failed (offline, expired): the chat stops waiting for it.
+    DownloadFailed { chat: String, id: String },
     /// Claude (through the MCP tool) wants to send something: the app must ask the user.
     ConfirmSend(crate::ipc::SendRequest),
     /// Group members fetched (see `WhatsApp::group_members`).

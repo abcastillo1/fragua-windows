@@ -37,6 +37,23 @@ fn chats_unread_and_order() {
 }
 
 #[test]
+fn receipts_clear_failed_and_history_failed_keeps_status() {
+    let st = Store::open(&tmp()).unwrap();
+    let chat = "444@s.whatsapp.net";
+    st.insert_message(&NewMessage { status: MsgStatus::Pending, ..msg(chat, "m1", 10, "hola", true, false) });
+    // Send error (ack timeout) but the server had it: the delivery receipt wins.
+    st.replace_status(chat, "m1", MsgStatus::Failed);
+    st.set_status(chat, &["m1".into()], MsgStatus::Delivered);
+    assert_eq!(st.message(chat, "m1").unwrap().status, MsgStatus::Delivered);
+    // Statuses still only move forward.
+    st.set_status(chat, &["m1".into()], MsgStatus::Sent);
+    assert_eq!(st.message(chat, "m1").unwrap().status, MsgStatus::Delivered);
+    // History re-delivers it as an error: ignored.
+    st.insert_message(&NewMessage { status: MsgStatus::Failed, ..msg(chat, "m1", 10, "hola", true, false) });
+    assert_eq!(st.message(chat, "m1").unwrap().status, MsgStatus::Delivered);
+}
+
+#[test]
 fn archived_and_hidden_are_excluded() {
     let st = Store::open(&tmp()).unwrap();
     st.insert_message(&msg("333@s.whatsapp.net", "c1", 10, "x", false, false));

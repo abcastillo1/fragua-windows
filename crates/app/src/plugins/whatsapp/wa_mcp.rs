@@ -82,11 +82,23 @@ fn when(ts: i64) -> String {
     Local.timestamp_opt(ts, 0).single().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+/// Message text for a transcript line: continuation lines indented, so a message can't fake
+/// the header of another one ("[fecha] Yo: …") or a section of the prompt.
+fn body(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\n', "\n    ")
+}
+
+/// A contact's name as shown in a transcript: one line, and never "Yo" (that is me).
+fn sender_label(name: &str) -> String {
+    let n = name.trim_start_matches('~').replace(['\r', '\n'], " ");
+    if n.trim().eq_ignore_ascii_case("yo") { format!("{} (contacto)", n.trim()) } else { n }
+}
+
 pub(crate) fn describe(m: &ChatMessage) -> String {
-    let mut line = format!("[{}] {}: ", when(m.ts), if m.from_me { "Yo".to_string() } else { m.sender_name.trim_start_matches('~').to_string() });
+    let mut line = format!("[{}] {}: ", when(m.ts), if m.from_me { "Yo".to_string() } else { sender_label(&m.sender_name) });
     if let Some(q) = &m.quoted {
         let qt: String = q.text.chars().take(80).collect();
-        line.push_str(&format!("(respondiendo a {} \"{}\") ", q.sender_name.trim_start_matches('~'), qt.replace('\n', " ")));
+        line.push_str(&format!("(respondiendo a {} \"{}\") ", sender_label(&q.sender_name), qt.replace(['\r', '\n'], " ")));
     }
     if m.kind.has_media() {
         let what = match m.kind {
@@ -102,25 +114,25 @@ pub(crate) fn describe(m: &ChatMessage) -> String {
             info.push_str(&format!(" {d}s"));
         }
         if let Some(f) = &m.file_name {
-            info.push_str(&format!(" \"{f}\""));
+            info.push_str(&format!(" \"{}\"", f.replace(['\r', '\n'], " ")));
         }
         line.push_str(&format!("<{info}{}> ", if m.media.is_some() { ", descargado" } else { "" }));
         if m.kind != MsgKind::Document || m.file_name.as_deref() != Some(m.text.as_str()) {
-            line.push_str(&m.text);
+            line.push_str(&body(&m.text));
         }
         if let Some(t) = m.transcript.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            line.push_str(&format!("(transcripción: \"{}\")", t.replace('\n', " ")));
+            line.push_str(&format!("(transcripción: \"{}\")", t.replace(['\r', '\n'], " ")));
         }
     } else if m.kind == MsgKind::Text {
-        line.push_str(&m.text);
+        line.push_str(&body(&m.text));
     } else {
-        line.push_str(&m.preview());
+        line.push_str(&body(&m.preview()));
     }
     if m.edited {
         line.push_str(" (editado)");
     }
     if !m.reactions.is_empty() {
-        let r: Vec<String> = m.reactions.iter().map(|r| format!("{} {}", r.emoji, r.sender_name.trim_start_matches('~'))).collect();
+        let r: Vec<String> = m.reactions.iter().map(|r| format!("{} {}", r.emoji, sender_label(&r.sender_name))).collect();
         line.push_str(&format!(" [reacciones: {}]", r.join(", ")));
     }
     line.push_str(&format!("  (id: {})", m.id));

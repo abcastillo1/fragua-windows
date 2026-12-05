@@ -220,11 +220,36 @@ pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_s
     let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let dir = base.join(&id);
     let g = gather(wa, jid, a, b, &dir)?;
-    let remote = project.remote.is_some();
     let title = format!("Tarea de {}", g.chat_name);
     let branch = whatsapp::autotask::branch_name(&id, &title);
     // Not a git repository: in place, as before.
     let wt = crate::wa_auto::make_worktree(project, &id, &branch).ok();
+    // The task is only booked at the end: if a step fails before that, take the worktree and
+    // its branch away, or nothing would ever list them to be discarded.
+    let res = prepare_in(wa, jid, a, b, project, &id, &g, &title, &branch, wt.as_ref());
+    if res.is_err()
+        && let Some((repo, root, _)) = &wt
+    {
+        let _ = crate::wa_auto::remove_worktree(Some(project), repo, root, &branch);
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_in(
+    wa: &WhatsApp,
+    jid: &str,
+    a: &str,
+    b: &str,
+    project: &workspace_state::Project,
+    id: &str,
+    g: &Gathered,
+    title: &str,
+    branch: &str,
+    wt: Option<&(String, String, String)>,
+) -> Result<ProjectAction, String> {
+    let (id, g, title, branch, wt) = (id.to_string(), g, title.to_string(), branch.to_string(), wt.cloned());
+    let remote = project.remote.is_some();
     let placed = match &wt {
         Some((_, root, _)) => place_in(&g, project, &crate::wa_auto::evidence_dir(root, remote))?,
         None => place(&g, project, "tareas")?,

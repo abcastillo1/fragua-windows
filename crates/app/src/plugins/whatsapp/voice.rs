@@ -175,8 +175,10 @@ impl Player {
     pub fn pause(&self) {
         self.p.pause();
     }
+    /// Opening / buffering counts as playing: right after play() MediaPlayer is still opening
+    /// (position 0), and the chat's tick would take that for "finished" and drop the player.
     pub fn is_playing(&self) -> bool {
-        self.p.is_playing()
+        self.p.time_control() != 0
     }
     pub fn current(&self) -> f64 {
         self.p.time()
