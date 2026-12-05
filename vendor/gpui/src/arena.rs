@@ -106,6 +106,14 @@ impl Arena {
         for chunk_index in 0..=self.current_chunk_index {
             self.chunks[chunk_index].reset();
         }
+        // Give back chunks far beyond what this frame needed. Without this, one huge frame
+        // (a big page building all its children) kept its peak forever: 100+ MB of 1 MiB
+        // chunks that were never touched again. Nothing can point into them: `valid` was just
+        // flipped, so every outstanding ArenaRef is dead.
+        let keep = ((self.current_chunk_index + 1) * 2).max(8);
+        if self.chunks.len() > keep {
+            self.chunks.truncate(keep);
+        }
         self.current_chunk_index = 0;
     }
 

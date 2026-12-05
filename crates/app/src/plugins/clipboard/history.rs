@@ -298,11 +298,7 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-/// Start watching (once; it stops by itself while the plugin is off).
-pub fn init(cx: &mut App) {
-    if cx.has_global::<HistoryGlobal>() {
-        return;
-    }
+fn load_entries() -> Vec<Clip> {
     let mut entries: Vec<Clip> = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     // Entries saved before ids / kinds existed.
     for e in &mut entries {
@@ -311,22 +307,54 @@ pub fn init(cx: &mut App) {
             e.kind = classify(&e.text);
         }
     }
+    entries
+}
+
+/// Start watching. Called again after a `suspend` it reloads the history and resumes.
+pub fn init(cx: &mut App) {
+    if let Some(h) = global(cx) {
+        h.update(cx, |h, cx| h.resume(cx));
+        return;
+    }
     let history = cx.new(|cx| {
-        let mut h = History { entries, last_change: unsafe { change_count() }, _poll: None, save_task: None };
-        h.prune();
-        h._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                let Ok(()) = this.update(cx, |h: &mut History, cx| h.poll(cx)) else { break };
-            }
-        }));
+        let mut h = History { entries: Vec::new(), last_change: 0, _poll: None, save_task: None };
+        h.resume(cx);
         h
     });
     cx.set_global(HistoryGlobal(history));
     super::shelf::init(cx);
 }
 
+/// Plugin switched off: stop polling the pasteboard and drop the history from RAM (it stays in
+/// `clipboard.json`; a pending save still writes its own snapshot).
+pub fn suspend(cx: &mut App) {
+    if let Some(h) = global(cx) {
+        h.update(cx, |h, cx| {
+            h._poll = None;
+            h.entries = Vec::new();
+            cx.notify();
+        });
+        crate::plugins::ai_usage::usage_stats::release_freed_memory();
+    }
+}
+
 impl History {
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        if self._poll.is_some() {
+            return;
+        }
+        self.entries = load_entries();
+        self.last_change = unsafe { change_count() };
+        self.prune();
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let Ok(()) = this.update(cx, |h: &mut History, cx| h.poll(cx)) else { break };
+            }
+        }));
+        cx.notify();
+    }
+
     fn poll(&mut self, cx: &mut Context<Self>) {
         let count = unsafe { change_count() };
         if count == self.last_change {
@@ -412,6 +440,10 @@ impl History {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        // Suspended (plugin off): `entries` was dropped from RAM, writing it would wipe the file.
+        if self._poll.is_none() {
+            return;
+        }
         let snapshot = self.entries.clone();
         // Coalesce bursts of copies into one write.
         let exec = cx.background_executor().clone();

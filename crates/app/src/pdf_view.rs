@@ -594,7 +594,14 @@ pub struct PdfView {
 }
 
 impl PdfView {
-    pub fn new(path: PathBuf, focus: FocusHandle, _cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
+        // Rendered pages live in the window's GPU atlas until dropped: free them with the tab.
+        cx.on_release(|this, cx| {
+            for (_, (_, im)) in this.images.drain() {
+                cx.drop_image(im, None);
+            }
+        })
+        .detach();
         let doc = Doc::open(&path);
         let (error, sizes) = match &doc {
             None => (Some("Couldn't open this PDF.".to_string()), Vec::new()),

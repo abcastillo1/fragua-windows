@@ -39,6 +39,13 @@ pub struct UsageView {
 
 impl EventEmitter<UsageEvent> for UsageView {}
 
+impl Drop for UsageView {
+    fn drop(&mut self) {
+        // The parsed index is only needed while the dashboard is open.
+        super::usage_stats::release();
+    }
+}
+
 impl Focusable for UsageView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()

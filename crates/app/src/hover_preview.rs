@@ -96,7 +96,16 @@ pub fn for_path(path: &Path, line: Option<usize>) -> Option<Preview> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg") {
         let natural = imagesize::size(path).ok().map(|s| (s.width as f32, s.height as f32)).filter(|(w, h)| *w > 0. && *h > 0.);
-        return Some(Preview::Image { path: path.to_path_buf(), title, caption: format!("{} · {}", ext.to_uppercase(), human_size(size)), size: natural });
+        // Show a card-sized copy: gpui decodes `img(path)` at full size and keeps it (RAM + GPU
+        // atlas) for the whole session, ~20 MB per Retina screenshot hovered. The card is at
+        // most 560 pt wide. Animated GIFs and SVGs keep the original.
+        let shown = match natural {
+            Some((w, h)) if w.max(h) > 1400. && !matches!(ext.as_str(), "gif" | "svg") => {
+                crate::plugins::clipboard::history::make_thumb(path, 1120, 800).unwrap_or_else(|| path.to_path_buf())
+            }
+            _ => path.to_path_buf(),
+        };
+        return Some(Preview::Image { path: shown, title, caption: format!("{} · {}", ext.to_uppercase(), human_size(size)), size: natural });
     }
     if size <= 1_048_576 {
         if let Ok(bytes) = std::fs::read(path) {

@@ -1715,6 +1715,14 @@ impl ChatView {
         window.with_rendered_view(cx.entity_id(), |window| images.update(cx, |c, cx| c.load(&res, window, cx)).is_some())
     }
 
+    /// Free a decoded image from this chat's cache (RAM + GPU atlas). The hovered sticker's
+    /// animated original holds every frame at 1 MB each; kept until the chat closed, a few
+    /// hovers in a long-open chat piled up hundreds of MB.
+    fn drop_decoded(&self, media: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let res = gpui::Resource::Path(media.into());
+        self.images.update(cx, |c, cx| c.remove(&res, window, cx));
+    }
+
     /// Decode the hovered sticker's animated original into this chat's image cache, then show
     /// it (`anim_ready`). The still stays up meanwhile, so nothing flashes.
     fn preload_animated(&mut self, id: String, media: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -2462,6 +2470,9 @@ impl ChatView {
                                 this.hovered_sticker = None;
                                 this.anim_ready = None;
                                 this._anim_load = None;
+                                if let Some(media) = media.clone() {
+                                    this.drop_decoded(media, window, cx);
+                                }
                                 cx.notify();
                             }
                         }))

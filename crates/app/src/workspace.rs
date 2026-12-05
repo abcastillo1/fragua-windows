@@ -1482,6 +1482,8 @@ impl Workspace {
                 if let Some(h) = crate::plugins::clipboard::history::global(cx) {
                     h.update(cx, |h, cx| h.apply_settings(cx));
                 }
+            } else {
+                crate::plugins::clipboard::history::suspend(cx);
             }
             crate::plugins::google::init_if_enabled(cx);
         }

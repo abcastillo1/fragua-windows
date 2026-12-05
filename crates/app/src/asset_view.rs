@@ -202,6 +202,9 @@ impl AssetView {
         }
         this.editable = kind == AssetKind::Table && crate::office::xlsx::is_editable(&this.path);
         if kind == AssetKind::Image {
+            // Free the decoded image (RAM + GPU atlas) when the tab closes: gpui's asset cache
+            // keeps it for the whole session otherwise (files up to 100 MB, full resolution).
+            cx.on_release(|this, cx| gpui::ImageSource::from(this.display.clone()).remove_asset(cx)).detach();
             crate::zoom_view::register_pinch(cx.weak_entity(), cx);
         }
         if kind == AssetKind::Table {

@@ -131,6 +131,18 @@ fn save_store(s: &Store) -> std::io::Result<()> {
 
 /// Hand freed heap pages back to the OS after a big scan (macOS malloc keeps them otherwise,
 /// so the process footprint stays at its peak).
+/// Drop the parsed index (it's saved in `usage.json`; the next `refresh` reloads it). Called
+/// when the dashboard closes, so it doesn't stay in RAM for the rest of the session. Skipped
+/// while a scan holds it (never blocks the UI thread).
+pub fn release() {
+    if let Ok(mut g) = store().try_lock() {
+        if g.take().is_some() {
+            drop(g);
+            release_freed_memory();
+        }
+    }
+}
+
 pub(crate) fn release_freed_memory() {
     #[cfg(target_os = "macos")]
     {

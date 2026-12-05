@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 
-use futures::{AsyncReadExt, Future};
+use futures::{AsyncReadExt, Future, FutureExt as _};
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageBuffer, ImageError, ImageFormat, Rgba,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
@@ -555,11 +555,19 @@ impl ImageSource {
     /// Remove this image source from the asset system
     pub fn remove_asset(&self, cx: &mut App) {
         match self {
+            // Also free the decoded image's atlas tiles (GPU): dropping only the cache entry
+            // left them allocated for the rest of the session.
             ImageSource::Resource(resource) => {
-                cx.remove_asset::<ImgResourceLoader>(resource);
+                if let Some(Some(Ok(image))) = cx.take_asset::<ImgResourceLoader>(resource).map(|t| t.now_or_never()) {
+                    cx.drop_image(image, None);
+                }
             }
             ImageSource::Custom(_) | ImageSource::Render(_) => {}
-            ImageSource::Image(data) => cx.remove_asset::<AssetLogger<ImageDecoder>>(data),
+            ImageSource::Image(data) => {
+                if let Some(Some(Ok(image))) = cx.take_asset::<AssetLogger<ImageDecoder>>(data).map(|t| t.now_or_never()) {
+                    cx.drop_image(image, None);
+                }
+            }
         }
     }
 }

@@ -2000,6 +2000,16 @@ impl App {
         self.loading_assets.remove(&asset_id);
     }
 
+    /// Remove an asset from the cache and return its load task (finished or not), so the
+    /// caller can release what it produced (e.g. an image's atlas tiles).
+    pub fn take_asset<A: Asset>(&mut self, source: &A::Source) -> Option<Shared<Task<A::Output>>> {
+        let asset_id = (TypeId::of::<A>(), hash(source));
+        self.loading_assets
+            .remove(&asset_id)
+            .and_then(|boxed_task| boxed_task.downcast::<Shared<Task<A::Output>>>().ok())
+            .map(|task| *task)
+    }
+
     /// Asynchronously load an asset, if the asset hasn't finished loading this will return None.
     ///
     /// Note that the multiple calls to this method will only result in one `Asset::load` call at a

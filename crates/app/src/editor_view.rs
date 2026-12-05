@@ -381,6 +381,19 @@ pub(crate) fn is_language_server_code(code: &str) -> bool {
 
 impl EditorView {
     pub fn new(doc: Document, font_size: f32, cx: &mut Context<Self>) -> Self {
+        // SVG preview raster (up to 64 MB) and Markdown images live in the GPU atlas until
+        // dropped: free them with the tab.
+        cx.on_release(|this, cx| {
+            if let Some((_, _, im)) = this.svg_raster.take() {
+                cx.drop_image(im, None);
+            }
+            for (_, l) in this.md_images.drain() {
+                if let crate::md_images::Loaded::Ready(im, _, _) = l {
+                    cx.drop_image(im, None);
+                }
+            }
+        })
+        .detach();
         let mut this = Self {
             doc,
             asset: None,
