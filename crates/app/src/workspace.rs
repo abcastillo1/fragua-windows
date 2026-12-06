@@ -940,21 +940,43 @@ impl Workspace {
         if scope == crate::security_audit::Scope::External {
             cx.spawn_in(window, async move |this, cx| {
                 let status = cx.background_executor().spawn(async { crate::vpn::check() }).await;
-                let _ = this.update_in(cx, |this, window, cx| match status.protection {
-                    crate::vpn::Protection::Protected => this.launch_audit(scope, window, cx),
-                    crate::vpn::Protection::Exposed => {
-                        this.error = Some("Prueba externa cancelada: estás en tu IP real, sin VPN. Conéctate a hide.me y vuelve a intentar.".into());
-                        cx.notify();
-                    }
-                    crate::vpn::Protection::Unknown => {
-                        let msg = match status.error {
-                            Some(e) => format!("Prueba externa cancelada: no pude confirmar la VPN ({e}). Abre el panel de seguridad, comprueba la VPN y marca tu IP real una vez (sin VPN)."),
-                            None => "Prueba externa cancelada: aún no has marcado tu IP real sin VPN. Abre el panel de seguridad y pulsa «Marcar IP real» (una vez, sin VPN); luego conéctate a hide.me.".to_string(),
-                        };
-                        this.error = Some(msg.into());
-                        cx.notify();
+                // Show the VPN state and ask to confirm before any packet leaves the machine.
+                let ask = this.update_in(cx, |_this, window, cx| {
+                    use crate::vpn::Protection::*;
+                    let ip = status.ip.clone().unwrap_or_else(|| "desconocida".into());
+                    match status.protection {
+                        Protected => Some(window.prompt(
+                            PromptLevel::Info,
+                            &format!("VPN activa · IP pública {ip}"),
+                            Some("Esta IP NO es tu IP real: la prueba externa saldrá por la VPN, nada por tu máquina. Solo se probarán los dominios que autorices. ¿Lanzar la auditoría externa?"),
+                            &["Lanzar auditoría externa", "Cancelar"],
+                            cx,
+                        )),
+                        Exposed => {
+                            let _ = window.prompt(
+                                PromptLevel::Critical,
+                                "SIN VPN — estás en tu IP real",
+                                Some("No lanzo la prueba externa: saldría por tu máquina. Conéctate a hide.me (botón «Abrir hide.me» en el panel de seguridad) y vuelve a intentar."),
+                                &["Entendido"],
+                                cx,
+                            );
+                            None
+                        }
+                        Unknown => {
+                            let detail = match &status.error {
+                                Some(e) => format!("No pude leer tu IP pública ({e}). Revisa tu conexión y la VPN."),
+                                None => "Aún no marcaste tu IP real. En el panel de seguridad, sin VPN, pulsa «Marcar IP real» una vez; luego conéctate a hide.me.".to_string(),
+                            };
+                            let _ = window.prompt(PromptLevel::Warning, "No pude confirmar la VPN", Some(&detail), &["Entendido"], cx);
+                            None
+                        }
                     }
                 });
+                if let Ok(Some(answer)) = ask {
+                    if answer.await == Ok(0) {
+                        let _ = this.update_in(cx, |this, window, cx| this.launch_audit(scope, window, cx));
+                    }
+                }
             })
             .detach();
             return;
