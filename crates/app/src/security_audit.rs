@@ -336,7 +336,13 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          **0. Contexto.** Lee `{OUT_DIR}/` si existe, completo (`HALLAZGOS.md`, `pruebas/`, lo que haya): no repitas hallazgos, continúa su \
          numeración, **sigue su formato** si ya tiene uno y revisa si los anteriores siguen abiertos. Lee también \
          `{PROJECT_CATALOG}` si existe, README/CLAUDE.md/docs y el historial de git reciente (`git log --oneline -50`; los arreglos de seguridad pasados \
-         son pistas: busca sus variantes no arregladas).\n\n\
+         son pistas: busca sus variantes no arregladas).\n\
+         **Rama y versión (audita lo más actual).** Por cada repositorio del workspace, identifica la rama actual (`git branch --show-current`) y su \
+         rama principal (`main`, `master` o la que apunte `origin/HEAD`). Haz un `git fetch` de solo lectura si hay remoto. **Audita la rama principal \
+         con lo más reciente:** si estás parado en la principal, úsala; si estás en otra rama o la local está detrás de `origin`, **avísame y \
+         pregúntame** (herramienta de preguntas) si audito la principal actualizada, la rama en que estás, o ambas —nunca cambies de rama ni hagas \
+         pull por tu cuenta si hay cambios sin commitear—. Anota en `MAPA.md` y en cada reporte **la rama y el commit exacto (`git rev-parse HEAD`)** \
+         que auditaste, para que quede claro sobre qué versión son los hallazgos.\n\n\
          **1. Mapa de ataque.** Primero identifica **qué tipo de proyecto es** (puede ser varios): backend/API, web frontend, app de escritorio, \
          app móvil, CLI, librería, extensión/plugin, infraestructura, firmware. Eso decide quién es el atacante (un usuario de internet, un sitio \
          web que el usuario visita, un archivo o enlace que abre, otra app del equipo, quien controla la red, quien publica una actualización) y \
@@ -687,6 +693,7 @@ mod tests {
         assert!(p.contains("un solo sistema"));
         assert!(p.contains("Enumera TODAS las funcionalidades"));
         assert!(p.contains("TypeScript"));
+        assert!(p.contains("Audita la rama principal"));
         assert!(p.contains("qué tipo de proyecto es"));
         assert!(p.contains("Cero falsos positivos"));
         assert!(p.contains("0-day"));
