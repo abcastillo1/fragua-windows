@@ -22,9 +22,26 @@ impl Session {
     /// Start `cmd` (a `claude` with [`protocol::claude_args`], or `ssh … claude …`).
     pub fn start(mut cmd: Command) -> io::Result<(Session, UnboundedReceiver<Event>)> {
         platform::new_process_group(&mut cmd);
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
+        let stderr = child.stderr.take().ok_or_else(|| io::Error::other("no stderr"))?;
+        // stderr is drained on its own thread (a full pipe would block the process); its last
+        // lines explain an unexpected exit (ssh couldn't log in, claude missing…).
+        let tail = std::thread::Builder::new().name("claude-chat-stderr".into()).spawn(move || {
+            let mut last: std::collections::VecDeque<String> = Default::default();
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if last.len() == 8 {
+                    last.pop_front();
+                }
+                last.push_back(line.chars().take(400).collect());
+            }
+            last.into_iter().collect::<Vec<_>>().join("\n")
+        })?;
         let (tx, rx) = unbounded();
         std::thread::Builder::new().name("claude-chat-reader".into()).spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -33,6 +50,11 @@ impl Session {
                 if ev != Event::Other && tx.unbounded_send(ev).is_err() {
                     return;
                 }
+            }
+            if let Ok(text) = tail.join()
+                && !text.is_empty()
+            {
+                let _ = tx.unbounded_send(Event::Stderr(text));
             }
             let _ = tx.unbounded_send(Event::Closed(None));
         })?;

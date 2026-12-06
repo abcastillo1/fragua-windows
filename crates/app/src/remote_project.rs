@@ -40,15 +40,39 @@ pub fn connect(server: &SshServer, password: Option<String>) -> Result<Arc<Conne
     if let Some(c) = existing(server) {
         return Ok(c);
     }
-    let auth = match password {
-        Some(p) => ssh_remote::askpass::serve(p).map_err(|e| ConnectError::Other(e.to_string()))?,
+    let auth = match &password {
+        Some(p) => ssh_remote::askpass::serve(p.clone()).map_err(|e| ConnectError::Other(e.to_string()))?,
         None => Auth::Batch,
     };
     let conn = Arc::new(Connection::open(server, &auth)?);
     if let Ok(mut g) = CONNECTIONS.lock() {
         g.get_or_insert_with(HashMap::new).insert(key(server), conn.clone());
     }
+    // Windows: no ControlMaster, so every other ssh (Claude chat, …) is a new login. Keep the
+    // password that worked, in memory only, for those (see `auth_for`).
+    if cfg!(windows)
+        && let Some(p) = password
+        && let Ok(mut g) = PASSWORDS.lock()
+    {
+        g.get_or_insert_with(HashMap::new).insert(key(server), p);
+    }
     Ok(conn)
+}
+
+/// Windows: passwords that opened a connection this session, by server. In memory only (never
+/// on disk, in an environment variable or an argument); handed to each new ssh through the
+/// one-shot askpass helper. macOS doesn't need it: ControlMaster reuses the logged-in
+/// connection.
+static PASSWORDS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// How a new `ssh` process to `server` logs in: with the session's password on Windows when
+/// the server wanted one, else key / agent only (BatchMode).
+pub fn auth_for(server: &SshServer) -> Auth {
+    let password = PASSWORDS.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key(server)).cloned()));
+    match password {
+        Some(p) => ssh_remote::askpass::serve(p).unwrap_or(Auth::Batch),
+        None => Auth::Batch,
+    }
 }
 
 /// Connection for a remote project's operation, as an error message when it can't (the user

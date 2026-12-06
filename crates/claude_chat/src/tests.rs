@@ -81,6 +81,16 @@ fn closed_mid_turn_is_an_error() {
 }
 
 #[test]
+fn closed_mid_turn_shows_why() {
+    let mut t = Transcript::default();
+    t.push_user("hola", 0);
+    t.apply(Event::Stderr("dev@host: Permission denied (publickey,password).".into()));
+    t.apply(Event::Closed(None));
+    let Some(Item::Error(e)) = t.items.last() else { panic!() };
+    assert!(e.starts_with("Claude se cerró.") && e.contains("Permission denied"));
+}
+
+#[test]
 fn saved_session_shows_prompts_answers_and_tools() {
     let saved = [
         r#"{"type":"user","sessionId":"s-9","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,

@@ -66,6 +66,9 @@ pub enum Event {
     RateLimit { five_hour: Option<Window>, seven_day: Option<Window> },
     /// End of a turn.
     Result { session_id: String, is_error: bool, cost_usd: f64, text: String },
+    /// Not on the wire: the last lines the process wrote to stderr, sent just before
+    /// [`Event::Closed`] (e.g. why ssh couldn't log in, or claude's own error).
+    Stderr(String),
     /// Not on the wire: the process ended (stdout closed), with its exit code.
     Closed(Option<i32>),
     Other,

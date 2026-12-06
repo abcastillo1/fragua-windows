@@ -24,6 +24,8 @@ pub struct Transcript {
     pub cost_usd: f64,
     /// The last assistant item is still being streamed (deltas), not final yet.
     streaming: bool,
+    /// What the process last wrote to stderr, shown if it closes unexpectedly.
+    stderr: String,
 }
 
 impl Transcript {
@@ -86,11 +88,21 @@ impl Transcript {
                     self.items.push(Item::Error(if text.is_empty() { "Claude stopped with an error.".into() } else { text }));
                 }
             }
+            Event::Stderr(text) => {
+                self.stderr = text;
+                return false;
+            }
             Event::Closed(code) => {
                 let was_busy = std::mem::take(&mut self.busy);
                 self.streaming = false;
+                let stderr = std::mem::take(&mut self.stderr);
                 if was_busy || code.is_some_and(|c| c != 0) {
-                    self.items.push(Item::Error(format!("Claude se cerró{}.", code.map(|c| format!(" (código {c})")).unwrap_or_default())));
+                    let mut msg = format!("Claude se cerró{}.", code.map(|c| format!(" (código {c})")).unwrap_or_default());
+                    if !stderr.trim().is_empty() {
+                        msg.push('\n');
+                        msg.push_str(stderr.trim());
+                    }
+                    self.items.push(Item::Error(msg));
                 }
             }
             Event::RateLimit { .. } | Event::Ready { .. } | Event::Other => return false,

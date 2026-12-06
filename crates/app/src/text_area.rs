@@ -40,6 +40,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(&crate::keys::k("cmd-a"), SelectAll, c),
         KeyBinding::new(&crate::keys::k("cmd-v"), Paste, c),
         KeyBinding::new(&crate::keys::k("cmd-c"), Copy, c),
+        // The Claude chat's conversation text (see selectable_text).
+        KeyBinding::new(&crate::keys::k("cmd-c"), Copy, Some("ClaudeChat")),
         KeyBinding::new(&crate::keys::k("cmd-x"), Cut, c),
         KeyBinding::new(&crate::keys::k("cmd-left"), Home, c),
         KeyBinding::new(&crate::keys::k("cmd-right"), End, c),
@@ -357,7 +359,10 @@ impl Render for TextArea {
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
                 let r = this.sel();
-                if !r.is_empty() {
+                if r.is_empty() {
+                    // Nothing selected here: the page around may have a selection (Claude chat).
+                    cx.propagate();
+                } else {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.content[r].to_string()));
                 }
             }))

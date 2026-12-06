@@ -332,10 +332,14 @@ impl ClaudeChat {
                 // A login shell on the server, so `claude` is found where the user installed it.
                 let cd = if dir.is_empty() || dir == "~" { String::new() } else { format!("cd {} && ", ssh_remote::shell_quote(dir)) };
                 let inner = format!("{cd}exec claude {}", args.join(" "));
+                // Windows has no shared connection: log in with the session's password (if the
+                // server wanted one) instead of BatchMode, which failed at once.
+                let auth = crate::remote_project::auth_for(server);
                 let mut cmd = platform::command("ssh");
-                cmd.args(ssh_remote::base_options(server, true))
+                cmd.args(ssh_remote::base_options(server, auth.is_batch()))
                     .args(["-p".to_string(), server.port_or_default().to_string(), server.destination()])
                     .arg(format!("exec \"$SHELL\" -lc {}", ssh_remote::shell_quote(&inner)));
+                auth.apply(&mut cmd);
                 cmd
             }
         }
@@ -727,7 +731,7 @@ impl ClaudeChat {
 
     fn render_item(&self, ix: usize, item: &Item, cx: &mut Context<Self>) -> gpui::AnyElement {
         match item {
-            Item::User { text, images } => user_card(text, *images, None).into_any_element(),
+            Item::User { text, images } => user_card(text, *images, None, Some(format!("chat-user-{ix}").into())).into_any_element(),
             Item::Assistant { text } => step(0x8b8d93, div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(crate::claude_chat_md::render(text, &self.links, ix, &self.on_open))).into_any_element(),
             Item::Tool { name, summary, input, result, is_error, .. } => {
                 let open = self.open_tools.contains(&ix);
@@ -802,7 +806,7 @@ impl ClaudeChat {
                     }
                 }
             }
-            Item::Error(e) => div().text_size(px(12.5)).text_color(theme::rgb(0xe06c75)).child(e.clone()).into_any_element(),
+            Item::Error(e) => div().text_size(px(12.5)).text_color(theme::rgb(0xe06c75)).child(crate::selectable_text::SelectableText::plain(format!("chat-err-{ix}"), e.clone())).into_any_element(),
         }
     }
 
@@ -1176,7 +1180,8 @@ fn mode_label(mode: &str) -> &'static str {
 
 /// The user's message: a full-width card (as in the VS Code extension). `max_lines`: cut it
 /// (the pinned copy at the top).
-fn user_card(text: &str, images: usize, max_lines: Option<usize>) -> gpui::Div {
+/// `select`: the full card's text is selectable, under this id.
+fn user_card(text: &str, images: usize, max_lines: Option<usize>, select: Option<SharedString>) -> gpui::Div {
     let lines: Vec<&str> = text.lines().collect();
     let cut = max_lines.is_some_and(|m| lines.len() > m);
     let shown = max_lines.map_or(lines.len(), |m| m.min(lines.len()));
@@ -1213,14 +1218,15 @@ fn user_card(text: &str, images: usize, max_lines: Option<usize>) -> gpui::Div {
                 ),
             )
         })
-        .child(
+        .when_some(select.filter(|_| !text.is_empty()), |d, id| d.child(div().min_w_0().child(crate::selectable_text::SelectableText::plain(id, text.to_string()))))
+        .when(max_lines.is_some(), |d| d.child(
             div()
                 .min_w_0()
                 .children(lines[..shown].iter().enumerate().map(|(i, l)| {
                     let l = if l.is_empty() { " ".to_string() } else if cut && i + 1 == shown { format!("{l} …") } else { l.to_string() };
-                    div().min_w_0().when(max_lines.is_some(), |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).child(l)
+                    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(l)
                 })),
-        )
+        ))
 }
 
 /// One step of Claude's answer on the timeline: a dot and a line down the left side.
@@ -1383,6 +1389,7 @@ impl Render for ChatLog {
 
 impl ClaudeChat {
     fn render_log(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        crate::selectable_text::begin_frame();
         let items: Vec<Item> = self.transcript.items.clone();
         let waiting = self.transcript.busy && !matches!(items.last(), Some(Item::Assistant { .. }));
         let pending = self.transcript.pending_permission().is_some();
@@ -1461,7 +1468,7 @@ impl ClaudeChat {
                             this.stick = false;
                             cx.notify();
                         }))
-                        .child(user_card(text, *images, Some(2))),
+                        .child(user_card(text, *images, Some(2), None)),
                 ),
             );
         }
@@ -1483,7 +1490,20 @@ impl Render for ClaudeChat {
         };
         div()
             .id("claude-chat")
+            .key_context("ClaudeChat")
             .track_focus(&self.focus)
+            // Selecting text in the conversation takes the keyboard from the composer, so
+            // Ctrl/Cmd+C copies it.
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
+                if crate::selectable_text::hit(e.position) {
+                    window.focus(&this.focus);
+                }
+            }))
+            .on_action(cx.listener(|_, _: &crate::text_area::Copy, _, cx| {
+                if let Some(text) = crate::selectable_text::selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }))
             // Files dragged in from Explorer / Finder become attachments (not tabs).
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 cx.stop_propagation();

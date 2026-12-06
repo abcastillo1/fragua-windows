@@ -42,6 +42,25 @@ pub enum Auth {
     Askpass { program: std::path::PathBuf, env: Vec<(String, String)> },
 }
 
+impl Auth {
+    /// Set up an `ssh` command for this auth: the askpass environment (the `BatchMode`
+    /// option comes from [`crate::base_options`]).
+    pub fn apply(&self, cmd: &mut Command) {
+        if let Auth::Askpass { program, env } = self {
+            cmd.env("SSH_ASKPASS", program).env("SSH_ASKPASS_REQUIRE", "force");
+            // Some OpenSSH builds only use askpass when DISPLAY is set.
+            if std::env::var_os("DISPLAY").is_none() {
+                cmd.env("DISPLAY", ":0");
+            }
+            cmd.envs(env.iter().map(|(k, v)| (k, v)));
+        }
+    }
+
+    pub fn is_batch(&self) -> bool {
+        matches!(self, Auth::Batch)
+    }
+}
+
 #[derive(Debug)]
 pub enum ConnectError {
     /// The server wants a password / passphrase and `Auth::Batch` can't give one.
@@ -85,14 +104,7 @@ impl Connection {
         args.extend(["-T".into(), "-p".into(), server.port_or_default().to_string(), server.destination(), "--".into(), "exec sh".into()]);
         let mut cmd = Command::new("ssh");
         cmd.args(&args);
-        if let Auth::Askpass { program, env } = auth {
-            cmd.env("SSH_ASKPASS", program).env("SSH_ASKPASS_REQUIRE", "force");
-            // Some OpenSSH builds only use askpass when DISPLAY is set.
-            if std::env::var_os("DISPLAY").is_none() {
-                cmd.env("DISPLAY", ":0");
-            }
-            cmd.envs(env.iter().map(|(k, v)| (k, v)));
-        }
+        auth.apply(&mut cmd);
         Self::spawn(cmd)
     }
 

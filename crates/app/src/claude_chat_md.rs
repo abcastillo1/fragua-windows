@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{App, FontWeight, HighlightStyle, InteractiveText, SharedString, StyledText, Window, div, prelude::*, px};
+use gpui::{App, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
 
 use crate::theme;
 
@@ -156,7 +156,9 @@ pub fn render(text: &str, links: &Links, id: usize, on_open: &OnOpen) -> Vec<gpu
                     .line_height(px(17.))
                     .text_color(theme::rgb(theme::TEXT))
                     .pr(px(34.))
-                    .children(code.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l.to_string() }))))
+                    .children(code.into_iter().enumerate().map(|(n, l)| {
+                        div().whitespace_nowrap().child(crate::selectable_text::SelectableText::plain(SharedString::from(format!("{group}-l{n}")), if l.is_empty() { " ".to_string() } else { l.to_string() }))
+                    })))
                     .child(
                         div()
                             .absolute()
@@ -389,13 +391,13 @@ fn inline(text: &str, links: &Links, id: SharedString, on_open: &OnOpen) -> gpui
             (r, h)
         })
         .collect();
-    let styled = StyledText::new(SharedString::from(parsed.text)).with_highlights(highlights);
+    let text = crate::selectable_text::SelectableText::new(id, SharedString::from(parsed.text), |t| StyledText::new(t).with_highlights(highlights));
     if parsed.links.is_empty() {
-        return styled.into_any_element();
+        return text.into_any_element();
     }
     let (ranges, targets): (Vec<_>, Vec<_>) = parsed.links.into_iter().unzip();
     let on_open = on_open.clone();
-    InteractiveText::new(id, styled)
+    text
         .on_click(ranges, move |ix, window, cx| {
             if let Some(t) = targets.get(ix) {
                 on_open(t.clone(), window, cx);
