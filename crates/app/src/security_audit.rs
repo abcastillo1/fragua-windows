@@ -178,6 +178,22 @@ pub const FAMILIES: &[(&str, &str)] = &[
          - Credenciales de las conexiones: llaves SSH, tokens de nube, de GitHub, de bases, de proveedores guardados en el workspace o en el home; qué alcanzaría quien obtenga cada uno (movimiento lateral entre servidores y proyectos).",
     ),
     (
+        "JavaScript / TypeScript / Node (stack principal)",
+        "El tipo de TypeScript desaparece en ejecución: en cada frontera (body, query, params, headers, webhooks, mensajes de cola, respuestas de APIs, archivos, env) lo que llega es un `any` real, no lo que dice la interfaz. Audita como si no hubiera tipos.\n\
+         - **Prototype pollution:** `merge`/`extend`/`assign` recursivos, `lodash.merge`, `deepmerge`, parseo de query (`qs`), spreads sobre JSON del usuario con claves `__proto__`/`constructor`/`prototype`; sigue el gadget hasta auth bypass, RCE o cambio de flags. Es de los 0-days más comunes y dañinos en Node.\n\
+         - **Confusión de tipos / validación ausente:** se confía en que el body cumple la interfaz sin validar en runtime (sin zod/joi/class-validator, o validando y luego usando el objeto crudo); un array donde se espera string (`?id[]=`), un objeto donde se espera id, `$ne`/`$gt` a Mongo (NoSQL injection), número como string que rompe comparaciones.\n\
+         - **Inyección:** template strings en SQL (`knex.raw`, `sequelize.query`, `prisma.$queryRawUnsafe`, TypeORM `query`), `child_process.exec`/`execSync` con interpolación (usa `execFile`), `eval`/`new Function`/`vm`/`vm2` (escapes conocidos), `require()` dinámico, SSTI en plantillas (pug, ejs, handlebars con helpers).\n\
+         - **Express/Nest/Fastify:** orden de middlewares (un guard que se monta después de la ruta no protege), rutas sin el guard, `app.use` global que no cubre un router montado aparte, body parser sin límite, `trust proxy` mal puesto (spoof de IP), CORS con `origin: true` y credenciales, errores que devuelven el stack.\n\
+         - **ORM:** mass assignment (pasar el body entero a `create`/`update`/`save`), `where` construido con input, `select`/`include` que filtran campos sensibles, raw queries.\n\
+         - **Auth:** `jsonwebtoken` sin fijar `algorithms`, secreto débil, `none`, no verificar `exp`/`aud`; comparación de tokens o firmas con `==` (no `timingSafeEqual`); sesiones que no se invalidan.\n\
+         - **ReDoS:** regex con backtracking catastrófico sobre input del usuario (validadores de email caseros, `.*` anidados).\n\
+         - **SSRF / path traversal:** `fetch`/`axios`/`http` con URL del usuario (webhooks, avatares, imports), `path.join` con `../`, `fs` con nombre de archivo del usuario, `res.sendFile`/`express.static` mal acotado, zip slip.\n\
+         - **Cadena de suministro npm:** `postinstall`/`preinstall` maliciosos, dependency confusion (un `@scope/paquete` interno publicado en el registro público), typosquatting, paquetes desde git sin fijar, `npm`/`pnpm` scripts. Revisa el lockfile.\n\
+         - **Async/condiciones de carrera:** `await` olvidado (promesa sin esperar deja el flujo sin la verificación), estado compartido entre peticiones en módulos singleton, dos peticiones casi simultáneas sobre el saldo sin transacción atómica.\n\
+         - **Frontend/TS en el cliente:** claves y endpoints en el bundle, `dangerouslySetInnerHTML`/`v-html`/`innerHTML` con dato no sanado (XSS), `postMessage` sin verificar origen, tokens en `localStorage`, lógica de precios o permisos solo en el cliente.\n\
+         - **Deno/Bun/Edge/serverless:** permisos de la función, inyección por el evento, variables de entorno expuestas.",
+    ),
+    (
         "Ataques raros, avanzados y exóticos (el techo, no el piso)",
         "Los estándares son el mínimo. Aquí está lo que casi nadie revisa y lo que más duele. Busca activamente estas clases donde el stack las permita:\n\
          - **HTTP request smuggling / desync** (CL.TE, TE.CL, CL.CL, TE.TE) entre proxy/CDN/balanceador y backend; envenenamiento de cola de peticiones, saltarse el WAF o el auth del proxy.\n\
@@ -337,6 +353,12 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          headers que pone el proxy) y cuál es el eslabón más débil hacia el dinero. Un fallo menor en un proyecto secundario que da acceso al \
          principal es crítico. Dibuja ese mapa entre proyectos en `MAPA.md`. Cubre todos los proyectos, priorizando los que tocan dinero o están \
          expuestos a internet.\n\
+         **Enumera TODAS las funcionalidades, no muestrees:** haz un inventario completo de cada funcionalidad del sistema —cada endpoint y ruta \
+         (incluye las internas, las de admin, las nuevas y las viejas versionadas), cada webhook y callback, cada job/cron/consumidor de cola, cada \
+         pantalla y acción del frontend y del panel, cada comando de bot, cada tarea programada, cada integración y cada feature flag— y márcala en \
+         `COBERTURA.md`. La auditoría debe tocar **cada una**, no una muestra. El sistema asume que esto es robusto: por eso lo fácil ya no estará, y \
+         el hueco grande vivirá en la funcionalidad olvidada, el endpoint viejo, el caso raro o la combinación que nadie probó. Revísalas todas y \
+         anota el estado de cada una (revisada/limpia, revisada/hallazgo, pendiente).\n\
          **El workspace también es superficie de ataque:** archivos sueltos con credenciales o accesos (`accesos*`, `.env`, scripts `.sh` con tokens, \
          logs, evidencias, exportaciones, configuraciones de herramientas, worktrees). Piensa qué obtiene quien robe esta carpeta, una laptop del \
          equipo o un respaldo. En los reportes **nunca copies un secreto**: cita archivo:línea y muéstralo enmascarado (`abcd…wxyz`).\n\n\
@@ -663,6 +685,8 @@ mod tests {
         assert!(p.contains("Saneamiento"));
         assert!(p.contains("ESCENARIOS.md"));
         assert!(p.contains("un solo sistema"));
+        assert!(p.contains("Enumera TODAS las funcionalidades"));
+        assert!(p.contains("TypeScript"));
         assert!(p.contains("qué tipo de proyecto es"));
         assert!(p.contains("Cero falsos positivos"));
         assert!(p.contains("0-day"));
