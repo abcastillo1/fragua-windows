@@ -43,7 +43,10 @@ pub struct SecurityFindingsView {
     loaded_once: bool,
     /// Family selected in the attack-type map, or None for all.
     filter: Option<String>,
+    vpn: Option<crate::vpn::Status>,
+    vpn_checking: bool,
     _poll: Task<()>,
+    _vpn_task: Option<Task<()>>,
 }
 
 impl SecurityFindingsView {
@@ -51,6 +54,7 @@ impl SecurityFindingsView {
         let source = resolve_source(&ws, cx);
         // Poll the output folder while the tab is open so it fills in as the audit runs.
         let poll = cx.spawn(async move |this, cx| {
+            let mut tick: u32 = 0;
             loop {
                 let src = match this.update(cx, |this, _| this.source.clone()) {
                     Ok(s) => s,
@@ -60,16 +64,21 @@ impl SecurityFindingsView {
                 if this
                     .update(cx, |this, cx| {
                         this.apply(loaded);
+                        // Re-check the VPN every ~12s (3 ticks) so the kill-switch warning stays live.
+                        if tick % 3 == 0 {
+                            this.check_vpn(cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
                 {
                     break;
                 }
+                tick = tick.wrapping_add(1);
                 gpui::Timer::after(Duration::from_secs(4)).await;
             }
         });
-        Self {
+        let mut this = Self {
             ws,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -79,8 +88,45 @@ impl SecurityFindingsView {
             error: None,
             loaded_once: false,
             filter: None,
+            vpn: None,
+            vpn_checking: false,
             _poll: poll,
+            _vpn_task: None,
+        };
+        this.check_vpn(cx);
+        this
+    }
+
+    /// Read the VPN status off the UI thread and show it.
+    fn check_vpn(&mut self, cx: &mut Context<Self>) {
+        if self.vpn_checking {
+            return;
         }
+        self.vpn_checking = true;
+        self._vpn_task = Some(cx.spawn(async move |this, cx| {
+            let status = cx.background_executor().spawn(async { crate::vpn::check() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.vpn = Some(status);
+                this.vpn_checking = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Record the current public IP as the real (no-VPN) baseline.
+    fn mark_real_ip(&mut self, cx: &mut Context<Self>) {
+        self.vpn_checking = true;
+        cx.notify();
+        self._vpn_task = Some(cx.spawn(async move |this, cx| {
+            let ip = cx.background_executor().spawn(async { crate::vpn::public_ip() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(ip) = ip {
+                    crate::vpn::set_real_ip(Some(&ip));
+                }
+                this.vpn_checking = false;
+                this.check_vpn(cx);
+            });
+        }));
     }
 
     fn apply(&mut self, loaded: Loaded) {
@@ -123,6 +169,49 @@ impl SecurityFindingsView {
         }
         map.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         map
+    }
+
+    /// The VPN status strip: protection, IP, and the controls that work with the hide.me app.
+    fn vpn_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::vpn::Protection;
+        let (label, color, detail) = match &self.vpn {
+            _ if self.vpn_checking => ("Comprobando VPN…", theme::TEXT_MUTED, String::new()),
+            None => ("VPN: sin comprobar", theme::TEXT_MUTED, String::new()),
+            Some(s) => {
+                let ip = s.ip.clone().unwrap_or_else(|| "IP desconocida".into());
+                match s.protection {
+                    Protection::Protected => ("Protegido por VPN", theme::ADDED, format!("IP {ip}")),
+                    Protection::Exposed => ("DESPROTEGIDO · tu IP real", 0xff3b30, format!("IP {ip} — conéctate a hide.me")),
+                    Protection::Unknown => (
+                        "VPN sin confirmar",
+                        0xe0a33b,
+                        match (&s.error, &s.real_ip) {
+                            (Some(e), _) => format!("No pude leer la IP: {e}"),
+                            (None, None) => "Marca tu IP real (una vez, sin VPN) para poder comparar".into(),
+                            (None, Some(_)) => format!("IP {ip}"),
+                        },
+                    ),
+                }
+            }
+        };
+        let app = self.vpn.as_ref().map(|s| s.app_running).unwrap_or(false);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mt(px(4.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(tint(color, 0.12))
+            .child(gpui::svg().path("icons/shield.svg").size(px(13.)).flex_none().text_color(theme::rgb(color)))
+            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme::rgb(color)).child(label))
+            .when(!detail.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(detail)))
+            .when(app, |d| d.child(badge("app activa", theme::ADDED)))
+            .child(div().flex_1())
+            .child(tool_button("vpn-check", "Comprobar", false).on_click(cx.listener(|this, _, _, cx| this.check_vpn(cx))))
+            .child(tool_button("vpn-mark", "Marcar IP real", false).on_click(cx.listener(|this, _, _, cx| this.mark_real_ip(cx))))
+            .child(tool_button("vpn-open", "Abrir hide.me", false).on_click(cx.listener(|_this, _, _, _cx| crate::vpn::open_app())))
     }
 }
 
@@ -278,7 +367,8 @@ impl Render for SecurityFindingsView {
                         .child(if done { "✓" } else { "○" })
                         .child(name)
                 })),
-            );
+            )
+            .child(self.vpn_row(cx));
 
         // Attack-type map: families with counts, clickable to filter.
         let map = div()

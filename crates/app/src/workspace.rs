@@ -935,6 +935,34 @@ impl Workspace {
     /// Security audit (native, see `security_audit`): a new Claude chat in the active project
     /// that audits it as a white-hat attacker and writes findings to `hallazgos-seguridad/`.
     pub(crate) fn security_audit(&mut self, scope: crate::security_audit::Scope, window: &mut Window, cx: &mut Context<Self>) {
+        // The external (active) test may send traffic to our published sites: refuse to start it
+        // unless Fragua can confirm we are behind the VPN, so nothing ever leaves our real IP.
+        if scope == crate::security_audit::Scope::External {
+            cx.spawn_in(window, async move |this, cx| {
+                let status = cx.background_executor().spawn(async { crate::vpn::check() }).await;
+                let _ = this.update_in(cx, |this, window, cx| match status.protection {
+                    crate::vpn::Protection::Protected => this.launch_audit(scope, window, cx),
+                    crate::vpn::Protection::Exposed => {
+                        this.error = Some("Prueba externa cancelada: estás en tu IP real, sin VPN. Conéctate a hide.me y vuelve a intentar.".into());
+                        cx.notify();
+                    }
+                    crate::vpn::Protection::Unknown => {
+                        let msg = match status.error {
+                            Some(e) => format!("Prueba externa cancelada: no pude confirmar la VPN ({e}). Abre el panel de seguridad, comprueba la VPN y marca tu IP real una vez (sin VPN)."),
+                            None => "Prueba externa cancelada: aún no has marcado tu IP real sin VPN. Abre el panel de seguridad y pulsa «Marcar IP real» (una vez, sin VPN); luego conéctate a hide.me.".to_string(),
+                        };
+                        this.error = Some(msg.into());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.launch_audit(scope, window, cx);
+    }
+
+    fn launch_audit(&mut self, scope: crate::security_audit::Scope, window: &mut Window, cx: &mut Context<Self>) {
         use crate::claude_chat_view::Target;
         let name = self.active_project().map(|p| p.name.clone()).unwrap_or_else(|| "proyecto".into());
         let (target, catalog) = match self.active_remote() {
