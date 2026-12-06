@@ -229,6 +229,10 @@ enum SidebarMode {
     Plugins,
 }
 
+/// Terminal ids, unique across all windows of this process (they name the cwd side-channel
+/// file and the saved scrollback).
+static NEXT_TERMINAL_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct Workspace {
     /// Last title pushed to the native window (shown in Mission Control / Window menu).
     window_title: String,
@@ -299,7 +303,6 @@ pub struct Workspace {
     pending_ask: Option<crate::wa_reply::AskPlan>,
     /// A WhatsApp task ready to open in project `.0` (see `start_wa_task`).
     pending_wa_task: Option<(String, crate::launcher::ProjectAction)>,
-    next_terminal_id: u64,
     /// Saved output for the next terminal spawned (restoring a project's tabs).
     pending_restore: Option<String>,
     /// Windows: message the next terminal's PowerShell prints above its first prompt.
@@ -474,7 +477,6 @@ impl Workspace {
             pending_import: Vec::new(),
             pending_ask: None,
             pending_wa_task: None,
-            next_terminal_id: 1,
             pending_restore: None,
             pending_notice: None,
             pending_ssh: None,
@@ -1102,7 +1104,7 @@ impl Workspace {
     /// [`open_ssh`](Self::open_ssh) starting in `dir` on the server. `hidden`: see
     /// [`spawn_terminal_with`](Self::spawn_terminal_with).
     fn open_ssh_in(&mut self, server: &workspace_state::SshServer, dir: Option<&str>, hidden: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
-        let session = ssh_remote::session_name(&format!("{}-{}-{}", server.id, std::process::id(), self.next_terminal_id));
+        let session = ssh_remote::session_name(&format!("{}-{}-{}", server.id, std::process::id(), NEXT_TERMINAL_ID.load(std::sync::atomic::Ordering::Relaxed)));
         let args = ssh_remote::persistent_shell_args_in(server, &session, dir);
         let label = server.name.clone();
         self.pending_ssh = Some(server.clone());
@@ -1144,8 +1146,7 @@ impl Workspace {
         let key = self.active_key();
         let cwd = cwd.or_else(|| Some(platform::home_dir()));
         let mut env = crate::shell_integration::env_for_shell();
-        let jt_id = format!("t{}-{}", std::process::id(), self.next_terminal_id);
-        self.next_terminal_id += 1;
+        let jt_id = format!("t{}-{}", std::process::id(), NEXT_TERMINAL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         env.extend(self.claude_terminal_env(&jt_id));
         if cfg!(windows) {
             let f = crate::shell_integration::cwd_file(&jt_id);
@@ -1828,14 +1829,24 @@ impl Workspace {
         let Some(m) = crate::plugins::manifest(id).filter(|m| crate::plugins::enabled(&m.id)) else { return };
         let Some(cmd) = m.commands.get(index).cloned() else { return };
         let mut script = String::new();
-        for (k, v) in crate::plugins::plugin_env(&m) {
-            script.push_str(&format!("export {k}={}; ", crate::terminal_view::shell_quote(&v)));
-        }
-        script.push_str(&cmd.run);
-        // Keep the tab open with a shell afterwards, so the output stays readable.
-        script.push_str("; echo; exec \"${SHELL:-/bin/zsh}\" -l");
+        let program = if cfg!(windows) {
+            // PowerShell: `$env:K='v'; <command>`, and -NoExit keeps the tab open afterwards.
+            for (k, v) in crate::plugins::plugin_env(&m) {
+                script.push_str(&format!("$env:{k}='{}'; ", v.replace('\'', "''")));
+            }
+            script.push_str(&cmd.run);
+            ("powershell.exe".to_string(), vec!["-NoLogo".into(), "-NoExit".into(), "-Command".into(), script])
+        } else {
+            for (k, v) in crate::plugins::plugin_env(&m) {
+                script.push_str(&format!("export {k}={}; ", crate::terminal_view::shell_quote(&v)));
+            }
+            script.push_str(&cmd.run);
+            // Keep the tab open with a shell afterwards, so the output stays readable.
+            script.push_str("; echo; exec \"${SHELL:-/bin/zsh}\" -l");
+            ("/bin/zsh".to_string(), vec!["-c".into(), script])
+        };
         let cwd = self.active_terminal(cx).and_then(|t| t.read(cx).current_cwd()).or_else(|| self.active_project().and_then(|p| p.default_cwd()));
-        if let Some(view) = self.spawn_terminal_with(cwd, None, Some(("/bin/zsh".into(), vec!["-c".into(), script])), false, window, cx) {
+        if let Some(view) = self.spawn_terminal_with(cwd, None, Some(program), false, window, cx) {
             view.update(cx, |t, _| t.label = Some(format!("{} · {}", m.name, cmd.title)));
         }
         self.terminal_visible = true;

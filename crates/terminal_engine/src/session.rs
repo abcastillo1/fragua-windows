@@ -754,6 +754,19 @@ impl TerminalSession {
         }
     }
 
+    /// Whether a program whose executable name contains `needle` (lowercase) runs in this
+    /// terminal. Windows: any descendant of the shell; Unix: the foreground process.
+    pub fn runs_program(&self, needle: &str) -> bool {
+        #[cfg(windows)]
+        {
+            !self.exited && platform::has_descendant(self.child_pid, |name| name.to_lowercase().contains(needle))
+        }
+        #[cfg(unix)]
+        {
+            self.foreground_exe().is_some_and(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(needle)) || p.to_string_lossy().contains(needle))
+        }
+    }
+
     /// Executable path of the foreground process (e.g. to know `claude` is running).
     /// Windows: the shell's most deeply nested descendant (see `platform::deepest_descendant`).
     #[cfg(windows)]
@@ -832,10 +845,12 @@ impl Drop for TerminalSession {
     /// Done in that order so children don't outlive the console as orphans.
     fn drop(&mut self) {
         let (pid, sender) = (self.child_pid, self.sender.clone());
+        // An exited shell's pid may already belong to another process: don't kill that tree.
+        let alive = !self.exited;
         std::thread::Builder::new()
             .name("pty-teardown".into())
             .spawn(move || {
-                if pid != 0 {
+                if pid != 0 && alive {
                     platform::kill_tree(pid);
                 }
                 let _ = sender.send(Msg::Shutdown);

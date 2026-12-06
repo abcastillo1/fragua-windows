@@ -3,6 +3,9 @@
 //! registers its layout, and the selection is two points (block, byte index) ordered by where
 //! the blocks sit on screen. Double click selects a word, triple click the block. Links inside
 //! the text still open on a plain click.
+//!
+//! Each view (one chat page's log) has its own blocks and selection, keyed by the view that
+//! paints them: two chats never share ids, highlights or Ctrl+C.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -22,12 +25,14 @@ struct Block {
     bounds: Bounds<Pixels>,
     layout: TextLayout,
     text: SharedString,
-    view: EntityId,
+    hitbox: Hitbox,
 }
 
 #[derive(Default)]
 struct State {
     blocks: HashMap<SharedString, Block>,
+    /// Block ids in reading order, computed once per frame (None: blocks changed).
+    order: Option<Rc<Vec<SharedString>>>,
     anchor: Option<(SharedString, usize)>,
     head: Option<(SharedString, usize)>,
     dragging: bool,
@@ -37,25 +42,47 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+    static STATES: RefCell<HashMap<EntityId, State>> = RefCell::new(HashMap::new());
 }
 
-/// Call at the start of rendering the page that holds the text: blocks register again as they
-/// are painted (removed messages don't linger).
-pub fn begin_frame() {
-    STATE.with_borrow_mut(|s| s.blocks.clear());
+fn with_state<R>(view: EntityId, f: impl FnOnce(&mut State) -> R) -> R {
+    STATES.with_borrow_mut(|m| f(m.entry(view).or_default()))
 }
 
-/// Whether `pos` is over selectable text.
-pub fn hit(pos: Point<Pixels>) -> bool {
-    STATE.with_borrow(|s| s.blocks.values().any(|b| b.bounds.contains(&pos)))
+/// Call at the start of rendering `view` (the page that holds the text): its blocks register
+/// again as they are painted (removed messages don't linger).
+pub fn begin_frame(view: EntityId) {
+    with_state(view, |s| {
+        s.blocks.clear();
+        s.order = None;
+    });
 }
 
-/// The selected text, if any.
-pub fn selected_text() -> Option<String> {
-    STATE.with_borrow(|s| {
+/// Drop `view`'s selection (its content was replaced: a new conversation, a loaded session).
+pub fn reset(view: EntityId) {
+    with_state(view, |s| {
+        s.anchor = None;
+        s.head = None;
+        s.down = None;
+        s.dragging = false;
+    });
+}
+
+/// Forget `view` (its page closed).
+pub fn remove(view: EntityId) {
+    STATES.with_borrow_mut(|m| m.remove(&view));
+}
+
+/// Whether the mouse is over `view`'s selectable text (and not over something drawn above it).
+pub fn hovered(view: EntityId, window: &Window) -> bool {
+    with_state(view, |s| s.blocks.values().any(|b| b.hitbox.is_hovered(window)))
+}
+
+/// `view`'s selected text, if any.
+pub fn selected_text(view: EntityId) -> Option<String> {
+    with_state(view, |s| {
         let order = s.order();
-        let ((a, ai), (b, bi)) = s.span(&order)?;
+        let ((a, ai), (b, bi)) = s.span()?;
         let mut out = Vec::new();
         for (o, id) in order.iter().enumerate().take(b + 1).skip(a) {
             let block = &s.blocks[id];
@@ -72,17 +99,25 @@ pub fn selected_text() -> Option<String> {
 
 impl State {
     /// Block ids in reading order (top to bottom, then left to right).
-    fn order(&self) -> Vec<SharedString> {
+    fn order(&mut self) -> Rc<Vec<SharedString>> {
+        if let Some(o) = &self.order {
+            return o.clone();
+        }
         let mut ids: Vec<&SharedString> = self.blocks.keys().collect();
         ids.sort_by(|a, b| {
             let (a, b) = (&self.blocks[*a].bounds, &self.blocks[*b].bounds);
             a.top().partial_cmp(&b.top()).unwrap_or(std::cmp::Ordering::Equal).then(a.left().partial_cmp(&b.left()).unwrap_or(std::cmp::Ordering::Equal))
         });
-        ids.into_iter().cloned().collect()
+        let o = Rc::new(ids.into_iter().cloned().collect::<Vec<_>>());
+        self.order = Some(o.clone());
+        o
     }
 
     /// The selection as (block position, index) pairs, start first; None when empty.
-    fn span(&self, order: &[SharedString]) -> Option<((usize, usize), (usize, usize))> {
+    fn span(&mut self) -> Option<((usize, usize), (usize, usize))> {
+        // Nothing selected: don't sort anything (this runs for every block painted).
+        self.anchor.as_ref()?;
+        let order = self.order();
         let (a, ai) = self.anchor.as_ref()?;
         let (h, hi) = self.head.as_ref()?;
         let ao = order.iter().position(|id| id == a)?;
@@ -91,8 +126,9 @@ impl State {
         (s != e).then_some((s, e))
     }
 
-    fn range_in(&self, order: &[SharedString], id: &SharedString) -> Option<Range<usize>> {
-        let ((a, ai), (b, bi)) = self.span(order)?;
+    fn range_in(&mut self, id: &SharedString) -> Option<Range<usize>> {
+        let ((a, ai), (b, bi)) = self.span()?;
+        let order = self.order();
         let o = order.iter().position(|x| x == id)?;
         if o < a || o > b {
             return None;
@@ -102,16 +138,9 @@ impl State {
         (r.start < r.end).then_some(r)
     }
 
-    fn views(&self) -> Vec<EntityId> {
-        let mut v: Vec<EntityId> = self.blocks.values().map(|b| b.view).collect();
-        v.sort();
-        v.dedup();
-        v
-    }
-
     /// The block and index the mouse at `pos` points to while dragging: the block under it, else
     /// the nearest one in reading order.
-    fn locate(&self, pos: Point<Pixels>) -> Option<(SharedString, usize)> {
+    fn locate(&mut self, pos: Point<Pixels>) -> Option<(SharedString, usize)> {
         let order = self.order();
         let under = order.iter().find(|id| self.blocks[*id].bounds.contains(&pos));
         let row = || {
@@ -224,16 +253,19 @@ impl Element for SelectableText {
         self.text.prepaint(None, inspector_id, bounds, state, window, cx);
         let view = window.current_view();
         let layout = self.text.layout().clone();
-        STATE.with_borrow_mut(|s| {
-            s.blocks.insert(self.id.clone(), Block { bounds, layout, text: self.raw.clone(), view });
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        with_state(view, |s| {
+            s.blocks.insert(self.id.clone(), Block { bounds, layout, text: self.raw.clone(), hitbox: hitbox.clone() });
+            s.order = None;
         });
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        hitbox
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, state: &mut (), hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let layout = self.text.layout().clone();
+        let view = window.current_view();
         // Selection behind the glyphs.
-        let range = STATE.with_borrow(|s| s.range_in(&s.order(), &self.id));
+        let range = with_state(view, |s| s.range_in(&self.id));
         if let Some(r) = range {
             let lh = layout.line_height();
             let color = theme::rgb(theme::SELECTION);
@@ -262,12 +294,13 @@ impl Element for SelectableText {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                 return;
             }
-            let views = STATE.with_borrow_mut(|s| {
+            let changed = with_state(view, |s| {
                 if s.last_event == Some((0, e.position, e.click_count)) {
-                    return None;
+                    return false;
                 }
                 s.last_event = Some((0, e.position, e.click_count));
-                let Some((hit, ix)) = s.blocks.iter().find(|(_, b)| b.bounds.contains(&e.position)).map(|(k, b)| {
+                // The hitbox, not the bounds: text scrolled under the composer or a menu isn't hit.
+                let Some((hit, ix)) = s.blocks.iter().find(|(_, b)| b.hitbox.is_hovered(window)).map(|(k, b)| {
                     let ix = match b.layout.index_for_position(e.position) {
                         Ok(i) | Err(i) => i,
                     };
@@ -276,7 +309,7 @@ impl Element for SelectableText {
                     let had = s.anchor.take().is_some();
                     s.head = None;
                     s.down = None;
-                    return had.then(|| s.views());
+                    return had;
                 };
                 let text = s.blocks[&hit].text.clone();
                 s.down = Some((hit.clone(), ix));
@@ -297,12 +330,10 @@ impl Element for SelectableText {
                     }
                 }
                 s.dragging = e.click_count == 1;
-                Some(s.views())
+                true
             });
-            if let Some(views) = views {
-                for v in views {
-                    cx.notify(v);
-                }
+            if changed {
+                cx.notify(view);
                 window.refresh();
             }
         });
@@ -310,26 +341,24 @@ impl Element for SelectableText {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let views = STATE.with_borrow_mut(|s| {
+            let changed = with_state(view, |s| {
                 if !s.dragging || s.last_event == Some((1, e.position, 0)) {
-                    return None;
+                    return false;
                 }
                 if e.pressed_button != Some(MouseButton::Left) {
                     s.dragging = false;
-                    return None;
+                    return false;
                 }
                 s.last_event = Some((1, e.position, 0));
-                let head = s.locate(e.position)?;
+                let Some(head) = s.locate(e.position) else { return false };
                 if s.head.as_ref() == Some(&head) {
-                    return None;
+                    return false;
                 }
                 s.head = Some(head);
-                Some(s.views())
+                true
             });
-            if let Some(views) = views {
-                for v in views {
-                    cx.notify(v);
-                }
+            if changed {
+                cx.notify(view);
                 window.refresh();
             }
         });
@@ -340,10 +369,10 @@ impl Element for SelectableText {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
                 return;
             }
-            let (down, empty) = STATE.with_borrow_mut(|s| {
+            let (down, empty) = with_state(view, |s| {
                 s.dragging = false;
                 s.last_event = None;
-                let empty = s.span(&s.order()).is_none();
+                let empty = s.span().is_none();
                 (s.down.clone(), empty)
             });
             // A click (no drag) on a link opens it.

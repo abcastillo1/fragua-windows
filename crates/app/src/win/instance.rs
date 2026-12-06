@@ -36,6 +36,8 @@ pub fn forward(paths: &[PathBuf]) -> bool {
         msg.push_str(&format!("{token}\tnew-window\n"));
     } else {
         for p in paths {
+            // Absolute: the running instance has another working directory.
+            let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
             msg.push_str(&format!("{token}\topen\t{}\n", p.display()));
         }
     }

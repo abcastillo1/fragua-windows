@@ -778,7 +778,8 @@ pub fn send(p: &Prepared, pid: Arc<AtomicU32>) -> Response {
     let _ = std::fs::create_dir_all(&tmp);
     let (hfile, bfile) = (tmp.join("headers"), tmp.join("body"));
     let timeout = plugins::choice_number(HTTP, "timeout").unwrap_or(60);
-    let mut cmd = platform::command("/usr/bin/curl");
+    // Windows 10+ ships curl.exe in System32; a Unix path would resolve against the drive.
+    let mut cmd = platform::command(if cfg!(windows) { "curl" } else { "/usr/bin/curl" });
     cmd.args(["-sS", "--compressed", "-D"]).arg(&hfile).arg("-o").arg(&bfile).args(["-w", "%{http_code} %{size_download}", "--max-time", &timeout.to_string()]);
     cmd.args(curl_args(p, false));
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -832,7 +833,12 @@ pub fn send(p: &Prepared, pid: Arc<AtomicU32>) -> Response {
 pub fn cancel(pid: &AtomicU32) {
     let p = pid.load(Ordering::Relaxed);
     if p > 0 {
-        let _ = platform::terminate(p);
+        // Windows: a windowless curl ignores a polite taskkill; force it.
+        if cfg!(windows) {
+            platform::kill(p);
+        } else {
+            let _ = platform::terminate(p);
+        }
     }
 }
 

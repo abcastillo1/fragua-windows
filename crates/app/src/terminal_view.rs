@@ -199,6 +199,8 @@ pub struct TerminalView {
     picking: bool,
     /// Claude Code is the foreground process (updated each render).
     claude_fg: bool,
+    /// Last [`is_claude_running`](Self::is_claude_running) answer and when.
+    claude_check: std::cell::Cell<Option<(std::time::Instant, bool)>>,
     hover_cell: Option<(usize, usize)>,
     /// A mouse press was forwarded to the app (mouse tracking): its drag/release go too.
     mouse_forwarding: bool,
@@ -301,6 +303,7 @@ impl TerminalView {
             claude_menu: None,
             picking: false,
             claude_fg: false,
+            claude_check: std::cell::Cell::new(None),
             hover_cell: None,
             mouse_forwarding: false,
             last_reported_cell: None,
@@ -342,7 +345,15 @@ impl TerminalView {
 
     /// Type text into the terminal as if the user did (used to auto-start commands).
     pub fn is_claude_running(&self) -> bool {
-        self.session.foreground_exe().is_some_and(|p| p.to_string_lossy().contains("claude"))
+        // Asked on every render and redraw: a process walk at most once a second.
+        if let Some((at, yes)) = self.claude_check.get()
+            && at.elapsed() < std::time::Duration::from_secs(1)
+        {
+            return yes;
+        }
+        let yes = self.session.runs_program("claude");
+        self.claude_check.set(Some((std::time::Instant::now(), yes)));
+        yes
     }
 
     pub fn set_claude_status(&mut self, st: ClaudeStatus, cx: &mut Context<Self>) {

@@ -381,10 +381,19 @@ impl Drop for LspServer {
         let _ = self.send(&json!({"jsonrpc": "2.0", "method": "exit"}));
         if let Ok(mut c) = self.child.lock() {
             let pid = c.id();
-            platform::terminate_tree(pid);
-            let _ = c.kill();
-            let _ = c.wait();
-            platform::kill_tree(pid);
+            if cfg!(windows) {
+                // A polite taskkill can't stop windowless console processes, and once the root
+                // (the `.cmd` shim's cmd.exe) is dead its tree can't be found: force the whole
+                // tree first.
+                platform::kill_tree(pid);
+                let _ = c.kill();
+                let _ = c.wait();
+            } else {
+                platform::terminate_tree(pid);
+                let _ = c.kill();
+                let _ = c.wait();
+                platform::kill_tree(pid);
+            }
         }
     }
 }

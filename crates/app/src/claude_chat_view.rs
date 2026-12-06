@@ -167,11 +167,22 @@ pub struct ClaudeChat {
     focus: FocusHandle,
     /// The conversation view (cached; see [`ChatLog`]).
     log: Option<Entity<ChatLog>>,
+    /// (session id, item count) at the last render: tells when the conversation was replaced.
+    sel_seen: (String, usize),
     _listen: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<ChatEvent> for ClaudeChat {}
+
+impl Drop for ClaudeChat {
+    fn drop(&mut self) {
+        // The page closed: its text selection state goes too.
+        if let Some(log) = &self.log {
+            crate::selectable_text::remove(log.entity_id());
+        }
+    }
+}
 
 impl Focusable for ClaudeChat {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -293,6 +304,7 @@ impl ClaudeChat {
             answered: std::collections::HashMap::new(),
             focus: cx.focus_handle(),
             log: None,
+            sel_seen: (String::new(), 0),
             _listen: None,
             _subs: vec![sub],
         };
@@ -1389,7 +1401,16 @@ impl Render for ChatLog {
 
 impl ClaudeChat {
     fn render_log(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        crate::selectable_text::begin_frame();
+        if let Some(log) = &self.log {
+            let view = log.entity_id();
+            // The conversation was replaced (new chat, a saved session loaded): no stale range.
+            let seen = (self.transcript.session_id.clone(), self.transcript.items.len());
+            if seen.1 < self.sel_seen.1 || (!self.sel_seen.0.is_empty() && seen.0 != self.sel_seen.0) {
+                crate::selectable_text::reset(view);
+            }
+            self.sel_seen = seen;
+            crate::selectable_text::begin_frame(view);
+        }
         let items: Vec<Item> = self.transcript.items.clone();
         let waiting = self.transcript.busy && !matches!(items.last(), Some(Item::Assistant { .. }));
         let pending = self.transcript.pending_permission().is_some();
@@ -1456,9 +1477,11 @@ impl ClaudeChat {
         {
             let scroll = self.scroll.clone();
             area = area.child(
-                div().absolute().top_0().left_0().right_0().px(px(24.)).pt(px(6.)).pb(px(8.)).bg(theme::rgb(theme::EDITOR_BG)).child(
+                div().absolute().top_0().left_0().right_0().px(px(24.)).pt(px(6.)).pb(px(8.)).bg(theme::rgb(theme::EDITOR_BG)).occlude().child(
                     div()
                         .id("chat-pinned")
+                        // Clicks stop here: no link or selection in the text underneath.
+                        .occlude()
                         .max_w(px(860.))
                         .w_full()
                         .mx_auto()
@@ -1494,13 +1517,13 @@ impl Render for ClaudeChat {
             .track_focus(&self.focus)
             // Selecting text in the conversation takes the keyboard from the composer, so
             // Ctrl/Cmd+C copies it.
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, window, _| {
-                if crate::selectable_text::hit(e.position) {
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, window, _| {
+                if this.log.as_ref().is_some_and(|l| crate::selectable_text::hovered(l.entity_id(), window)) {
                     window.focus(&this.focus);
                 }
             }))
-            .on_action(cx.listener(|_, _: &crate::text_area::Copy, _, cx| {
-                if let Some(text) = crate::selectable_text::selected_text() {
+            .on_action(cx.listener(|this, _: &crate::text_area::Copy, _, cx| {
+                if let Some(text) = this.log.as_ref().and_then(|l| crate::selectable_text::selected_text(l.entity_id())) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }))

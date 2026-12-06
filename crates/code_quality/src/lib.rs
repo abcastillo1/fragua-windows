@@ -39,11 +39,17 @@ pub struct Located {
     pub config: Option<PathBuf>,
 }
 
+/// `name` in an npm `node_modules/.bin` folder. Windows: npm writes an extensionless sh
+/// script (not runnable there) next to `name.cmd`; use the `.cmd`.
+pub fn npm_bin(bin_dir: &Path, name: &str) -> PathBuf {
+    if cfg!(windows) { bin_dir.join(format!("{name}.cmd")) } else { bin_dir.join(name) }
+}
+
 /// Find a tool for a repository: `<repo>/node_modules/.bin`, then one level of packages
 /// (`<repo>/<pkg>/node_modules/.bin`, common in monorepos), then `$PATH`.
 pub fn locate(tool: Tool, repo: &Path) -> Option<Located> {
     let name = tool.bin_name();
-    let mut candidates: Vec<(PathBuf, PathBuf)> = vec![(repo.join("node_modules/.bin").join(name), repo.to_path_buf())];
+    let mut candidates: Vec<(PathBuf, PathBuf)> = vec![(npm_bin(&repo.join("node_modules/.bin"), name), repo.to_path_buf())];
     if let Ok(entries) = std::fs::read_dir(repo) {
         let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
@@ -52,7 +58,7 @@ pub fn locate(tool: Tool, repo: &Path) -> Option<Located> {
             if n.starts_with('.') || n == "node_modules" {
                 continue;
             }
-            candidates.push((d.join("node_modules/.bin").join(name), d));
+            candidates.push((npm_bin(&d.join("node_modules/.bin"), name), d));
         }
     }
     let (bin, cwd) = candidates

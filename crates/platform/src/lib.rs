@@ -331,6 +331,29 @@ pub fn deepest_descendant(root: u32) -> Option<(u32, std::path::PathBuf)> {
     process_exe(pid).map(|exe| (pid, exe))
 }
 
+/// Whether any descendant of `root` (not only the deepest: `claude` with an MCP server
+/// child has that child deeper) has an exe name `matches` accepts.
+#[cfg(windows)]
+pub fn has_descendant(root: u32, matches: impl Fn(&str) -> bool) -> bool {
+    let procs = processes(); // (pid, parent, exe name)
+    let mut level = vec![root];
+    let mut depth = 0;
+    while !level.is_empty() && depth < 32 {
+        let mut next = Vec::new();
+        for (pid, parent, name) in &procs {
+            if *pid != root && level.contains(parent) {
+                if matches(name) {
+                    return true;
+                }
+                next.push(*pid);
+            }
+        }
+        level = next;
+        depth += 1;
+    }
+    false
+}
+
 /// Full path of a process's executable.
 #[cfg(windows)]
 pub fn process_exe(pid: u32) -> Option<std::path::PathBuf> {

@@ -59,11 +59,22 @@ pub fn app_tools_dir() -> PathBuf {
 /// tsgo binary: project-local first, then the app-managed install, then PATH. Prefers the
 /// native binary over the npm `node` wrapper (one process less, ~40 MB less RAM).
 pub fn locate_tsgo(root: &Path, repo: &Path) -> Option<PathBuf> {
-    let native = |nm: PathBuf| nm.join("@typescript/native-preview-darwin-arm64/lib/tsgo");
+    // The platform package npm installed next to the wrapper.
+    let native = |nm: PathBuf| {
+        let pkg = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "aarch64") => "win32-arm64",
+            ("windows", _) => "win32-x64",
+            ("macos", "x86_64") => "darwin-x64",
+            ("macos", _) => "darwin-arm64",
+            (_, "aarch64") => "linux-arm64",
+            _ => "linux-x64",
+        };
+        nm.join(format!("@typescript/native-preview-{pkg}/lib/tsgo{}", std::env::consts::EXE_SUFFIX))
+    };
     let app_nm = app_tools_dir().join("tsgo/node_modules");
     [root.join("node_modules"), repo.join("node_modules"), app_nm]
         .into_iter()
-        .flat_map(|nm| [native(nm.clone()), nm.join(".bin/tsgo")])
+        .flat_map(|nm| [native(nm.clone()), code_quality::npm_bin(&nm.join(".bin"), "tsgo")])
         .find(|p| p.is_file())
         .or_else(|| code_quality::which("tsgo"))
 }
@@ -81,7 +92,7 @@ pub fn install_tsgo() -> anyhow::Result<PathBuf> {
     if !out.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    let bin = dir.join("node_modules/.bin/tsgo");
+    let bin = code_quality::npm_bin(&dir.join("node_modules/.bin"), "tsgo");
     anyhow::ensure!(bin.is_file(), "tsgo was not installed");
     Ok(bin)
 }
