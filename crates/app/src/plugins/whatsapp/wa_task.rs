@@ -218,7 +218,14 @@ pub fn write_file(project: &workspace_state::Project, path: &str, data: &[u8]) -
 pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_state::Project, note: &str) -> Result<ProjectAction, String> {
     let base = workspace_state::state_dir().join("wa-tasks");
     prune(&base);
-    let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    // Unique even for two tasks in the same second (folder, branch and task id use it).
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut id = stamp.clone();
+    let mut n = 1;
+    while base.join(&id).exists() {
+        n += 1;
+        id = format!("{stamp}-{n}");
+    }
     let dir = base.join(&id);
     let g = gather(wa, jid, a, b, &dir)?;
     let title = format!("Tarea de {}", g.chat_name);

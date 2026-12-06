@@ -299,7 +299,6 @@ pub struct Workspace {
     pending_ask: Option<crate::wa_reply::AskPlan>,
     /// A WhatsApp task ready to open in project `.0` (see `start_wa_task`).
     pending_wa_task: Option<(String, crate::launcher::ProjectAction)>,
-    _ask_task: Option<Task<()>>,
     next_terminal_id: u64,
     /// Saved output for the next terminal spawned (restoring a project's tabs).
     pending_restore: Option<String>,
@@ -475,7 +474,6 @@ impl Workspace {
             pending_import: Vec::new(),
             pending_ask: None,
             pending_wa_task: None,
-            _ask_task: None,
             next_terminal_id: 1,
             pending_restore: None,
             pending_notice: None,
@@ -1004,7 +1002,8 @@ impl Workspace {
     pub(crate) fn ask_claude_about_chat(&mut self, account: &str, jid: &str, instruction: &str, cx: &mut Context<Self>) {
         let (jid, instruction, wa) = (jid.to_string(), instruction.to_string(), whatsapp::WhatsApp::of(account));
         let task = cx.background_executor().spawn(async move { crate::wa_reply::ask_plan(wa, &jid, &instruction) });
-        self._ask_task = Some(cx.spawn(async move |this, cx| {
+        // Detached: a second request must not cancel this one.
+        cx.spawn(async move |this, cx| {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
                 match plan {
@@ -1013,7 +1012,8 @@ impl Workspace {
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
 
     /// "Tarea para Claude" from a chat: gather the marked messages (downloading media,
@@ -1030,7 +1030,8 @@ impl Workspace {
         let (jid, start, end, note) = (jid.to_string(), start.to_string(), end.to_string(), note.to_string());
         let id = p.id.clone();
         let task = cx.background_executor().spawn(async move { crate::wa_task::prepare(wa, &jid, &start, &end, &p, &note) });
-        self._ask_task = Some(cx.spawn(async move |this, cx| {
+        // Detached: a second request must not cancel this one.
+        cx.spawn(async move |this, cx| {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
                 match plan {
@@ -1039,7 +1040,8 @@ impl Workspace {
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
 
     /// A prompt written in the floating button of Brave. With a project, it goes through the
@@ -1094,16 +1096,17 @@ impl Workspace {
     /// SSH terminal whose shell lives in a tmux session on the server and that reconnects by
     /// itself after a network change (DECISIONS.md D16).
     fn open_ssh(&mut self, server: &workspace_state::SshServer, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_ssh_in(server, None, window, cx);
+        self.open_ssh_in(server, None, false, window, cx);
     }
 
-    /// [`open_ssh`](Self::open_ssh) starting in `dir` on the server.
-    fn open_ssh_in(&mut self, server: &workspace_state::SshServer, dir: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
+    /// [`open_ssh`](Self::open_ssh) starting in `dir` on the server. `hidden`: see
+    /// [`spawn_terminal_with`](Self::spawn_terminal_with).
+    fn open_ssh_in(&mut self, server: &workspace_state::SshServer, dir: Option<&str>, hidden: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
         let session = ssh_remote::session_name(&format!("{}-{}-{}", server.id, std::process::id(), self.next_terminal_id));
         let args = ssh_remote::persistent_shell_args_in(server, &session, dir);
         let label = server.name.clone();
         self.pending_ssh = Some(server.clone());
-        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), false, window, cx);
+        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), hidden, window, cx);
         self.pending_ssh = None;
         let view = view?;
         let server = server.clone();
@@ -1136,7 +1139,7 @@ impl Workspace {
             && let Some((mirror, root)) = self.active_remote()
         {
             let dir = cwd.as_deref().and_then(|c| crate::remote_project::to_remote(&mirror, &root, c)).unwrap_or(root.path.clone());
-            return self.open_ssh_in(&root.server, Some(&dir), window, cx);
+            return self.open_ssh_in(&root.server, Some(&dir), hidden, window, cx);
         }
         let key = self.active_key();
         let cwd = cwd.or_else(|| Some(platform::home_dir()));
@@ -1301,7 +1304,7 @@ impl Workspace {
             A::Ask { project, prompt_file, model } => self.open_brave_ask(project, prompt_file, model, window, cx),
             A::InDir { dir, line, label } => {
                 let view = match self.active_remote() {
-                    Some((_, root)) => self.open_ssh_in(&root.server, Some(&dir), window, cx),
+                    Some((_, root)) => self.open_ssh_in(&root.server, Some(&dir), false, window, cx),
                     None => self.spawn_terminal(Some(PathBuf::from(&dir)), None, window, cx),
                 };
                 if let Some(view) = view {
@@ -2124,7 +2127,8 @@ impl Workspace {
                 // A previous run that crashed stays as a hidden, exited tab: replace it.
                 let stale: Vec<_> = self.terminals.get(&self.active_key()).map(|t| t.tabs.iter().filter(|v| v.read(cx).dev_dir.as_ref() == Some(&cmd.dir) && v.read(cx).has_exited()).cloned().collect()).unwrap_or_default();
                 for v in stale {
-                    self.close_terminal_view(&v, window, cx);
+                    // A remote project's dev server: its tmux session may still run it.
+                    self.close_terminal_by_user(&v, window, cx);
                 }
                 let already = self.terminals.get(&self.active_key()).is_some_and(|t| t.tabs.iter().any(|v| v.read(cx).dev_dir.as_ref() == Some(&cmd.dir) && !v.read(cx).has_exited()));
                 if !already {
@@ -2148,8 +2152,9 @@ impl Workspace {
             E::StopDev(dir) => {
                 let view = self.terminals.get(&self.active_key()).and_then(|t| t.tabs.iter().find(|v| v.read(cx).dev_dir.as_ref() == Some(dir)).cloned());
                 if let Some(view) = view {
-                    // Dropping the tab hangs up and then kills the whole process group.
-                    self.close_terminal_view(&view, window, cx);
+                    // Dropping the tab hangs up and then kills the whole process group (and,
+                    // in a remote project, ends its tmux session on the server).
+                    self.close_terminal_by_user(&view, window, cx);
                 }
                 self.sync_dev(cx);
             }
@@ -2442,6 +2447,7 @@ impl Workspace {
         if self.term_menu.as_ref().is_some_and(|(_, v)| v == view) {
             self.term_menu = None;
         }
+        let was_dev = view.read(cx).dev_dir.is_some();
         for tabs in self.terminals.values_mut() {
             if tabs.remove(view) {
                 settle_active(tabs, cx);
@@ -2451,6 +2457,10 @@ impl Workspace {
             self.focus_terminal(window, cx);
         } else {
             self.focus_main(window, cx);
+        }
+        if was_dev {
+            // The Servers panel row stops saying "running".
+            self.sync_dev(cx);
         }
         self.persist(cx);
         cx.notify();
@@ -2593,6 +2603,8 @@ impl Workspace {
         if let Some(tabs) = self.terminals.get_mut(pid) {
             if let Some(ix) = tabs.tabs.iter().position(|t| t.read(cx).repository.as_deref() == Some(repo_name) && !t.read(cx).has_exited()) {
                 tabs.active = ix;
+                // A hidden tab would leave the panel empty: show it.
+                tabs.tabs[ix].update(cx, |t, _| t.hidden = false);
                 self.terminal_visible = true;
                 self.focus_terminal(window, cx);
                 cx.notify();
@@ -3717,7 +3729,7 @@ impl Workspace {
             .child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER)))
             .child(item("tm-close", "icons/close.svg", "Close").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                 this.term_menu = None;
-                this.close_terminal_view(&v3, w, cx);
+                this.close_terminal_by_user(&v3, w, cx);
             })));
         Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }

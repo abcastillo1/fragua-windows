@@ -353,10 +353,17 @@ impl Store {
                 Some(n) => {
                     out.push('@');
                     out.push_str(&n);
+                    mentions.push(Mention { range: start..out.len(), me });
                 }
-                None => out.push_str(&text[range.clone()]),
+                None => {
+                    out.push_str(&text[range.clone()]);
+                    // An unknown id still reads as a mention when it is id-long (LIDs, phone
+                    // numbers); "precio @15000" stays plain text.
+                    if id.len() >= 10 {
+                        mentions.push(Mention { range: start..out.len(), me });
+                    }
+                }
             }
-            mentions.push(Mention { range: start..out.len(), me });
             last = range.end;
         }
         out.push_str(&text[last..]);

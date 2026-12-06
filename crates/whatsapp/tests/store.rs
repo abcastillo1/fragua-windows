@@ -212,4 +212,6 @@ fn mentions_show_names() {
     let shown: Vec<(&str, bool)> = m.mentions.iter().map(|x| (&m.text[x.range.clone()], x.me)).collect();
     assert_eq!(shown, vec![("@Jose", true), ("@Ana", false), ("@Beto", false), ("@44444444444444", false)]);
     assert_eq!(st.chats()[0].last_text, m.text, "chat list shows names too");
+    st.insert_message(&NewMessage { chat: g.into(), id: "m2".into(), sender: "573000000001@s.whatsapp.net".into(), ts: 11, kind: Some(MsgKind::Text), text: "precio @15000 c/u".into(), ..Default::default() });
+    assert!(st.message(g, "m2").unwrap().mentions.is_empty(), "a price is not a mention");
 }
