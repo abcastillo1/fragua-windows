@@ -167,6 +167,15 @@ pub const FAMILIES: &[(&str, &str)] = &[
          - Comunicación: sin TLS o validación de certificado desactivada; la falta de pinning solo cuenta si habilita un ataque concreto.",
     ),
     (
+        "Bots, agentes de IA, automatizaciones y conexiones del workspace",
+        "Todo lo que actúa solo y tiene llaves: bots de WhatsApp/Telegram/Slack, asistentes y agentes con IA, servidores MCP, hooks, cron, scripts de instalación, n8n/Zapier, integraciones de CI.\n\
+         - Bots: ¿quién puede darles órdenes? (cualquiera que les escriba, un grupo, un número sin verificar); comandos que ejecutan shell, consultas o acciones de dinero con texto del mensaje; tokens del bot en el código, en scripts o en logs; webhooks del bot sin verificar el origen.\n\
+         - Agentes y funciones con IA: **prompt injection** desde datos que controla un tercero (mensajes de chat, correos, tickets, páginas web, documentos, respuestas de APIs, nombres de archivo, comentarios de código) que llevan al agente a usar sus herramientas: ejecutar comandos, mover dinero, enviar datos fuera, cambiar configuración. Rastrea qué herramientas tiene cada agente y si hay confirmación humana antes de lo irreversible.\n\
+         - Configuración de agentes en el workspace: `.mcp.json`, `.claude/settings*.json` (permisos amplios, hooks que ejecutan scripts), `CLAUDE.md`/instrucciones que un tercero podría modificar, servidores MCP de terceros con acceso a secretos o a la red.\n\
+         - Scripts y automatizaciones: `curl | bash` desde URLs que no controlamos, scripts que guardan o imprimen credenciales, cron/systemd con rutas escribibles, tareas que corren como root con entradas externas.\n\
+         - Credenciales de las conexiones: llaves SSH, tokens de nube, de GitHub, de bases, de proveedores guardados en el workspace o en el home; qué alcanzaría quien obtenga cada uno (movimiento lateral entre servidores y proyectos).",
+    ),
+    (
         "Memoria y código nativo",
         "C, C++, Rust con `unsafe`, FFI, Go con cgo, parsers propios. Donde entra dato no confiable (red, archivos, IPC, terminal, portapapeles):\n\
          - desbordamientos de buffer, enteros que se desbordan antes de reservar o indexar, use-after-free, doble liberación, lecturas fuera de rango;\n\
@@ -286,11 +295,27 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          de la familia y estas reglas. Cada subagente devuelve candidatos con: título, `archivo:línea`, flujo fuente → sumidero, por qué no lo frena \
          nada, impacto concreto y cómo se explotaría (petición de ejemplo, sin ejecutarla contra nada real).\n\n\
          **3. Verificación adversaria.** Por cada candidato, un subagente distinto intenta **refutarlo**: busca el guard en otro archivo, el middleware \
-         global, la restricción en la base, la validación en el proveedor, el código muerto. Solo sobrevive lo que resiste. Clasifica: \
-         **Confirmado** (rastreado de punta a punta), **Probable** (falta una pieza que no se ve; di cuál) o descartado (no lo reportes).\n\n\
+         global, la restricción en la base, la validación en el proveedor, el código muerto, que la ruta realmente esté montada y desplegada, que \
+         el dato realmente lo controle el atacante. Solo sobrevive lo que resiste. Clasifica:\n\
+         - **Demostrado:** reproducido de forma segura en local (un test o un script contra el código corriendo en esta máquina, una base de \
+         prueba, una función aislada), con la salida que lo prueba. Es lo que más vale: intenta demostrar cada Crítico y Alto así.\n\
+         - **Confirmado:** rastreado de punta a punta en el código, cada paso con `archivo:línea`, sin ninguna suposición.\n\
+         - **Probable:** falta una pieza que no se ve (config de producción, comportamiento del proveedor); di exactamente cuál y cómo verificarla. \
+         Van aparte y al final, nunca mezclados con los reales.\n\
+         - Descartado: no lo reportes.\n\
+         **Cero falsos positivos:** un hallazgo falso le quita credibilidad a todos los demás. Si dudas, no es Confirmado. Prefiero cinco reales \
+         a cincuenta posibles.\n\n\
          **4. Variantes y cadenas.** Por cada confirmado, busca el mismo patrón en todo el repo y en el historial de git (análisis de variantes). \
          Después combina hallazgos: enumeración + IDOR, SSRF + metadata, carrera + falta de idempotencia… Una cadena crítica hecha de piezas \
          \"bajas\" es exactamente lo que buscamos.\n\n\
+         **4b. Zero-days en dependencias.** Las librerías por las que pasa dato del atacante en flujos sensibles (auth y JWT, parsers de \
+         XML/JSON/YAML/multipart/imágenes/PDF, validadores, ORMs y query builders, plantillas, criptografía, clientes HTTP, SDKs de pagos, \
+         middlewares) son código también: lee su fuente en la **versión exacta instalada** (`node_modules`, `vendor`, `site-packages`, \
+         `~/.cargo/registry`, lockfiles) y búscales fallas nuevas en la forma en que este proyecto las usa: validaciones que se saltan con \
+         entradas raras, confusión de tipos, prototype pollution, desbordamientos, comparaciones no constantes, defaults inseguros. Comprueba \
+         en sus advisories, changelog e issues (y en `osv-scanner`/`npm audit` si están) si ya es conocido. Si no lo es, márcalo **posible 0-day \
+         en <librería>@<versión>**, demuéstralo en local con un script mínimo y redacta el reporte para el mantenedor en \
+         `{OUT_DIR}/0day-<librería>.md`. **No lo publiques ni lo reportes tú:** divulgación responsable, yo decido.\n\n\
          **5. Escenarios de ataque reales.** Ponte en la piel de cada enemigo y elabora cómo nos atacaría de verdad, con lo que encontraste:\n\
          - **atacante externo anónimo** que solo ve los dominios públicos, la web y la app;\n\
          - **cliente o comercio registrado** que quiere saldo, recargas o comisiones gratis, o ver datos de otros;\n\
@@ -309,10 +334,10 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          una suposición, dilo. Escríbelos en `{OUT_DIR}/ESCENARIOS.md`, ordenados por daño × probabilidad.\n\n\
          **6. Reporte.** Escribe en `{OUT_DIR}/` (si ya existe un formato, como un `HALLAZGOS.md` único, síguelo y agrega ahí; si no):\n\
          - Un archivo por hallazgo `{OUT_DIR}/<ID>.md` (si ya hay una numeración, síguela; si no, `SEC-01`, `SEC-02`…) con: proyecto; título; severidad \
-         (Crítica/Alta/Media/Baja, con el porqué: impacto × facilidad); estado (Confirmado/Probable); ubicación `archivo:línea`; flujo fuente → sumidero; \
+         (Crítica/Alta/Media/Baja, con el porqué: impacto × facilidad); estado (Demostrado/Confirmado/Probable); ubicación `archivo:línea`; flujo fuente → sumidero; \
          impacto en negocio (dinero, datos, cuentas); demostración (la petición o los pasos que lo reproducirían y, si se puede, un test que falla mientras la falla exista —sin agregarlo al proyecto: va dentro del hallazgo—; nada se ejecuta contra sistemas reales); corrección concreta; \
          variantes encontradas.\n\
-         - `{OUT_DIR}/hallazgos.json`: lista de objetos `{{\"id\", \"proyecto\", \"titulo\", \"severidad\", \"estado\", \"archivo\", \"linea\", \"familia\", \"resumen\"}}` \
+         - `{OUT_DIR}/hallazgos.json`: lista de objetos `{{\"id\", \"proyecto\", \"titulo\", \"severidad\", \"estado\", \"demostracion\", \"archivo\", \"linea\", \"familia\", \"resumen\"}}` \
          (todos los hallazgos de esta y las anteriores auditorías que sigan abiertos).\n\
          - `{OUT_DIR}/INDICE.md`: tabla ordenada por severidad y las cadenas de ataque.\n\
          Después, en el chat: los escenarios más dañinos, las cadenas y los hallazgos Críticos/Altos primero, en pocas líneas cada uno, con su archivo.\n\n\
@@ -370,6 +395,9 @@ mod tests {
         assert!(p.contains("ESCENARIOS.md"));
         assert!(p.contains("un solo sistema"));
         assert!(p.contains("qué tipo de proyecto es"));
+        assert!(p.contains("Cero falsos positivos"));
+        assert!(p.contains("0-day"));
+        assert!(p.contains("prompt injection"));
         assert!(p.contains("Solo impacto real"));
         assert!(p.contains("Verificación adversaria"));
         assert!(p.starts_with("ultrathink"));
