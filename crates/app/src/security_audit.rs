@@ -185,20 +185,44 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Passive look at what is published, shared by every scope (the full audit offers it, the
-/// external one is mostly this).
-const EXTERNAL: &str = "## Vista externa (pasiva, solo con autorización)\n\
-     **Antes de tocar la red:** busca en el código y la configuración los dominios, URLs de APIs, buckets y apps publicadas, y pregúntame con \
-     la herramienta de preguntas cuáles son nuestros y autorizo analizar (selección múltiple, con «ninguno» como opción). Sin mi respuesta, \
-     no hagas ninguna petición. Solo esos dominios y sus subdominios; nada de terceros ni proveedores.\n\
-     **Permitido (lo que ve cualquier visitante):** pedir con GET, a ritmo humano (una petición cada uno o dos segundos, sin paralelizar), las \
-     páginas públicas, `robots.txt`, `sitemap.xml`, `/.well-known/`, los JavaScript, CSS y source maps que la propia web carga; leer los headers y \
-     el certificado TLS; consultar DNS (A, CNAME, MX, TXT, SPF/DMARC) y fuentes públicas pasivas como los registros de Certificate Transparency \
-     (`crt.sh`) y el Wayback Machine; si tienes la app móvil o el instalador de escritorio en el repo o en un release, analízalo estático.\n\
-     **Prohibido:** fuerza bruta de rutas o subdominios, fuzzing, escáneres (nmap, nuclei, sqlmap, ZAP activo…), payloads de inyección, login con \
-     credenciales que no sean de prueba mías, POST/PUT/DELETE, subir archivos, cualquier cosa que cambie datos o cargue el servidor. Si algo \
-     solo se confirmaría atacando, no lo hagas: queda como Probable con la prueba que haría falta en un entorno de pruebas.\n\
-     **Qué buscar, siempre cruzándolo con el código:**\n\
+/// Active-but-safe external testing, shared by every scope (the full audit offers it, the
+/// external one is mostly this). Offensive enough to prove the hole, never to take control.
+const EXTERNAL: &str = "## Prueba externa ofensiva (activa pero segura, solo con autorización)\n\
+     El objetivo es **probar** que el hueco existe, como un atacante que lanza el exploit, pero **deteniéndote en la prueba mínima**: nunca tomar \
+     control, nunca causar daño. Esto es distinto a un escaneo ciego: cada prueba sale de una hipótesis que ya rastreaste en el código, y la \
+     lanzas para confirmarla, no para \"ver qué pega\".\n\
+     **Antes de tocar la red:** busca en el código y la configuración los dominios, URLs de APIs, buckets y apps publicadas, y pregúntame con la \
+     herramienta de preguntas cuáles son nuestros, cuáles son de **pruebas/staging** (prefiérelos siempre) y cuáles **autorizo probar activamente**, \
+     más las **cuentas de prueba** que me pertenecen para usar (selección múltiple, con «ninguno» como opción). Sin mi respuesta, ninguna petición. \
+     Solo esos dominios y sus subdominios; jamás terceros ni proveedores.\n\
+     **Reglas de combate (inviolables):**\n\
+     - **No tomar control ni persistir:** nada de webshells, crear usuarios, subir archivos que queden, cambiar configuración, instalar nada, \
+     moverte a otro sistema. En cuanto una respuesta confirma el hueco, **paras**: no escalas, no saqueas, no pivotas.\n\
+     - **No tocar datos ni dinero reales:** trabaja con tus propias cuentas de prueba y recursos que tú creaste. Para confirmar un IDOR, accede a \
+     **otro recurso tuyo de prueba**, no al de un cliente real; para una transacción, montos mínimos entre tus cuentas de prueba, y pregúntame \
+     antes. Nunca leas ni extraigas datos personales de terceros: con ver que **una** fila ajena asoma (o el status o largo de la respuesta) basta.\n\
+     - **No destruir ni degradar:** nada de DELETE/DROP, borrar, sobrescribir, ni DoS, inundación, fuzzing masivo o fuerza bruta a escala. \
+     Una prueba de inyección usa un payload inocuo que demuestra la ejecución sin dañar (`SLEEP` corto, un `id`, un marcador, una colisión de \
+     tiempo controlada), no `DROP TABLE` ni `rm`.\n\
+     - **Despacio y una a la vez:** peticiones secuenciales a ritmo humano (una cada uno o dos segundos), nunca en paralelo contra producción.\n\
+     - **Para y pregúntame** antes de cualquier cosa escrita (POST/PUT/DELETE) sobre producción, antes de un payload que pudiera cambiar estado, y \
+     ante cualquier duda de si algo es destructivo o irreversible. Si un hueco solo se probaría cruzando una de estas líneas, no lo cruces: \
+     déjalo **Confirmado** por código con el exploit exacto escrito, listo para lanzar en staging.\n\
+     **Qué probar (siempre naciendo de una hipótesis del código y cruzándolo con él):**\n\
+     - **Autorización (IDOR/BOLA):** con dos cuentas de prueba tuyas, pide con la sesión de A el recurso de B (ids en ruta, query, body); confírmalo \
+     con que devuelve el dato de B, y paras.\n\
+     - **Autenticación:** llega a un endpoint que debería pedir sesión o rol sin tenerlo; manipula tu propio JWT (alg none, exp vencido) contra un \
+     endpoint de prueba; comprueba si un paso (OTP, MFA) se salta llamando directo al siguiente, con tu cuenta.\n\
+     - **Inyección:** payload de prueba de tiempo o eco (no destructivo) donde el código sugiere SQL/NoSQL/comando/plantilla sin sanear; SSRF \
+     apuntando a un recolector tuyo (un webhook de prueba) o a un host inofensivo, nunca a metadata de nube real sin pedírmelo.\n\
+     - **Lógica y dinero (solo en staging o con mi OK):** carrera sobre el saldo con dos peticiones casi simultáneas entre tus cuentas, reuso de un \
+     webhook o de un token idempotente, montos negativos, saltos de estado.\n\
+     - **Exposición:** comprueba (no adivines) las rutas que el código o los bundles mencionan: `.git/`, `.env`, respaldos, Swagger/GraphQL con \
+     introspección, paneles, source maps; toma de subdominio sobre un CNAME muerto nuestro.\n\
+     **Qué mirar también, pasivo (lo que ve cualquiera):** JavaScript y source maps publicados, headers, certificado TLS, DNS (A, CNAME, MX, TXT, \
+     SPF/DMARC), Certificate Transparency (`crt.sh`), Wayback; la app móvil o el instalador si están en el repo o en un release, en estático.\n\
+     Herramientas: con `curl`/peticiones puntuales basta; si usas una automatizada (`ffuf`, `nuclei`…), solo en modo no agresivo, sobre staging y \
+     con mi OK. Y cruza siempre lo de afuera con el código:\n\
      - JavaScript y source maps publicados: claves y tokens, endpoints internos u ocultos, rutas de admin, flags de debug, lógica de precios o \
      permisos en el cliente, URLs de staging, comentarios; por cada endpoint encontrado, busca en el código si está protegido.\n\
      - Lo que se publicó por error: `.git/`, `.env`, respaldos, `phpinfo`, paneles, Swagger/GraphQL con introspección, consolas de debug, listados \
@@ -238,15 +262,15 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          módulos propios que use. Si el repo es grande, divídelo por módulos y cúbrelos todos.\n\n"
     ));
     p.push_str(match scope {
-        Scope::Full => "**Alcance:** todo el repositorio, y la vista externa pasiva de lo publicado si la autorizo (ver «Vista externa»).\n\n",
+        Scope::Full => "**Alcance:** todo el repositorio, y la prueba externa activa y segura de lo publicado si la autorizo (ver «Prueba externa ofensiva»).\n\n",
         Scope::Changes => {
             "**Alcance:** los cambios respecto a la rama principal (`git merge-base HEAD origin/main` o `main`/`master`; incluye lo no commiteado) \
              y todo lo que llama o es llamado por ese código. Lo que el cambio toca puede romper una protección que estaba en otro lado.\n\n"
         }
         Scope::External => {
-            "**Alcance:** lo que el proyecto tiene publicado en internet (webs, APIs, subdominios, apps), visto desde afuera de forma **pasiva** \
+            "**Alcance:** lo que el proyecto tiene publicado en internet (webs, APIs, subdominios, apps), probado desde afuera de forma **activa pero segura** \
              como lo vería un atacante en su reconocimiento, y **cruzado con el código** de este repositorio para confirmar o descartar cada \
-             pista. Empieza por la sección «Vista externa»; después usa las fases para rastrear en el código lo que veas afuera.\n\n"
+             pista. Empieza por la sección «Prueba externa ofensiva»; después usa las fases para rastrear en el código lo que pruebes afuera.\n\n"
         }
     });
     if scope != Scope::Changes {
@@ -256,8 +280,9 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
         "## Reglas (no negociables)\n\
          1. **Hasta la fase 7 no modifiques el código del proyecto:** solo escribes dentro de `{OUT_DIR}/`. En la fase 7 cambias solo lo que \
          yo apruebe, en una rama nueva, y nunca haces push ni despliegas.\n\
-         2. **Nunca ataques sistemas reales:** nada de peticiones a producción, a proveedores ni a terceros (salvo la vista externa pasiva, \
-         dentro de sus límites y sobre los dominios que yo autorice); nada de fuerza bruta, fuzzing, escaneo de puertos, payloads ni carga. \
+         2. **Nunca ataques sistemas de terceros, ni tomes control de los nuestros:** solo pruebas sobre los dominios que yo autorice y, para \
+         lo que escribe o lo pesado, sobre staging (ver «Prueba externa ofensiva» y sus reglas de combate); nunca fuerza bruta a escala, DoS, \
+         ni tomar control, persistir, destruir o tocar datos de clientes reales. Paras en la prueba mínima. \
          Una prueba dinámica solo contra algo local o un sandbox, y pregúntame antes con la herramienta de preguntas.\n\
          3. No instales nada. Si están instalados, usa `semgrep`, `gitleaks`, `trufflehog`, `osv-scanner`, `trivy`, `pnpm audit`/`npm audit` como apoyo, \
          pero sus resultados son pistas: confírmalas leyendo el código.\n\
@@ -379,7 +404,7 @@ pub fn shown(project: &str, scope: Scope) -> String {
     match scope {
         Scope::Full => format!("🛡 Auditoría de seguridad completa · {project}"),
         Scope::Changes => format!("🛡 Auditoría de seguridad de los cambios recientes · {project}"),
-        Scope::External => format!("🛡 Análisis externo pasivo de lo publicado · {project}"),
+        Scope::External => format!("🛡 Prueba externa ofensiva y segura de lo publicado · {project}"),
     }
 }
 
@@ -408,8 +433,9 @@ mod tests {
         }
         assert!(p.contains("ventas.ts"));
         assert!(prompt("x", Scope::Changes, None).contains("merge-base"));
-        assert!(prompt("x", Scope::External, None).contains("Prohibido"));
-        assert!(p.contains("Vista externa"));
+        assert!(prompt("x", Scope::External, None).contains("No destruir"));
+        assert!(p.contains("Prueba externa ofensiva"));
+        assert!(p.contains("No tomar control"));
         assert!(!prompt("x", Scope::Full, Some("  ")).contains("Catálogo propio"));
     }
 }
