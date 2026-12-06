@@ -78,6 +78,28 @@ pub fn hovered(view: EntityId, window: &Window) -> bool {
     with_state(view, |s| s.blocks.values().any(|b| b.hitbox.is_hovered(window)))
 }
 
+/// While a selection is dragged with the mouse above or below `viewport`: how far to scroll
+/// this frame (positive = down; faster the farther out), moving the selection's end to the
+/// mouse. None when not dragging or inside.
+pub fn autoscroll(view: EntityId, viewport: Bounds<Pixels>, mouse: Point<Pixels>) -> Option<f32> {
+    with_state(view, |s| {
+        if !s.dragging {
+            return None;
+        }
+        let out = if mouse.y < viewport.top() {
+            f32::from(mouse.y - viewport.top())
+        } else if mouse.y > viewport.bottom() {
+            f32::from(mouse.y - viewport.bottom())
+        } else {
+            return None;
+        };
+        if let Some(head) = s.locate(mouse) {
+            s.head = Some(head);
+        }
+        Some((out / 3.).clamp(-40., 40.))
+    })
+}
+
 /// `view`'s selected text, if any.
 pub fn selected_text(view: EntityId) -> Option<String> {
     with_state(view, |s| {

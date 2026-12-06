@@ -174,6 +174,8 @@ pub struct ClaudeChat {
     scroll: ScrollHandle,
     /// Follow new output while the user is at the bottom.
     stick: bool,
+    /// The scrollbar thumb being dragged.
+    scroll_drag: crate::scroll_bar::Drag,
     error: Option<SharedString>,
     /// Links in answers (files under the chat folder, URLs).
     links: crate::claude_chat_md::Links,
@@ -316,6 +318,7 @@ impl ClaudeChat {
             open_tools: HashSet::new(),
             scroll: ScrollHandle::new(),
             stick: true,
+            scroll_drag: Default::default(),
             error: None,
             links: crate::claude_chat_md::Links::new(base),
             on_open,
@@ -1459,6 +1462,12 @@ impl Render for ChatLog {
 
 impl ClaudeChat {
     fn render_log(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Follow new output only while the view is at the bottom (scrollbar, keys and wheel
+        // all move it; this is read before new content is laid out).
+        let max = self.scroll.max_offset().height;
+        if max > px(0.) {
+            self.stick = -self.scroll.offset().y >= max - px(24.);
+        }
         if let Some(log) = &self.log {
             let view = log.entity_id();
             // The conversation was replaced (new chat, a saved session loaded): no stale range.
@@ -1553,6 +1562,11 @@ impl ClaudeChat {
                 ),
             );
         }
+        // Over everything else: the scrollbar (drag / click the track), and a click anywhere in
+        // the conversation gives it the keyboard (arrows, page keys scroll; Ctrl+C copies).
+        area = area
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, window, _| window.focus(&this.focus)))
+            .child(crate::scroll_bar::scroll_bar(self.scroll.clone(), self.scroll_drag.clone()));
         area.into_any_element()
     }
 }
@@ -1579,6 +1593,25 @@ impl Render for ClaudeChat {
                 if this.log.as_ref().is_some_and(|l| crate::selectable_text::hovered(l.entity_id(), window)) {
                     window.focus(&this.focus);
                 }
+            }))
+            // The conversation has the keyboard (clicked): arrows, page keys, Home / End scroll.
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return;
+                }
+                let page = f32::from(this.scroll.bounds().size.height) * 0.9;
+                let dy = match e.keystroke.key.as_str() {
+                    "up" => -40.,
+                    "down" => 40.,
+                    "pageup" => -page,
+                    "pagedown" | "space" => page,
+                    "home" => f32::MIN / 4.,
+                    "end" => f32::MAX / 4.,
+                    _ => return,
+                };
+                crate::scroll_bar::scroll_by(&this.scroll, dy);
+                cx.stop_propagation();
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &crate::text_area::Copy, _, cx| {
                 if let Some(text) = this.log.as_ref().and_then(|l| crate::selectable_text::selected_text(l.entity_id())) {
