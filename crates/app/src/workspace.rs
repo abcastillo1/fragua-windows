@@ -94,6 +94,8 @@ actions!(
         SearchInProject,
         ShowFiles,
         OpenClaude,
+        SecurityAudit,
+        SecurityAuditChanges,
         ShowGit,
         CloseDiff,
         ShowTools,
@@ -925,6 +927,31 @@ impl Workspace {
     /// Claude chat page (D17) in the editor area; a resumed session reuses its open page.
     /// `title`: the session's known title (history), shown on the tab until the chat has its own.
     pub(crate) fn open_claude_chat(&mut self, target: crate::claude_chat_view::Target, resume: Option<String>, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_claude_chat_entity(target, resume, title, window, cx);
+    }
+
+    /// Security audit (native, see `security_audit`): a new Claude chat in the active project
+    /// that audits it as a white-hat attacker and writes findings to `hallazgos-seguridad/`.
+    pub(crate) fn security_audit(&mut self, scope: crate::security_audit::Scope, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::claude_chat_view::Target;
+        let name = self.active_project().map(|p| p.name.clone()).unwrap_or_else(|| "proyecto".into());
+        let (target, catalog) = match self.active_remote() {
+            // On the server Claude reads the project's catalog itself (phase 0).
+            Some((_, root)) => (Target::Remote { server: root.server, dir: root.path }, None),
+            None => {
+                let cwd = self.active_project().and_then(|p| p.default_cwd()).unwrap_or_else(platform::home_dir);
+                let catalog = crate::security_audit::local_catalog(&cwd);
+                (Target::Local { cwd }, catalog)
+            }
+        };
+        let prompt = crate::security_audit::prompt(&name, scope, catalog.as_deref());
+        let shown = crate::security_audit::shown(&name, scope);
+        if let Some(chat) = self.open_claude_chat_entity(target, None, Some(shown.clone()), window, cx) {
+            chat.update(cx, |c, cx| c.send_prompt(&prompt, &shown, cx));
+        }
+    }
+
+    fn open_claude_chat_entity(&mut self, target: crate::claude_chat_view::Target, resume: Option<String>, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<crate::claude_chat_view::ClaudeChat>> {
         let key = match &resume {
             Some(id) => format!("claude-chat:{id}"),
             None => format!("claude-chat:new-{}", crate::claude_chat_view::next_chat_number()),
@@ -948,7 +975,7 @@ impl Workspace {
             crate::editor_view::Page { key, title: title.into(), icon: "icons/claude.svg", color: theme::ACCENT, view: chat.into(), focus: Some(focus) }
         });
         // The tab follows the chat's title (a new chat takes its first message's).
-        if let Some(chat) = made {
+        if let Some(chat) = made.clone() {
             let view = view.downgrade();
             cx.observe(&chat, move |_, chat, cx| {
                 let title: SharedString = chat.read(cx).title().into();
@@ -965,6 +992,7 @@ impl Workspace {
             })
             .detach();
         }
+        made
     }
 
     /// New account slot from a terminal's account menu: `claude` starts in that terminal's folder.
@@ -5951,6 +5979,8 @@ impl Render for Workspace {
                 let cwd = this.active_terminal(cx).and_then(|t| t.read(cx).current_cwd()).or_else(|| this.active_project().and_then(|p| p.default_cwd()));
                 this.open_claude(cwd, None, w, cx);
             }))
+            .on_action(cx.listener(|this, _: &SecurityAudit, w, cx| this.security_audit(crate::security_audit::Scope::Full, w, cx)))
+            .on_action(cx.listener(|this, _: &SecurityAuditChanges, w, cx| this.security_audit(crate::security_audit::Scope::Changes, w, cx)))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
             .on_action(cx.listener(|this, _: &ToggleAutosave, _, cx| {
                 this.state.autosave = !this.state.autosave;

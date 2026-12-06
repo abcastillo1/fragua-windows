@@ -529,6 +529,32 @@ impl ClaudeChat {
         cx.notify();
     }
 
+    /// Start (or continue) the conversation with `prompt` while the transcript shows only
+    /// `shown`: Fragua's own long instructions (the security audit) stay out of the way.
+    pub fn send_prompt(&mut self, prompt: &str, shown: &str, cx: &mut Context<Self>) {
+        if self.transcript.busy || self.transcript.pending_permission().is_some() {
+            return;
+        }
+        if self.session.is_none() {
+            let resume = Some(self.transcript.session_id.clone()).filter(|s| !s.is_empty());
+            self.start(resume, cx);
+        }
+        let Some(session) = &self.session else { return };
+        match session.send(prompt, &[]) {
+            Ok(()) => {
+                let first = self.transcript.items.is_empty();
+                self.transcript.push_user(shown, 0);
+                self.stick = true;
+                self.scroll.scroll_to_bottom();
+                if first {
+                    cx.emit(ChatEvent::Titled);
+                }
+            }
+            Err(e) => self.error = Some(format!("No se pudo enviar: {e}").into()),
+        }
+        cx.notify();
+    }
+
     /// Path Claude can read: the local path, or a copy uploaded to the server's /tmp.
     fn file_reference(&self, path: &Path) -> Result<String, String> {
         match &self.target {

@@ -1,0 +1,243 @@
+//! Security audit (native): Fragua drives Claude Code through an offensive audit of the
+//! project, the way a senior pentester would, not a pattern scanner. What makes it find what
+//! common tools miss is the method encoded here:
+//!
+//! - a recon map of the attack surface first (entry points, trust boundaries, money flows);
+//! - one subagent per attack family in parallel, each with its own playbook ([`FAMILIES`]),
+//!   tracing source → sink across files instead of matching single lines;
+//! - business-logic and race-condition hunting (balances, idempotency, callbacks), where
+//!   SAST is blind;
+//! - adversarial verification: every candidate is attacked by a second agent that tries to
+//!   refute it (a guard elsewhere, a middleware, a DB constraint);
+//! - variant analysis (each confirmed bug is searched for everywhere else, and in git history)
+//!   and attack chains (several "lows" that together are a "critical");
+//! - real tools when installed (semgrep, gitleaks, osv-scanner, trivy, npm/pnpm audit), never
+//!   installed by us;
+//! - structured output in `hallazgos-seguridad/` (one file per finding + `hallazgos.json`).
+//!
+//! A project adds its own traps and history in `.fragua/auditoria.md` (read every run).
+
+use std::path::Path;
+
+/// What to audit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    /// The whole repository.
+    Full,
+    /// What changed against the main branch (and what calls it).
+    Changes,
+}
+
+/// Where findings go, relative to the project folder.
+pub const OUT_DIR: &str = "hallazgos-seguridad";
+/// The project's own catalog, relative to the project folder.
+pub const PROJECT_CATALOG: &str = ".fragua/auditoria.md";
+
+/// Attack families: (name, playbook). Each one becomes a subagent.
+pub const FAMILIES: &[(&str, &str)] = &[
+    (
+        "Arquitectura y fronteras de confianza",
+        "Fallas de diseño que ningún escáner de líneas ve.
+         - Servicios internos (APIs, colas, bases, paneles, microservicios) alcanzables sin pasar por el gateway o el control de auth; confianza implícita entre servicios (\"si viene de la red interna es seguro\").
+         - Decisiones de seguridad tomadas en el cliente (app, frontend) y no repetidas en el servidor.
+         - Un único secreto o cuenta con poder total (clave maestra compartida entre servicios/entornos, usuario de base con todos los permisos).
+         - Flujos de dinero o de identidad que dependen de un orden de llamadas que el cliente puede alterar.
+         - Puntos únicos de falla: qué pasa si el proveedor, la cola o la base fallan a mitad de una operación (¿queda dinero en el limbo, se reintenta sin control?).
+         - Entornos mezclados: staging con datos o credenciales de producción, flags que activan modos inseguros.",
+    ),
+    (
+        "Backdoors y código malicioso",
+        "- Rutas, parámetros o headers ocultos que saltan la autenticación (`?debug=`, `x-admin`, usuario o contraseña maestra, `if user == '...'`, bypass por IP o por entorno).
+         - Credenciales o tokens hardcodeados que dan acceso, cuentas de prueba vivas, endpoints de \"soporte\" sin auth.
+         - Código ofuscado, `eval`/`Function`/`exec` de cadenas que vienen de red, base64/hex decodificado y ejecutado, descargas y ejecución en tiempo de arranque.
+         - Exfiltración: envíos de datos o variables de entorno a dominios no esperados, webhooks a terceros, logs que se mandan fuera.
+         - Bombas lógicas (condiciones por fecha, por usuario, por monto), comisiones o redondeos desviados a una cuenta fija.
+         - Dependencias con `postinstall`/`preinstall` o código que no corresponde al paquete; commits recientes que tocan auth o dinero con mensajes que no lo dicen (`git log -p`).",
+    ),
+    (
+        "Credenciales y cuentas",
+        "- Contraseñas: hash débil o sin sal, política inexistente, comparación no constante, contraseñas por defecto, guardadas en texto o reversibles.
+         - Fuerza bruta y credential stuffing: login, PIN, OTP, recuperación sin límite por cuenta y por IP, sin bloqueo ni retardo, respuestas que distinguen usuario inexistente.
+         - Toma de cuentas: cambio de correo/teléfono sin reautenticar, recuperación que confía en datos públicos, sesiones que no se cierran al cambiar contraseña.
+         - Claves de API y tokens de servicio: sin rotación, con más permisos de los necesarios, compartidos entre clientes, que no expiran.",
+    ),
+    (
+        "Lógica de negocio y dinero",
+        "Saldos, pagos, recargas, comisiones, reembolsos, límites, transiciones de estado.\n\
+         - Carreras / TOCTOU: leer saldo → validar → descontar en pasos separados sin UPDATE atómico (`SET saldo = saldo - x WHERE saldo >= x`), sin bloqueo (`SELECT … FOR UPDATE`), sin transacción o con aislamiento insuficiente. Dos peticiones en paralelo gastan dos veces.\n\
+         - Idempotencia: reintentos del cliente, del proveedor o de la cola que duplican una venta o un abono; falta de clave idempotente o de UNIQUE en la referencia externa.\n\
+         - Montos: negativos, cero, decimales con float, redondeos que regalan centavos, moneda distinta, monto o comisión que vienen del cliente en vez de calcularse en el servidor.\n\
+         - Estados: saltar de `pendiente` a `pagado` sin pasar por la confirmación real; confirmar dos veces; revertir algo ya liquidado; reembolsar más de lo cobrado.\n\
+         - Límites diarios / por usuario que se esquivan en paralelo o cambiando un parámetro.\n\
+         - Respuestas de proveedores: ¿se confía en un campo (monto, estado) que el proveedor no firma? ¿Qué pasa con timeouts y respuestas ambiguas (se cobra y no se entrega, o al revés)?",
+    ),
+    (
+        "Webhooks, callbacks e integraciones",
+        "- Webhooks sin verificación de firma/HMAC, comparación no constante en tiempo, secreto compartido débil o en el repo.\n\
+         - Replays: sin timestamp ni nonce; el mismo evento aplicado dos veces.\n\
+         - URLs de confirmación o callback (`confirmUrl`, `callbackUrl`, `returnUrl`, `notifyUrl`) que manda el cliente o que salen de la base: SSRF y confirmaciones falsas.\n\
+         - IP allowlist de proveedores basada en `X-Forwarded-For` falsificable.\n\
+         - Parseo de respuestas XML/SOAP (XXE, entidades externas), JSON con campos inesperados que sobreescriben otros.\n\
+         - Credenciales de terceros en logs, en respuestas o en el frontend.",
+    ),
+    (
+        "Autorización (IDOR/BOLA/BFLA)",
+        "- Cada ruta que recibe un id (params, query, body, headers): ¿verifica que el recurso pertenece al usuario/empresa del token? Revisar también update, delete, export, descarga de archivos.\n\
+         - Rutas de admin o internas sin rol, o con el rol verificado solo en el frontend.\n\
+         - Mass assignment: el body se pasa entero al ORM y permite cambiar `role`, `saldo`, `empresa_id`, `verificado`, `comision`.\n\
+         - Aislamiento entre empresas/tenants: filtros que faltan en listados, reportes, búsquedas, websockets.\n\
+         - Middlewares aplicados a un router pero no a otro montado en otra ruta; rutas nuevas que olvidaron el guard.",
+    ),
+    (
+        "Autenticación y sesiones",
+        "- JWT: `alg: none`, algoritmo no fijado, secreto débil o en el repo, sin `exp`, sin verificar `aud`/`iss`, aceptar tokens de otro entorno.\n\
+         - Refresh tokens reutilizables, que no se revocan al cambiar contraseña, logout que no invalida.\n\
+         - Recuperación de contraseña: token predecible, sin expiración, reutilizable, enviado en la URL a terceros, enumeración de usuarios.\n\
+         - OTP/PIN: sin límite de intentos, sin expiración, comparable por fuerza bruta, devuelto en la respuesta, distinto flujo que lo salta.\n\
+         - MFA o verificación saltable llamando directamente al endpoint del paso siguiente.",
+    ),
+    (
+        "Entrada, proxy y bordes",
+        "- Rutas protegidas por comparación sensible a mayúsculas mientras el router no lo es (`/Admin` vs `/admin`), barra final, `%2e`, doble codificación, `;`, rutas con punto.\n\
+         - Confianza en `X-Forwarded-For`, `X-Real-IP`, `Host`, `X-Original-URL`, `X-HTTP-Method-Override` para rate limit, allowlist o enlaces.\n\
+         - CORS que refleja el Origin con credenciales; CSRF en endpoints con cookies.\n\
+         - Proxies/gateways que reescriben rutas y dejan un backend accesible sin el control del proxy.",
+    ),
+    (
+        "Inyección y SSRF",
+        "- SQL: concatenación o template strings en queries, `raw`/`query` del ORM, ORDER BY/LIMIT/columnas desde el usuario.\n\
+         - NoSQL: operadores (`$ne`, `$gt`, `$where`) desde el body.\n\
+         - Comandos: `exec`/`spawn` con shell e interpolación; nombres de archivo en comandos.\n\
+         - Path traversal en descargas/subidas/plantillas; zip slip.\n\
+         - SSRF: cualquier URL que venga del usuario o de la base (avatares, importaciones, webhooks configurables, previews) — metadata `169.254.169.254`, servicios internos, redirecciones, DNS rebinding.\n\
+         - Plantillas (SSTI), XXE, deserialización insegura, prototype pollution (merge profundo con input), ReDoS, inyección en headers y logs.",
+    ),
+    (
+        "Exposición de datos, KYC y archivos",
+        "- Enumeración de usuarios/documentos: respuestas o tiempos distintos en login, registro, recuperación, validación de cédula/KYC.\n\
+         - Respuestas que devuelven el objeto completo (hash de contraseña, tokens, datos de otros), errores con stack/SQL.\n\
+         - Buckets o carpetas públicas, URLs prefirmadas de larga duración, nombres de archivo predecibles para documentos KYC, rutas de archivos sin auth.\n\
+         - PII y secretos en logs, en analytics, en mensajes de error al cliente.",
+    ),
+    (
+        "Secretos, criptografía y configuración",
+        "- Claves, tokens, contraseñas en el código, `.env` versionados, y en el historial de git (`git log -p -S`), aunque ya se hayan borrado.\n\
+         - TLS sin verificar (`rejectUnauthorized: false`, `verify=False`), md5/sha1 para contraseñas, ECB, IV fijo, aleatoriedad no criptográfica para tokens.\n\
+         - Modo debug, consolas de admin, Swagger/GraphiQL expuestos en producción, credenciales por defecto.",
+    ),
+    (
+        "Cadena de suministro e infraestructura",
+        "- Dependencias con CVE explotables en el uso real (no solo listadas): `pnpm audit`/`npm audit`/`osv-scanner` si están.\n\
+         - Paquetes sospechosos o typosquatting, scripts `postinstall`, dependencias desde git sin fijar.\n\
+         - CI: GitHub Actions sin fijar por SHA, `pull_request_target` con checkout del PR, secretos expuestos a forks.\n\
+         - Dockerfile como root, secretos en capas, puertos y servicios internos expuestos, IaC permisiva.",
+    ),
+    (
+        "Abuso, límites y colapso",
+        "Encontrar en el código qué tumbaría o forzaría el sistema; se demuestra por análisis o en local, nunca con carga contra un servidor real.
+         - Sin rate limit en login, OTP, SMS/correo (SMS pumping), registro, endpoints caros sin autenticación.\n\
+         - Paginación sin límite, exportaciones masivas, subidas sin tamaño máximo, zip bombs, regex catastróficas.\n\
+         - Colas y jobs que un usuario puede inundar; consultas N+1 o sin índice disparables desde una ruta pública.
+         - Fallos que dejan el sistema en estado inconsistente (excepción a mitad de una operación sin rollback), recursos que no se liberan (conexiones, archivos, locks).",
+    ),
+];
+
+/// The instructions Claude gets for an audit of `project` (folder `dir`). `project_catalog`:
+/// the contents of the project's `.fragua/auditoria.md`, if any.
+pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> String {
+    let mut p = String::new();
+    p.push_str(&format!(
+        "# Auditoría de seguridad ofensiva — {project}\n\n\
+         Eres un auditor de seguridad de sombrero blanco: piensas como atacante para **prevenir**, nunca para atacar. Encuentras la vulnerabilidad,          la **demuestras** de forma segura y propones cómo cerrarla. El objetivo es encontrar lo que un escáner común NO encuentra: \
+         fallas de lógica de negocio, carreras sobre dinero, autorizaciones rotas entre archivos, integraciones confiadas de más y cadenas de fallas \
+         pequeñas que juntas son críticas. Un hallazgo vale por la evidencia en el código, no por la cantidad.\n\n"
+    ));
+    p.push_str(match scope {
+        Scope::Full => "**Alcance:** todo el repositorio.\n\n",
+        Scope::Changes => {
+            "**Alcance:** los cambios respecto a la rama principal (`git merge-base HEAD origin/main` o `main`/`master`; incluye lo no commiteado) \
+             y todo lo que llama o es llamado por ese código. Lo que el cambio toca puede romper una protección que estaba en otro lado.\n\n"
+        }
+    });
+    p.push_str(&format!(
+        "## Reglas (no negociables)\n\
+         1. **No modifiques el código del proyecto.** Solo escribes dentro de `{OUT_DIR}/`.\n\
+         2. **Nunca ataques sistemas reales:** nada de peticiones a producción, a proveedores ni a terceros; nada de fuerza bruta ni carga. \
+         Una prueba dinámica solo contra algo local o un sandbox, y pregúntame antes con la herramienta de preguntas.\n\
+         3. No instales nada. Si están instalados, usa `semgrep`, `gitleaks`, `trufflehog`, `osv-scanner`, `trivy`, `pnpm audit`/`npm audit` como apoyo, \
+         pero sus resultados son pistas: confírmalas leyendo el código.\n\
+         4. **No des por confirmado lo que no rastreaste:** cada hallazgo lleva el flujo fuente → sumidero con `archivo:línea` y el porqué de que \
+         ninguna validación lo frene. Si depende de algo que no ves (config de producción, proveedor), márcalo como Probable y di qué falta.\n\
+         5. Si tienes una duda que cambia el resultado (qué es producción, qué proveedor es crítico), pregúntame con la herramienta de preguntas.\n\n\
+         ## Fases\n\
+         **0. Contexto.** Lee `{OUT_DIR}/` si existe (hallazgos previos: no los repitas, continúa su numeración y revisa si siguen abiertos), \
+         `{PROJECT_CATALOG}` si existe, README/CLAUDE.md/docs y el historial de git reciente (`git log --oneline -50`; los arreglos de seguridad pasados \
+         son pistas: busca sus variantes no arregladas).\n\n\
+         **1. Mapa de ataque.** Antes de buscar bugs, mapea: puntos de entrada (rutas HTTP, webhooks/callbacks, colas/consumidores, cron, websockets, \
+         subidas de archivos, paneles admin), cómo se autentica y autoriza cada uno (middlewares y dónde se montan), fronteras de confianza \
+         (qué datos vienen de usuarios, de proveedores, de la base), flujos de dinero y de estado, e integraciones externas. Escríbelo en \
+         `{OUT_DIR}/MAPA.md` (corto, con `archivo:línea`).\n\n\
+         **2. Caza en paralelo.** Lanza en paralelo un subagente (herramienta Task) por cada familia de abajo. A cada uno pásale el mapa, su manual \
+         de la familia y estas reglas. Cada subagente devuelve candidatos con: título, `archivo:línea`, flujo fuente → sumidero, por qué no lo frena \
+         nada, impacto concreto y cómo se explotaría (petición de ejemplo, sin ejecutarla contra nada real).\n\n\
+         **3. Verificación adversaria.** Por cada candidato, un subagente distinto intenta **refutarlo**: busca el guard en otro archivo, el middleware \
+         global, la restricción en la base, la validación en el proveedor, el código muerto. Solo sobrevive lo que resiste. Clasifica: \
+         **Confirmado** (rastreado de punta a punta), **Probable** (falta una pieza que no se ve; di cuál) o descartado (no lo reportes).\n\n\
+         **4. Variantes y cadenas.** Por cada confirmado, busca el mismo patrón en todo el repo y en el historial de git (análisis de variantes). \
+         Después combina hallazgos: enumeración + IDOR, SSRF + metadata, carrera + falta de idempotencia… Una cadena crítica hecha de piezas \
+         \"bajas\" es exactamente lo que buscamos.\n\n\
+         **5. Reporte.** Escribe en `{OUT_DIR}/`:\n\
+         - Un archivo por hallazgo `{OUT_DIR}/<ID>.md` (si ya hay una numeración, síguela; si no, `SEC-01`, `SEC-02`…) con: título; severidad \
+         (Crítica/Alta/Media/Baja, con el porqué: impacto × facilidad); estado (Confirmado/Probable); ubicación `archivo:línea`; flujo fuente → sumidero; \
+         impacto en negocio (dinero, datos, cuentas); demostración (la petición o los pasos que lo reproducirían y, si se puede, un test que falla mientras la falla exista —sin agregarlo al proyecto: va dentro del hallazgo—; nada se ejecuta contra sistemas reales); corrección concreta; \
+         variantes encontradas.\n\
+         - `{OUT_DIR}/hallazgos.json`: lista de objetos `{{\"id\", \"titulo\", \"severidad\", \"estado\", \"archivo\", \"linea\", \"familia\", \"resumen\"}}` \
+         (todos los hallazgos de esta y las anteriores auditorías que sigan abiertos).\n\
+         - `{OUT_DIR}/INDICE.md`: tabla ordenada por severidad y las cadenas de ataque.\n\
+         Al final, en el chat: las cadenas y los hallazgos Críticos/Altos primero, en pocas líneas cada uno, con su archivo.\n\n\
+         ## Familias de ataque\n\n"
+    ));
+    for (name, playbook) in FAMILIES {
+        p.push_str(&format!("### {name}\n{playbook}\n\n"));
+    }
+    if let Some(c) = project_catalog.map(str::trim).filter(|c| !c.is_empty()) {
+        p.push_str(&format!(
+            "## Catálogo propio de este proyecto (`{PROJECT_CATALOG}`)\n\
+             Trampas conocidas, historia y criterio del equipo: tienen prioridad y cada subagente debe recibirlas.\n\n{c}\n\n"
+        ));
+    }
+    p.push_str("Empieza por la fase 0 y avísame en una línea cuando termines cada fase.\n");
+    p
+}
+
+/// The project's own catalog from a local folder (remote projects read it on the server).
+pub fn local_catalog(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(PROJECT_CATALOG)).ok()
+}
+
+/// Shown in the chat instead of the whole prompt.
+pub fn shown(project: &str, scope: Scope) -> String {
+    match scope {
+        Scope::Full => format!("🛡 Auditoría de seguridad completa · {project}"),
+        Scope::Changes => format!("🛡 Auditoría de seguridad de los cambios recientes · {project}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_has_rules_phases_families_and_project_catalog() {
+        let p = prompt("Bemovil", Scope::Full, Some("- El saldo se descuenta en dos pasos en ventas.ts"));
+        assert!(p.contains("No modifiques el código del proyecto"));
+        assert!(p.contains("Verificación adversaria"));
+        assert!(p.contains("hallazgos.json"));
+        for (name, _) in FAMILIES {
+            assert!(p.contains(name), "{name}");
+        }
+        assert!(p.contains("ventas.ts"));
+        assert!(prompt("x", Scope::Changes, None).contains("merge-base"));
+        assert!(!prompt("x", Scope::Full, Some("  ")).contains("Catálogo propio"));
+    }
+}
