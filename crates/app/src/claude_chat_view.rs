@@ -73,9 +73,25 @@ const MODELS: &[(&str, &str)] = &[("Opus", "opus"), ("Sonnet", "sonnet"), ("Haik
 /// Permission modes offered (Claude Code's own names).
 const MODES: &[(&str, &str, &str)] = &[
     ("Preguntar", "default", "pide permiso antes de editar o ejecutar"),
-    ("Aceptar ediciones", "acceptEdits", "edita archivos sin preguntar"),
+    ("Aceptar ediciones", "acceptEdits", "edita archivos sin preguntar; los comandos sí preguntan"),
+    ("Ejecutar sin preguntar", AUTO, "edita y ejecuta comandos sin pedir permiso; sus preguntas sí te las hace"),
     ("Plan", "plan", "solo investiga y propone un plan"),
 ];
+
+/// Fragua's own mode: Claude runs in `acceptEdits` and every other permission request
+/// (commands, web…) is allowed here at once, except its questions and plan approval, which
+/// still wait for the user.
+const AUTO: &str = "fragua-auto";
+
+/// The mode Claude itself is told for a mode of the menu.
+fn claude_mode(mode: &str) -> &str {
+    if mode == AUTO { "acceptEdits" } else { mode }
+}
+
+/// Requests "Ejecutar sin preguntar" never answers by itself.
+fn needs_user(tool: &str) -> bool {
+    matches!(tool, "AskUserQuestion" | "ExitPlanMode")
+}
 
 /// The free-text choice of a question: its answer is what the user typed in the composer.
 const OTHER: &str = "Otro…";
@@ -137,6 +153,8 @@ pub struct ClaudeChat {
     account: String,
     model: Option<String>,
     permission_mode: String,
+    /// The mode the user picked in this chat, re-applied to every new session.
+    chosen_mode: Option<String>,
     /// Slash commands and models from the `initialize` answer (before the first message).
     commands: Vec<claude_chat::SlashCommand>,
     models: Vec<claude_chat::ModelInfo>,
@@ -284,6 +302,7 @@ impl ClaudeChat {
             account: crate::claude_account::active(),
             model: None,
             permission_mode: "default".into(),
+            chosen_mode: None,
             commands: Vec::new(),
             models: Vec::new(),
             slash_sel: 0,
@@ -385,9 +404,7 @@ impl ClaudeChat {
     fn on_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         match &ev {
             Event::Init { permission_mode, slash_commands, .. } => {
-                if !permission_mode.is_empty() {
-                    self.permission_mode = permission_mode.clone();
-                }
+                self.sync_mode(permission_mode);
                 // Older Claude versions only list names here; keep the described ones.
                 for name in slash_commands {
                     if !self.commands.iter().any(|c| &c.name == name) {
@@ -398,9 +415,7 @@ impl ClaudeChat {
             Event::Ready { commands, models, permission_mode } => {
                 self.commands = commands.clone();
                 self.models = models.clone();
-                if !permission_mode.is_empty() {
-                    self.permission_mode = permission_mode.clone();
-                }
+                self.sync_mode(permission_mode);
             }
             Event::RateLimit { five_hour, seven_day } => {
                 // Remote chats count against the server's Claude login, kept under its own name.
@@ -415,7 +430,16 @@ impl ClaudeChat {
             _ => {}
         }
         let titled = matches!(ev, Event::Init { .. });
-        if self.transcript.apply(ev) {
+        // "Ejecutar sin preguntar": allow it right away (questions and the plan still wait).
+        let auto_allow = match &ev {
+            Event::Permission { request_id, tool, .. } if self.permission_mode == AUTO && !needs_user(tool) => Some(request_id.clone()),
+            _ => None,
+        };
+        let changed = self.transcript.apply(ev);
+        if let Some(id) = auto_allow {
+            self.answer(id, true, cx);
+        }
+        if changed {
             if self.stick {
                 self.scroll.scroll_to_bottom();
             }
@@ -603,12 +627,45 @@ impl ClaudeChat {
 
     fn pick_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         self.close_menu(cx);
+        // Kept for the next sessions too (the first message or a reconnect starts a new one).
+        self.chosen_mode = Some(mode.to_string());
+        self.permission_mode = mode.to_string();
         if let Some(s) = &self.session {
-            if s.set_permission_mode(mode).is_ok() {
-                self.permission_mode = mode.to_string();
+            let _ = s.set_permission_mode(claude_mode(mode));
+        }
+        if mode == AUTO {
+            // What was already waiting goes ahead too.
+            let waiting: Vec<String> = self
+                .transcript
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Permission { request_id, tool, answer: None, .. } if !needs_user(tool) => Some(request_id.clone()),
+                    _ => None,
+                })
+                .collect();
+            for id in waiting {
+                self.answer(id, true, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Claude reported its permission mode (a session started or resumed): keep the user's
+    /// choice, telling Claude again if it came back with another one.
+    fn sync_mode(&mut self, reported: &str) {
+        match self.chosen_mode.clone() {
+            Some(chosen) => {
+                if !reported.is_empty() && reported != claude_mode(&chosen)
+                    && let Some(s) = &self.session
+                {
+                    let _ = s.set_permission_mode(claude_mode(&chosen));
+                }
+                self.permission_mode = chosen;
+            }
+            None if !reported.is_empty() => self.permission_mode = reported.to_string(),
+            None => {}
+        }
     }
 
     /// Commands matching what follows `/` in the composer: name prefix first, then the rest
@@ -1184,6 +1241,7 @@ fn model_label(picked: Option<&str>, reported: &str) -> String {
 fn mode_label(mode: &str) -> &'static str {
     match mode {
         "acceptEdits" => "Aceptar ediciones",
+        AUTO => "Ejecutar sin preguntar",
         "plan" => "Plan",
         "bypassPermissions" => "Sin preguntar",
         _ => "Preguntar",
@@ -1553,6 +1611,14 @@ impl Render for ClaudeChat {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_mode_runs_commands_but_not_questions() {
+        assert_eq!(super::claude_mode(super::AUTO), "acceptEdits");
+        assert_eq!(super::claude_mode("plan"), "plan");
+        assert!(super::needs_user("AskUserQuestion") && super::needs_user("ExitPlanMode"));
+        assert!(!super::needs_user("Bash") && !super::needs_user("WebFetch"));
+    }
+
     #[test]
     fn unpacks_a_compressed_answer() {
         use base64::Engine as _;
