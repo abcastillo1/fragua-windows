@@ -174,7 +174,7 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
     });
     p.push_str(&format!(
         "## Reglas (no negociables)\n\
-         1. **Hasta la fase 6 no modifiques el código del proyecto:** solo escribes dentro de `{OUT_DIR}/`. En la fase 6 cambias solo lo que \
+         1. **Hasta la fase 7 no modifiques el código del proyecto:** solo escribes dentro de `{OUT_DIR}/`. En la fase 7 cambias solo lo que \
          yo apruebe, en una rama nueva, y nunca haces push ni despliegas.\n\
          2. **Nunca ataques sistemas reales:** nada de peticiones a producción, a proveedores ni a terceros; nada de fuerza bruta ni carga. \
          Una prueba dinámica solo contra algo local o un sandbox, y pregúntame antes con la herramienta de preguntas.\n\
@@ -184,13 +184,24 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          ninguna validación lo frene. Si depende de algo que no ves (config de producción, proveedor), márcalo como Probable y di qué falta.\n\
          5. Si tienes una duda que cambia el resultado (qué es producción, qué proveedor es crítico), pregúntame con la herramienta de preguntas.\n\n\
          ## Fases\n\
-         **0. Contexto.** Lee `{OUT_DIR}/` si existe (hallazgos previos: no los repitas, continúa su numeración y revisa si siguen abiertos), \
+         **0. Contexto.** Lee `{OUT_DIR}/` si existe, completo (`HALLAZGOS.md`, `pruebas/`, lo que haya): no repitas hallazgos, continúa su \
+         numeración, **sigue su formato** si ya tiene uno y revisa si los anteriores siguen abiertos. Lee también \
          `{PROJECT_CATALOG}` si existe, README/CLAUDE.md/docs y el historial de git reciente (`git log --oneline -50`; los arreglos de seguridad pasados \
          son pistas: busca sus variantes no arregladas).\n\n\
          **1. Mapa de ataque.** Antes de buscar bugs, mapea: puntos de entrada (rutas HTTP, webhooks/callbacks, colas/consumidores, cron, websockets, \
          subidas de archivos, paneles admin), cómo se autentica y autoriza cada uno (middlewares y dónde se montan), fronteras de confianza \
          (qué datos vienen de usuarios, de proveedores, de la base), flujos de dinero y de estado, e integraciones externas. Escríbelo en \
-         `{OUT_DIR}/MAPA.md` (corto, con `archivo:línea`).\n\n\
+         `{OUT_DIR}/MAPA.md` (corto, con `archivo:línea`).\n\
+         **Si la carpeta contiene varios proyectos o repositorios** (subcarpetas con su propio `.git`, `package.json`, `composer.json`, `pom.xml`, \
+         `go.mod`, apps móviles, proxies…), trátalos como **un solo sistema**, que es como lo ve un atacante: quién llama a quién (frontend, app \
+         móvil, admin y marketplace → backend; proxy delante de qué; servicios internos), qué comparten (base de datos, secretos, JWT con la misma \
+         clave, usuarios, colas, buckets), qué confía en qué (un servicio que acepta cualquier cosa que venga de otro, el backend que confía en \
+         headers que pone el proxy) y cuál es el eslabón más débil hacia el dinero. Un fallo menor en un proyecto secundario que da acceso al \
+         principal es crítico. Dibuja ese mapa entre proyectos en `MAPA.md`. Cubre todos los proyectos, priorizando los que tocan dinero o están \
+         expuestos a internet.\n\
+         **El workspace también es superficie de ataque:** archivos sueltos con credenciales o accesos (`accesos*`, `.env`, scripts `.sh` con tokens, \
+         logs, evidencias, exportaciones, configuraciones de herramientas, worktrees). Piensa qué obtiene quien robe esta carpeta, una laptop del \
+         equipo o un respaldo. En los reportes **nunca copies un secreto**: cita archivo:línea y muéstralo enmascarado (`abcd…wxyz`).\n\n\
          **2. Caza en paralelo.** Lanza en paralelo subagentes (herramienta Task): por cada familia de abajo, al menos dos con ángulos distintos \
          (uno recorre desde los puntos de entrada hacia adentro; otro desde los sumideros peligrosos —dinero, base, shell, red, archivos— hacia afuera), \
          y uno extra por cada módulo grande o flujo de dinero del mapa. Haz **varias rondas**: con lo aprendido en una ronda, lanza otra sobre lo \
@@ -203,16 +214,29 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          **4. Variantes y cadenas.** Por cada confirmado, busca el mismo patrón en todo el repo y en el historial de git (análisis de variantes). \
          Después combina hallazgos: enumeración + IDOR, SSRF + metadata, carrera + falta de idempotencia… Una cadena crítica hecha de piezas \
          \"bajas\" es exactamente lo que buscamos.\n\n\
-         **5. Reporte.** Escribe en `{OUT_DIR}/`:\n\
-         - Un archivo por hallazgo `{OUT_DIR}/<ID>.md` (si ya hay una numeración, síguela; si no, `SEC-01`, `SEC-02`…) con: título; severidad \
+         **5. Escenarios de ataque reales.** Ponte en la piel de cada enemigo y elabora cómo nos atacaría de verdad, con lo que encontraste:\n\
+         - **atacante externo anónimo** que solo ve los dominios públicos, la web y la app;\n\
+         - **cliente o comercio registrado** que quiere saldo, recargas o comisiones gratis, o ver datos de otros;\n\
+         - **atacante que descompila la app móvil o lee el JavaScript del frontend** (claves, endpoints ocultos, lógica solo en el cliente);\n\
+         - **empleado o usuario del panel admin malicioso, o con la cuenta robada**;\n\
+         - **proveedor o integración comprometida** (webhook falso, respuesta manipulada, DNS/dominio del proveedor tomado);\n\
+         - **quien roba una laptop del equipo, este workspace, un respaldo o un token filtrado** (repos, `.env`, accesos, CI);\n\
+         - **ataque a la cadena de suministro** (dependencia o acción de CI comprometida);\n\
+         - **quien quiere tumbar el servicio** en el peor momento (picos de ventas, cierre de caja).\n\
+         Para cada perfil, los escenarios plausibles: objetivo, punto de entrada, la cadena paso a paso (cada paso con el hallazgo o el \
+         `archivo:línea` que lo permite, cruzando proyectos si hace falta), qué lo frena hoy y qué no, si los logs o alertas actuales lo verían, \
+         impacto en dinero/control/disponibilidad y qué lo cortaría con menos esfuerzo. Solo escenarios sostenidos por el código: si un paso es \
+         una suposición, dilo. Escríbelos en `{OUT_DIR}/ESCENARIOS.md`, ordenados por daño × probabilidad.\n\n\
+         **6. Reporte.** Escribe en `{OUT_DIR}/` (si ya existe un formato, como un `HALLAZGOS.md` único, síguelo y agrega ahí; si no):\n\
+         - Un archivo por hallazgo `{OUT_DIR}/<ID>.md` (si ya hay una numeración, síguela; si no, `SEC-01`, `SEC-02`…) con: proyecto; título; severidad \
          (Crítica/Alta/Media/Baja, con el porqué: impacto × facilidad); estado (Confirmado/Probable); ubicación `archivo:línea`; flujo fuente → sumidero; \
          impacto en negocio (dinero, datos, cuentas); demostración (la petición o los pasos que lo reproducirían y, si se puede, un test que falla mientras la falla exista —sin agregarlo al proyecto: va dentro del hallazgo—; nada se ejecuta contra sistemas reales); corrección concreta; \
          variantes encontradas.\n\
-         - `{OUT_DIR}/hallazgos.json`: lista de objetos `{{\"id\", \"titulo\", \"severidad\", \"estado\", \"archivo\", \"linea\", \"familia\", \"resumen\"}}` \
+         - `{OUT_DIR}/hallazgos.json`: lista de objetos `{{\"id\", \"proyecto\", \"titulo\", \"severidad\", \"estado\", \"archivo\", \"linea\", \"familia\", \"resumen\"}}` \
          (todos los hallazgos de esta y las anteriores auditorías que sigan abiertos).\n\
          - `{OUT_DIR}/INDICE.md`: tabla ordenada por severidad y las cadenas de ataque.\n\
-         Después, en el chat: las cadenas y los hallazgos Críticos/Altos primero, en pocas líneas cada uno, con su archivo.\n\n\
-         **6. Saneamiento.** Pregúntame con la herramienta de preguntas (selección múltiple) qué hallazgos sanear, con los Críticos y Altos \
+         Después, en el chat: los escenarios más dañinos, las cadenas y los hallazgos Críticos/Altos primero, en pocas líneas cada uno, con su archivo.\n\n\
+         **7. Saneamiento.** Pregúntame con la herramienta de preguntas (selección múltiple) qué hallazgos sanear, con los Críticos y Altos \
          recomendados. Para los que elija:\n\
          - Crea una rama nueva desde la actual (`seguridad/<ID-o-fecha>`); si hay cambios sin commitear, pregúntame antes de tocar nada.\n\
          - Corrige la causa, no el síntoma: la operación atómica o la transacción, la verificación de firma, el filtro por dueño, la validación \
@@ -260,8 +284,10 @@ mod tests {
     #[test]
     fn prompt_has_rules_phases_families_and_project_catalog() {
         let p = prompt("Bemovil", Scope::Full, Some("- El saldo se descuenta en dos pasos en ventas.ts"));
-        assert!(p.contains("Hasta la fase 6 no modifiques"));
+        assert!(p.contains("Hasta la fase 7 no modifiques"));
         assert!(p.contains("Saneamiento"));
+        assert!(p.contains("ESCENARIOS.md"));
+        assert!(p.contains("un solo sistema"));
         assert!(p.contains("Solo impacto real"));
         assert!(p.contains("Verificación adversaria"));
         assert!(p.starts_with("ultrathink"));
