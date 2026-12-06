@@ -291,6 +291,20 @@ pub fn claude_logo(size: f32) -> gpui::Div {
         .child(gpui::svg().path("icons/claude-spark.svg").size(px(size * 0.78)).text_color(crate::theme::rgb(0xfbf1ec)))
 }
 
+/// Codex CLI tab icon: a light rounded square with a prompt glyph.
+pub fn codex_logo(size: f32) -> gpui::Div {
+    use gpui::{Styled, div, px, ParentElement};
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px((size * 0.26).round()))
+        .bg(crate::theme::rgb(0xf2f2f2))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(gpui::svg().path("icons/terminal.svg").size(px(size * 0.78)).text_color(crate::theme::rgb(0x111111)))
+}
+
 /// The Fragua logo mark: two interlocking corners in the logo's two reds. `a`/`b` are the
 /// (dark-theme) colors of the top-left and bottom-right pieces.
 pub fn fragua_mark(size: f32, a: u32, b: u32) -> gpui::Div {

@@ -185,6 +185,8 @@ pub struct TerminalView {
     pub attention: Option<Attention>,
     /// Set when this tab runs a project dev script (Servers → Dev servers).
     pub dev_dir: Option<PathBuf>,
+    /// Kept running but left out of the tab bar (tab menu → Hide, dev servers).
+    pub hidden: bool,
     pub claude_status: Option<ClaudeStatus>,
     /// Claude account this terminal's shell was started with (its `CLAUDE_CONFIG_DIR`).
     pub claude_account: String,
@@ -291,6 +293,7 @@ impl TerminalView {
             jt_id,
             attention: None,
             dev_dir: None,
+            hidden: false,
             claude_status: None,
             claude_account: crate::claude_account::active(),
             limit_next: None,

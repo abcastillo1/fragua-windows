@@ -92,6 +92,13 @@ pub fn import_login_env() -> &'static str {
     "ok"
 }
 
+/// Whether the Codex CLI (`codex`) is on PATH. Checked once, after the login env is imported.
+/// (`which` also finds `codex.cmd` / `.exe` on Windows.)
+pub fn has_codex() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| code_quality::which("codex").is_some())
+}
+
 /// Safety net when the login-shell import fails (e.g. a cold `.zshrc` right after a reboot
 /// exceeds the time budget): append the usual user tool dirs that exist but are missing
 /// from PATH, so gh/git/node from Homebrew etc. are still found.

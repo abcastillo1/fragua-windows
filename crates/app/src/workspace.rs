@@ -237,6 +237,8 @@ pub struct Workspace {
     new_tab_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Right-click menu of an editor tab (close others / to the right / all…).
     tab_menu: Option<(gpui::Point<gpui::Pixels>, Entity<EditorView>)>,
+    /// Right-click on a terminal tab: Duplicate / Hide / Close.
+    term_menu: Option<(gpui::Point<gpui::Pixels>, Entity<TerminalView>)>,
     /// Project dropdown under the sidebar title (anchor position).
     project_menu: Option<gpui::Point<gpui::Pixels>>,
     /// Projects active in other windows: left out of this window's list (each window shows
@@ -435,6 +437,7 @@ impl Workspace {
             context_menu: None,
             new_tab_menu: None,
             tab_menu: None,
+            term_menu: None,
             project_menu: None,
             elsewhere: HashSet::new(),
             name_prompt: None,
@@ -607,8 +610,9 @@ impl Workspace {
         self.state.active_project.as_deref().and_then(|id| self.state.project(id))
     }
 
-    fn active_terminal(&self) -> Option<&Entity<TerminalView>> {
-        self.terminals.get(&self.active_key())?.active()
+    /// The selected tab, unless it's hidden (then the panel shows its empty state).
+    fn active_terminal(&self, cx: &App) -> Option<&Entity<TerminalView>> {
+        self.terminals.get(&self.active_key())?.active().filter(|t| !t.read(cx).hidden)
     }
 
     pub(crate) fn active_editor(&self) -> Option<&Entity<EditorView>> {
@@ -760,7 +764,7 @@ impl Workspace {
             let active = self.active_project().and_then(|p| p.active_terminal).unwrap_or(0);
             // Default layout: a shell and a Claude tab. Restored Claude tabs relaunch `claude`.
             let default_cwd = self.active_project().and_then(|p| p.default_cwd());
-            let has_shell = saved.iter().any(|t| t.title.as_deref() != Some("Claude"));
+            let has_shell = saved.iter().any(|t| t.title.is_none());
             let has_claude = saved.iter().any(|t| t.title.as_deref() == Some("Claude"));
             for t in &saved {
                 let cwd = t.cwd.clone().filter(|p| p.is_dir()).or_else(|| default_cwd.clone());
@@ -771,6 +775,8 @@ impl Workspace {
                         cwd.as_ref().is_some_and(|c| crate::claude_sessions::projects_dir().join(crate::claude_sessions::encode_dir(c)).join(format!("{id}.jsonl")).is_file())
                     });
                     self.open_claude_resume(cwd, t.repository.clone(), resume, window, cx);
+                } else if t.title.as_deref() == Some("Codex") {
+                    self.open_codex(cwd, t.repository.clone(), window, cx);
                 } else {
                     self.open_terminal(cwd, t.repository.clone(), window, cx);
                 }
@@ -817,7 +823,7 @@ impl Workspace {
             window.focus(&d.focus_handle(cx));
         } else if let Some(e) = self.active_editor() {
             window.focus(&e.focus_handle(cx));
-        } else if let Some(t) = self.active_terminal() {
+        } else if let Some(t) = self.active_terminal(cx) {
             window.focus(&t.focus_handle(cx));
         } else {
             window.focus(&self.focus_handle);
@@ -825,7 +831,7 @@ impl Workspace {
     }
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.active_terminal() {
+        if let Some(t) = self.active_terminal(cx) {
             window.focus(&t.focus_handle(cx));
         }
     }
@@ -840,6 +846,18 @@ impl Workspace {
     /// so PATH, auth, MCP servers, hooks and settings behave exactly as in any terminal.
     fn open_claude(&mut self, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_claude_resume(cwd, repository, None, window, cx);
+    }
+
+    /// Codex CLI tab (`codex` in the login shell), offered when it's installed.
+    fn open_codex(&mut self, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.spawn_terminal(cwd, repository, window, cx) {
+            view.update(cx, |t, cx| {
+                t.label = Some("Codex".into());
+                t.send_input("codex\r");
+                cx.notify();
+            });
+            self.persist(cx);
+        }
     }
 
     /// Claude Code tab; with `resume`, it continues that session (`claude --resume <id>`).
@@ -1085,7 +1103,7 @@ impl Workspace {
         let args = ssh_remote::persistent_shell_args_in(server, &session, dir);
         let label = server.name.clone();
         self.pending_ssh = Some(server.clone());
-        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), window, cx);
+        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), false, window, cx);
         self.pending_ssh = None;
         let view = view?;
         let server = server.clone();
@@ -1108,11 +1126,12 @@ impl Workspace {
     }
 
     fn spawn_terminal(&mut self, cwd: Option<PathBuf>, repository: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
-        self.spawn_terminal_with(cwd, repository, None, window, cx)
+        self.spawn_terminal_with(cwd, repository, None, false, window, cx)
     }
 
     /// `program`: run this instead of the login shell (e.g. `ssh user@host`).
-    fn spawn_terminal_with(&mut self, cwd: Option<PathBuf>, repository: Option<String>, program: Option<(String, Vec<String>)>, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
+    /// `hidden`: start it out of the tab bar, without selecting or focusing it.
+    fn spawn_terminal_with(&mut self, cwd: Option<PathBuf>, repository: Option<String>, program: Option<(String, Vec<String>)>, hidden: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TerminalView>> {
         if program.is_none()
             && let Some((mirror, root)) = self.active_remote()
         {
@@ -1166,7 +1185,11 @@ impl Workspace {
             }
         };
         let font_size = self.font_size;
-        let view = cx.new(|cx| TerminalView::new(jt_id, session, rx, cwd, repository, font_size + theme::TERM_FONT_BONUS, window, cx));
+        let view = cx.new(|cx| {
+            let mut t = TerminalView::new(jt_id, session, rx, cwd, repository, font_size + theme::TERM_FONT_BONUS, window, cx);
+            t.hidden = hidden;
+            t
+        });
         let sub = cx.subscribe_in(&view, window, |this, view, event, window, cx| match event {
             TerminalViewEvent::TitleChanged | TerminalViewEvent::AttentionCleared => cx.notify(),
             TerminalViewEvent::OpenPath { path, line, column } => {
@@ -1203,10 +1226,12 @@ impl Workspace {
         self._subscriptions.push(sub);
         let tabs = self.terminals.entry(key).or_default();
         tabs.tabs.push(view.clone());
-        tabs.active = tabs.tabs.len() - 1;
-        self.terminal_visible = true;
         self.error = None;
-        self.focus_terminal(window, cx);
+        if !hidden {
+            tabs.active = tabs.tabs.len() - 1;
+            self.terminal_visible = true;
+            self.focus_terminal(window, cx);
+        }
         cx.notify();
         Some(view)
     }
@@ -1806,8 +1831,8 @@ impl Workspace {
         script.push_str(&cmd.run);
         // Keep the tab open with a shell afterwards, so the output stays readable.
         script.push_str("; echo; exec \"${SHELL:-/bin/zsh}\" -l");
-        let cwd = self.active_terminal().and_then(|t| t.read(cx).current_cwd()).or_else(|| self.active_project().and_then(|p| p.default_cwd()));
-        if let Some(view) = self.spawn_terminal_with(cwd, None, Some(("/bin/zsh".into(), vec!["-c".into(), script])), window, cx) {
+        let cwd = self.active_terminal(cx).and_then(|t| t.read(cx).current_cwd()).or_else(|| self.active_project().and_then(|p| p.default_cwd()));
+        if let Some(view) = self.spawn_terminal_with(cwd, None, Some(("/bin/zsh".into(), vec!["-c".into(), script])), false, window, cx) {
             view.update(cx, |t, _| t.label = Some(format!("{} · {}", m.name, cmd.title)));
         }
         self.terminal_visible = true;
@@ -2096,12 +2121,18 @@ impl Workspace {
                 self.open_claude_chat(target, None, None, window, cx);
             }
             E::RunDev(cmd) => {
+                // A previous run that crashed stays as a hidden, exited tab: replace it.
+                let stale: Vec<_> = self.terminals.get(&self.active_key()).map(|t| t.tabs.iter().filter(|v| v.read(cx).dev_dir.as_ref() == Some(&cmd.dir) && v.read(cx).has_exited()).cloned().collect()).unwrap_or_default();
+                for v in stale {
+                    self.close_terminal_view(&v, window, cx);
+                }
                 let already = self.terminals.get(&self.active_key()).is_some_and(|t| t.tabs.iter().any(|v| v.read(cx).dev_dir.as_ref() == Some(&cmd.dir) && !v.read(cx).has_exited()));
                 if !already {
                     // A normal interactive terminal with the command typed in: same environment
                     // as running it by hand (`.zshrc` → nvm's node, aliases…). `zsh -l -c` skips
                     // .zshrc and picked another node.
-                    if let Some(view) = self.spawn_terminal_with(Some(cmd.dir.clone()), None, None, window, cx) {
+                    // Started hidden: it keeps running; the Servers panel row shows it on click.
+                    if let Some(view) = self.spawn_terminal_with(Some(cmd.dir.clone()), None, None, true, window, cx) {
                         let (label, dir, line) = (cmd.label.clone(), cmd.dir.clone(), cmd.command_line());
                         view.update(cx, |t, cx| {
                             t.label = Some(format!("dev · {label}"));
@@ -2121,6 +2152,12 @@ impl Workspace {
                     self.close_terminal_view(&view, window, cx);
                 }
                 self.sync_dev(cx);
+            }
+            E::ShowDev(dir) => {
+                let view = self.terminals.get(&self.active_key()).and_then(|t| t.tabs.iter().find(|v| v.read(cx).dev_dir.as_ref() == Some(dir)).cloned());
+                if let Some(view) = view {
+                    self.show_terminal_view(&view, window, cx);
+                }
             }
             E::OpenRemoteFile { server, remote, local } => {
                 self.remote_files.insert(local.clone(), (server.clone(), remote.clone()));
@@ -2402,10 +2439,15 @@ impl Workspace {
     }
 
     fn close_terminal_view(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
-        for tabs in self.terminals.values_mut() {
-            tabs.remove(view);
+        if self.term_menu.as_ref().is_some_and(|(_, v)| v == view) {
+            self.term_menu = None;
         }
-        if self.active_terminal().is_some() {
+        for tabs in self.terminals.values_mut() {
+            if tabs.remove(view) {
+                settle_active(tabs, cx);
+            }
+        }
+        if self.active_terminal(cx).is_some() {
             self.focus_terminal(window, cx);
         } else {
             self.focus_main(window, cx);
@@ -2465,6 +2507,7 @@ impl Workspace {
             if let Some(ix) = tabs.tabs.iter().position(|t| t.read(cx).jt_id == id) {
                 tabs.active = ix;
                 let t = tabs.tabs[ix].clone();
+                t.update(cx, |t, _| t.hidden = false);
                 self.terminal_visible = true;
                 window.focus(&t.focus_handle(cx));
                 cx.notify();
@@ -2477,10 +2520,71 @@ impl Workspace {
         if let Some(tabs) = self.terminals.get_mut(&self.active_key()) {
             if ix < tabs.tabs.len() {
                 tabs.active = ix;
+                tabs.tabs[ix].update(cx, |t, _| t.hidden = false);
             }
         }
         self.terminal_visible = true;
         self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
+    /// Bring a hidden tab back into the tab bar and select it.
+    fn show_terminal_view(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.terminals.get(&self.active_key()).and_then(|t| t.tabs.iter().position(|v| v == view));
+        if let Some(ix) = ix {
+            self.select_terminal(ix, window, cx);
+            self.persist(cx);
+        }
+    }
+
+    /// Take a tab out of the tab bar; its process keeps running (and still ends with the window).
+    fn hide_terminal_view(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        view.update(cx, |t, _| t.hidden = true);
+        for tabs in self.terminals.values_mut() {
+            if tabs.tabs.contains(view) {
+                settle_active(tabs, cx);
+            }
+        }
+        if self.active_terminal(cx).is_some() {
+            self.focus_terminal(window, cx);
+        } else {
+            self.focus_main(window, cx);
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
+    /// New tab of the same kind (shell, Claude Code, SSH) in the same folder, right after it.
+    fn duplicate_terminal_view(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.active_key();
+        let Some(pos) = self.terminals.get(&key).and_then(|t| t.tabs.iter().position(|v| v == view)) else { return };
+        let t = view.read(cx);
+        let label = t.label.clone().unwrap_or_default();
+        let repo = t.repository.clone();
+        let cwd = t.claude_status.as_ref().and_then(|s| s.cwd.clone()).or_else(|| t.current_cwd());
+        let before = self.terminals.get(&key).map(|t| t.tabs.len()).unwrap_or(0);
+        if let Some(name) = label.strip_prefix("ssh · ") {
+            let server = self.active_project().and_then(|p| p.servers.iter().find(|s| s.name == name).cloned());
+            match server {
+                Some(server) => self.open_ssh(&server, window, cx),
+                None => self.open_terminal(cwd, repo, window, cx),
+            }
+        } else if label == "Claude" || label.starts_with("Claude · ") {
+            self.open_claude(cwd, repo, window, cx);
+        } else if label == "Codex" {
+            self.open_codex(cwd, repo, window, cx);
+        } else {
+            self.open_terminal(cwd, repo, window, cx);
+        }
+        // Move the new tab next to the original.
+        if let Some(tabs) = self.terminals.get_mut(&key) {
+            if tabs.tabs.len() == before + 1 && pos + 1 < before {
+                let new = tabs.tabs.pop().expect("just opened");
+                tabs.tabs.insert(pos + 1, new);
+                tabs.active = pos + 1;
+            }
+        }
+        self.persist(cx);
         cx.notify();
     }
 
@@ -3558,7 +3662,64 @@ impl Workspace {
                 let cwd = if d5.is_dir() { d5.clone() } else { d5.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| d5.clone()) };
                 this.open_claude(Some(cwd), None, w, cx);
             })));
+        if crate::shell_env::has_codex() {
+            let d6 = target.clone();
+            list = list.child(item("cm-codex", "icons/terminal.svg", "Open Codex Here").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.context_menu = None;
+                let cwd = if d6.is_dir() { d6.clone() } else { d6.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| d6.clone()) };
+                this.open_codex(Some(cwd), None, w, cx);
+            })));
+        }
         Some(gpui::deferred(gpui::anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
+    }
+
+    fn render_term_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (position, view) = self.term_menu.clone()?;
+        let item = |id: &'static str, icon_path: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(theme::rgb(theme::TEXT))
+                .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)))
+                .child(gpui::svg().path(icon_path).size(px(13.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                .child(label)
+        };
+        let (v1, v2, v3) = (view.clone(), view.clone(), view);
+        let list = div()
+            .w(px(180.))
+            .p(px(4.))
+            .rounded(px(8.))
+            .bg(theme::rgb(0x202227))
+            .border_1()
+            .border_color(theme::rgb(0x33363d))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.term_menu = None;
+                cx.notify();
+            }))
+            .child(item("tm-duplicate", "icons/copy.svg", "Duplicate").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.term_menu = None;
+                this.duplicate_terminal_view(&v1, w, cx);
+            })))
+            .child(item("tm-hide", "icons/eye.svg", "Hide").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.term_menu = None;
+                this.hide_terminal_view(&v2, w, cx);
+            })))
+            .child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER)))
+            .child(item("tm-close", "icons/close.svg", "Close").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                this.term_menu = None;
+                this.close_terminal_view(&v3, w, cx);
+            })));
+        Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }
 
     fn render_project_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3794,9 +3955,34 @@ impl Workspace {
             })))
             .child(item("nt-claude".into(), crate::assets::claude_logo(14.).into_any_element(), "Claude Code".into(), None).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                 this.new_tab_menu = None;
-                let cwd = this.active_terminal().and_then(|t| t.read(cx).current_cwd()).or_else(|| this.active_project().and_then(|p| p.default_cwd()));
+                let cwd = this.active_terminal(cx).and_then(|t| t.read(cx).current_cwd()).or_else(|| this.active_project().and_then(|p| p.default_cwd()));
                 this.open_claude(cwd, None, w, cx);
-            })));
+            })))
+            .when(crate::shell_env::has_codex(), |l| {
+                l.child(item("nt-codex".into(), crate::assets::codex_logo(14.).into_any_element(), "Codex".into(), None).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.new_tab_menu = None;
+                    let cwd = this.active_terminal(cx).and_then(|t| t.read(cx).current_cwd()).or_else(|| this.active_project().and_then(|p| p.default_cwd()));
+                    this.open_codex(cwd, None, w, cx);
+                })))
+            });
+        // Hidden tabs (dev servers, tabs hidden by hand): click to show again.
+        let hidden: Vec<Entity<TerminalView>> = self.terminals.get(&self.active_key()).map(|t| t.tabs.iter().filter(|v| v.read(cx).hidden).cloned().collect()).unwrap_or_default();
+        if !hidden.is_empty() {
+            list = list.child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER))).child(
+                div().px(px(10.)).py(px(3.)).text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Hidden"),
+            );
+            for (ix, view) in hidden.into_iter().enumerate() {
+                let t = view.read(cx);
+                let exited = t.has_exited();
+                let (path, color) = terminal_icon(t);
+                let lead = icon(path, if exited { theme::TEXT_FAINT } else { color });
+                let detail: Option<SharedString> = if exited { Some("exited".into()) } else { None };
+                list = list.child(item(("nt-hidden", ix).into(), lead, t.title(), detail).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    this.new_tab_menu = None;
+                    this.show_terminal_view(&view, w, cx);
+                })));
+            }
+        }
         // SSH servers plugin off: Terminal and Claude Code only.
         if !crate::plugins::enabled(crate::plugins::SSH) {
             return Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element());
@@ -3974,7 +4160,7 @@ impl Workspace {
             }
             for t in &tabs.tabs {
                 let t = t.read(cx);
-                if t.has_exited() {
+                if t.has_exited() || t.hidden {
                     continue;
                 }
                 let file = scrollback_file(&t.jt_id);
@@ -4003,16 +4189,18 @@ impl Workspace {
                 continue;
             }
             let Some(project) = self.state.project_mut(key) else { continue };
+            // Hidden tabs (dev servers, tabs hidden by hand) live only as long as the window.
+            let kept = |t: &Entity<TerminalView>| !t.read(cx).has_exited() && !t.read(cx).hidden;
             project.terminals = tabs
                 .tabs
                 .iter()
-                .filter(|t| !t.read(cx).has_exited())
+                .filter(|t| kept(t))
                 .map(|t| {
                     let t = t.read(cx);
                     let is_claude = t.label.as_deref() == Some("Claude");
                     let session = t.claude_status.as_ref().filter(|s| is_claude && !s.session_id.is_empty());
                     TerminalState {
-                        title: t.label.clone().filter(|_| is_claude),
+                        title: t.label.clone().filter(|l| is_claude || l == "Codex"),
                         // Claude resumes by the session's own directory (sessions live per cwd).
                         cwd: session.and_then(|s| s.cwd.clone()).or_else(|| t.current_cwd()),
                         repository: t.repository.clone(),
@@ -4021,7 +4209,7 @@ impl Workspace {
                     }
                 })
                 .collect();
-            project.active_terminal = Some(tabs.active);
+            project.active_terminal = Some(tabs.tabs.iter().take(tabs.active).filter(|t| kept(t)).count());
         }
         for (key, tabs) in &self.editors {
             let Some(project) = self.state.project_mut(key) else { continue };
@@ -4059,16 +4247,16 @@ impl Workspace {
 
     fn new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self
-            .active_terminal()
+            .active_terminal(cx)
             .and_then(|t| t.read(cx).current_cwd())
             .or_else(|| self.active_project().and_then(|p| p.default_cwd()));
-        let repo = self.active_terminal().and_then(|t| t.read(cx).repository.clone());
+        let repo = self.active_terminal(cx).and_then(|t| t.read(cx).repository.clone());
         self.open_terminal(cwd, repo, window, cx);
         self.persist(cx);
     }
 
     fn close_terminal(&mut self, _: &CloseTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_terminal().cloned() {
+        if let Some(view) = self.active_terminal(cx).cloned() {
             self.close_terminal_by_user(&view, window, cx);
         }
     }
@@ -4076,9 +4264,13 @@ impl Workspace {
     fn cycle_terminal(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tabs) = self.terminals.get(&self.active_key()) {
             let n = tabs.tabs.len();
-            if n > 0 {
-                let ix = if forward { (tabs.active + 1) % n } else { (tabs.active + n - 1) % n };
-                self.select_terminal(ix, window, cx);
+            let mut ix = tabs.active;
+            for _ in 0..n {
+                ix = if forward { (ix + 1) % n } else { (ix + n - 1) % n };
+                if !tabs.tabs[ix].read(cx).hidden {
+                    self.select_terminal(ix, window, cx);
+                    return;
+                }
             }
         }
     }
@@ -5097,12 +5289,14 @@ impl Workspace {
         for (ix, tab) in tabs.iter().enumerate() {
             let is_active = ix == active;
             let t = tab.read(cx);
+            if t.hidden {
+                continue;
+            }
             let (title, exited) = (t.title(), t.has_exited());
-            let is_claude = t.label.as_deref().is_some_and(|l| l == "Claude" || l.starts_with("Claude · "));
             let attention = t.attention;
-            let is_ssh = t.label.as_deref().is_some_and(|l| l.starts_with("ssh · "));
-            let (tab_icon, tab_color) = if is_claude { ("icons/claude.svg", 0xd97757) } else if is_ssh { ("icons/server.svg", 0x56b6c2) } else { ("icons/terminal.svg", 0x98c379) };
+            let (tab_icon, tab_color) = terminal_icon(t);
             let tab_ref = tab.clone();
+            let menu_ref = tab.clone();
             bar = bar.child(
                 tab_chip(("term-tab", ix), tab_icon, tab_color, title, is_active, exited, false)
                     .when_some(attention, |d, a| {
@@ -5116,6 +5310,11 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
                         this.select_terminal(ix, w, cx)
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.term_menu = Some((e.position, menu_ref.clone()));
+                        cx.notify();
                     }))
                     .child(close_button(("close-term", ix), is_active).on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
@@ -5133,7 +5332,7 @@ impl Workspace {
             ),
         );
         bar = bar.child(crate::window_frame::drag_space()).pr(px(crate::window_frame::CAPTION_WIDTH));
-        let content: AnyElement = match self.active_terminal() {
+        let content: AnyElement = match self.active_terminal(cx) {
             Some(t) => t.clone().into_any_element(),
             None => self.render_terminal_empty(cx),
         };
@@ -5185,6 +5384,12 @@ impl Workspace {
                 let cwd = this.active_project().and_then(|p| p.default_cwd());
                 this.open_claude(cwd, None, w, cx);
             })))
+            .when(crate::shell_env::has_codex(), |c| {
+                c.child(button("empty-codex", crate::assets::codex_logo(14.).into_any_element(), "Codex", None).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    let cwd = this.active_project().and_then(|p| p.default_cwd());
+                    this.open_codex(cwd, None, w, cx);
+                })))
+            })
             .child(button("empty-terminal", svg_icon("icons/terminal.svg", 0x98c379), "Terminal", Some("⌘T")).on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                 this.new_terminal(&NewTerminal, w, cx);
             })));
@@ -5397,6 +5602,9 @@ fn icon(path: &'static str, color: u32) -> gpui::AnyElement {
     if path == "icons/claude.svg" {
         return crate::assets::claude_logo(16.).into_any_element();
     }
+    if path == CODEX_ICON {
+        return crate::assets::codex_logo(16.).into_any_element();
+    }
     gpui::svg().path(path).size(px(16.)).flex_none().text_color(theme::rgb(color)).into_any_element()
 }
 
@@ -5486,6 +5694,40 @@ fn chevron(expanded: bool) -> gpui::Div {
         .w(px(13.))
         .flex_none()
         .child(gpui::svg().path(if expanded { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }).size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)))
+}
+
+/// If the selected tab is hidden, select the nearest visible one (after it, then before).
+fn settle_active(tabs: &mut Tabs<TerminalView>, cx: &App) {
+    let n = tabs.tabs.len();
+    if n == 0 {
+        return;
+    }
+    let cur = tabs.active.min(n - 1);
+    if !tabs.tabs[cur].read(cx).hidden {
+        tabs.active = cur;
+        return;
+    }
+    let visible = |i: &usize| !tabs.tabs[*i].read(cx).hidden;
+    if let Some(ix) = (cur + 1..n).find(visible).or_else(|| (0..cur).rev().find(visible)) {
+        tabs.active = ix;
+    }
+}
+
+/// Tab icon and color: Claude Code, SSH or a plain shell.
+/// Not a file: `icon()` draws the Codex badge for it.
+const CODEX_ICON: &str = "codex";
+
+fn terminal_icon(t: &TerminalView) -> (&'static str, u32) {
+    let label = t.label.as_deref().unwrap_or("");
+    if label == "Claude" || label.starts_with("Claude · ") {
+        ("icons/claude.svg", 0xd97757)
+    } else if label == "Codex" {
+        (CODEX_ICON, 0)
+    } else if label.starts_with("ssh · ") {
+        ("icons/server.svg", 0x56b6c2)
+    } else {
+        ("icons/terminal.svg", 0x98c379)
+    }
 }
 
 fn icon_button(id: impl Into<gpui::ElementId>, icon_path: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -5602,13 +5844,14 @@ impl Render for Workspace {
         let context_menu = self.render_context_menu(cx);
         let new_tab_menu = self.render_new_tab_menu(cx);
         let tab_menu = self.render_tab_menu(cx);
+        let term_menu = self.render_term_menu(cx);
         let project_menu = self.render_project_menu(cx);
         let name_prompt = self.render_name_prompt(cx);
         let center = self.render_editor_area(cx);
         let right = self.terminal_visible.then(|| self.render_terminal_panel(cx));
         let resizing = self.resizing_sidebar || self.resizing_terminal || self.resizing_actions;
         // Native video players sit above GPUI content: hide them while an overlay is open.
-        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.remote_picker.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || tab_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
+        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.remote_picker.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || term_menu.is_some() || tab_menu.is_some() || term_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -5679,7 +5922,7 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenClaude, w, cx| {
-                let cwd = this.active_terminal().and_then(|t| t.read(cx).current_cwd()).or_else(|| this.active_project().and_then(|p| p.default_cwd()));
+                let cwd = this.active_terminal(cx).and_then(|t| t.read(cx).current_cwd()).or_else(|| this.active_project().and_then(|p| p.default_cwd()));
                 this.open_claude(cwd, None, w, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
@@ -5695,13 +5938,13 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleTerminalPanel, w, cx| {
-                let terminal_focused = this.active_terminal().is_some_and(|t| t.focus_handle(cx).is_focused(w));
+                let terminal_focused = this.active_terminal(cx).is_some_and(|t| t.focus_handle(cx).is_focused(w));
                 if this.terminal_visible && !terminal_focused && this.active_editor().is_some() {
                     this.focus_terminal(w, cx);
                 } else {
                     this.terminal_visible = !this.terminal_visible;
                     if this.terminal_visible {
-                        if this.active_terminal().is_none() {
+                        if this.active_terminal(cx).is_none() {
                             this.new_terminal(&NewTerminal, w, cx);
                         }
                         this.focus_terminal(w, cx);
@@ -5848,6 +6091,7 @@ impl Render for Workspace {
             .children(context_menu)
             .children(new_tab_menu)
             .children(tab_menu)
+            .children(term_menu)
             .children(project_menu)
             .children(name_prompt)
             .when_some(self.quick_open.as_ref().map(|(q, _)| q.clone()), |d, qo| {
