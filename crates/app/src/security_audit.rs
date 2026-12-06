@@ -367,7 +367,24 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          entradas raras, confusión de tipos, prototype pollution, desbordamientos, comparaciones no constantes, defaults inseguros. Comprueba \
          en sus advisories, changelog e issues (y en `osv-scanner`/`npm audit` si están) si ya es conocido. Si no lo es, márcalo **posible 0-day \
          en <librería>@<versión>**, demuéstralo en local con un script mínimo y redacta el reporte para el mantenedor en \
-         `{OUT_DIR}/0day-<librería>.md`. **No lo publiques ni lo reportes tú:** divulgación responsable, yo decido.\n\n\
+         `{OUT_DIR}/0day-<librería>.md`. **No lo publiques ni lo reportes tú:** divulgación responsable, yo decido.\n\
+         Para que esto iguale o supere a las mejores herramientas, aplica estas técnicas (todas en local y en sandbox, nada contra sistemas reales):\n\
+         - **Fuzzing cuando haya con qué:** si están instalados `cargo-fuzz`/libFuzzer, AFL++, Jazzer (JVM), Atheris (Python), go-fuzz o similares, \
+         escribe targets para las funciones que parsean o validan datos no confiables y corre **campañas cortas y acotadas por tiempo** (p. ej. unos \
+         minutos cada una), con ASAN/UBSAN activados; todo crash, cuelgue o aserción es un hallazgo con su caso reproductor. No instales nada; si no \
+         hay fuzzer, dilo en `COBERTURA.md` como pendiente.\n\
+         - **Sanitizers:** corre los tests del proyecto y de la librería bajo AddressSanitizer/UBSan/MSan/TSan (o `-fsanitize`, `RUSTFLAGS=-Zsanitizer`, \
+         `-race` en Go) cuando el toolchain lo permita; delata use-after-free, overflows y carreras que a ojo no se ven.\n\
+         - **Análisis de parches (n-day → 0-day):** por cada dependencia, compara la versión instalada con la última y con las intermedias; lee los \
+         arreglos de seguridad que hicieron **después** de tu versión (diffs, notas, commits que digan 'security'/'fix'), confirma si tu versión es \
+         vulnerable y, sobre todo, **busca las variantes que no parchearon** del mismo fallo. Es la vía más rentable a un 0-day real.\n\
+         - **Inteligencia en vivo:** consulta OSV (`api.osv.dev`), GitHub Security Advisories y el changelog/issues del proyecto por nombre y versión \
+         exacta (dentro de la vista externa y sus permisos de red); cruza con EPSS si puedes para priorizar.\n\
+         - **Alcanzabilidad real:** por cada vulnerabilidad (conocida o nueva) confirma con el grafo de llamadas que el proyecto **sí ejecuta** el \
+         código vulnerable desde una entrada que controla el atacante. Si es alcanzable, sube la severidad; si no, anótalo como no explotable (no lo \
+         infles). Esto es lo que baja los falsos positivos de los escáneres normales.\n\
+         - **Motores estáticos:** si están `codeql`, `semgrep` o `infer`, úsalos con consultas a medida para el patrón que encontraste y para hallar \
+         variantes en todo el repo; sus salidas son pistas que confirmas leyendo el código.\n\n\
          **5. Escenarios de ataque reales.** Ponte en la piel de cada enemigo y elabora cómo nos atacaría de verdad, con lo que encontraste:\n\
          - **atacante externo anónimo** que solo ve los dominios públicos, la web y la app;\n\
          - **cliente o comercio registrado** que quiere saldo, recargas o comisiones gratis, o ver datos de otros;\n\
@@ -613,6 +630,9 @@ mod tests {
         assert!(p.contains("0-day"));
         assert!(p.contains("prompt injection"));
         assert!(p.contains("request smuggling"));
+        assert!(p.contains("Fuzzing cuando haya"));
+        assert!(p.contains("n-day"));
+        assert!(p.contains("Alcanzabilidad real"));
         assert!(p.contains("COBERTURA.md"));
         assert!(p.contains("OWASP"));
         assert!(p.contains("Solo impacto real"));
