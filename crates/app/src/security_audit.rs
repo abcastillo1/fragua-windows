@@ -360,14 +360,20 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          **4. Variantes y cadenas.** Por cada confirmado, busca el mismo patrón en todo el repo y en el historial de git (análisis de variantes). \
          Después combina hallazgos: enumeración + IDOR, SSRF + metadata, carrera + falta de idempotencia… Una cadena crítica hecha de piezas \
          \"bajas\" es exactamente lo que buscamos.\n\n\
-         **4b. Zero-days en dependencias.** Las librerías por las que pasa dato del atacante en flujos sensibles (auth y JWT, parsers de \
+         **4b. Zero-days (PRIORIDAD MÁXIMA).** Esta fase y la familia «Ataques raros, avanzados y exóticos» son lo más importante de la auditoría: \
+         dedícales **la mayor parte de los subagentes y de las rondas**. Un 0-day real y demostrado vale más que veinte hallazgos de manual. \
+         Busca 0-days en DOS frentes:\n\
+         **(A) El código propio del proyecto** — lo más probable de tener un 0-day es el código que nadie más audita: parsers y serializadores \
+         propios, máquinas de estado de protocolos, criptografía casera, código `unsafe`/FFI/nativo, manejo de formatos binarios, intérpretes o \
+         plantillas propias, y cualquier función que reciba datos no confiables. Ahí concentra el esfuerzo.\n\
+         **(B) Las dependencias** — las librerías por las que pasa dato del atacante en flujos sensibles (auth y JWT, parsers de \
          XML/JSON/YAML/multipart/imágenes/PDF, validadores, ORMs y query builders, plantillas, criptografía, clientes HTTP, SDKs de pagos, \
          middlewares) son código también: lee su fuente en la **versión exacta instalada** (`node_modules`, `vendor`, `site-packages`, \
          `~/.cargo/registry`, lockfiles) y búscales fallas nuevas en la forma en que este proyecto las usa: validaciones que se saltan con \
          entradas raras, confusión de tipos, prototype pollution, desbordamientos, comparaciones no constantes, defaults inseguros. Comprueba \
          en sus advisories, changelog e issues (y en `osv-scanner`/`npm audit` si están) si ya es conocido. Si no lo es, márcalo **posible 0-day \
-         en <librería>@<versión>**, demuéstralo en local con un script mínimo y redacta el reporte para el mantenedor en \
-         `{OUT_DIR}/0day-<librería>.md`. **No lo publiques ni lo reportes tú:** divulgación responsable, yo decido.\n\
+         en <componente>@<versión>**, demuéstralo en local con un script mínimo y redacta el reporte (para el mantenedor si es dependencia, o \
+         interno si es código propio) en `{OUT_DIR}/0day-<nombre>.md`. **No lo publiques ni lo reportes tú:** divulgación responsable, yo decido.\n\
          Para que esto iguale o supere a las mejores herramientas, aplica estas técnicas (todas en local y en sandbox, nada contra sistemas reales):\n\
          - **Fuzzing cuando haya con qué:** si están instalados `cargo-fuzz`/libFuzzer, AFL++, Jazzer (JVM), Atheris (Python), go-fuzz o similares, \
          escribe targets para las funciones que parsean o validan datos no confiables y corre **campañas cortas y acotadas por tiempo** (p. ej. unos \
@@ -384,7 +390,20 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          código vulnerable desde una entrada que controla el atacante. Si es alcanzable, sube la severidad; si no, anótalo como no explotable (no lo \
          infles). Esto es lo que baja los falsos positivos de los escáneres normales.\n\
          - **Motores estáticos:** si están `codeql`, `semgrep` o `infer`, úsalos con consultas a medida para el patrón que encontraste y para hallar \
-         variantes en todo el repo; sus salidas son pistas que confirmas leyendo el código.\n\n\
+         variantes en todo el repo; sus salidas son pistas que confirmas leyendo el código.\n\
+         - **Elegir el blanco:** no fuzees a ciegas. Prioriza las funciones que (1) reciben datos del atacante, (2) hacen parseo, decodificación, \
+         cálculo de tamaños, indexado o manejo de memoria, y (3) tienen poca cobertura de tests. Ahí es donde viven los 0-days.\n\
+         - **Corpus semilla:** alimenta el fuzzer con ejemplos reales (los archivos de prueba del proyecto, payloads válidos, muestras del formato); \
+         un buen corpus encuentra en minutos lo que uno vacío no encuentra en horas. Mide cobertura si la herramienta la da y apunta a lo no cubierto.\n\
+         - **Pruebas diferenciales:** si hay dos implementaciones del mismo formato/protocolo (la propia y una librería, o dos versiones), dales la \
+         misma entrada y busca dónde difieren: esa discrepancia suele ser un bug de parseo explotable.\n\
+         - **Invariantes y property testing:** define lo que SIEMPRE debe cumplirse (round-trip encode/decode, el saldo nunca negativo, longitudes \
+         consistentes) y genera entradas que intenten romperlo.\n\
+         - **Máquinas de estado:** modela los estados de cada protocolo o flujo (handshake, sesión, pago) y prueba transiciones ilegales, mensajes \
+         fuera de orden, repetidos o a destiempo.\n\
+         - **Triar el crash (exploitabilidad):** todo crash clasifícalo: ¿escritura o solo lectura fuera de rango? ¿el atacante controla el offset o \
+         el contenido? ¿lleva a RCE, a fuga de memoria o solo a caída (DoS)? Un overflow de escritura controlado es crítico; una lectura que solo \
+         tumba el proceso es DoS. Di cuál es y por qué.\n\n\
          **5. Escenarios de ataque reales.** Ponte en la piel de cada enemigo y elabora cómo nos atacaría de verdad, con lo que encontraste:\n\
          - **atacante externo anónimo** que solo ve los dominios públicos, la web y la app;\n\
          - **cliente o comercio registrado** que quiere saldo, recargas o comisiones gratis, o ver datos de otros;\n\
@@ -652,6 +671,9 @@ mod tests {
         assert!(p.contains("Fuzzing cuando haya"));
         assert!(p.contains("n-day"));
         assert!(p.contains("Alcanzabilidad real"));
+        assert!(p.contains("PRIORIDAD MÁXIMA"));
+        assert!(p.contains("Triar el crash"));
+        assert!(p.contains("Pruebas diferenciales"));
         assert!(p.contains("COBERTURA.md"));
         assert!(p.contains("OWASP"));
         assert!(p.contains("Solo impacto real"));
