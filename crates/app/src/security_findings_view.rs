@@ -17,7 +17,7 @@ use crate::workspace::Workspace;
 
 /// Which project the page is reading from, resolved once from the active project.
 #[derive(Clone)]
-enum Source {
+pub enum Source {
     Local { cwd: PathBuf },
     /// `server`/`dir` read the remote; opening a file uses `active_remote()` for the mirror root.
     Remote { server: workspace_state::SshServer, dir: String },
@@ -52,8 +52,7 @@ pub struct SecurityFindingsView {
 }
 
 impl SecurityFindingsView {
-    pub fn new(ws: WeakEntity<Workspace>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let source = resolve_source(&ws, cx);
+    pub fn new(ws: WeakEntity<Workspace>, source: Source, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Poll the output folder while the tab is open so it fills in as the audit runs.
         let poll = cx.spawn(async move |this, cx| {
             let mut tick: u32 = 0;
@@ -255,17 +254,16 @@ impl Focusable for SecurityFindingsView {
 }
 
 /// Resolve the active project into a source to read from.
-fn resolve_source(ws: &WeakEntity<Workspace>, cx: &mut Context<SecurityFindingsView>) -> Source {
-    let Some(ws) = ws.upgrade() else { return Source::None };
-    ws.update(cx, |ws, _| {
-        if let Some((_, root)) = ws.active_remote() {
-            Source::Remote { server: root.server, dir: root.path }
-        } else if let Some(cwd) = ws.active_project().and_then(|p| p.default_cwd()) {
-            Source::Local { cwd }
-        } else {
-            Source::None
-        }
-    })
+/// Resolve the active project into a source. Called from the workspace (which already holds its
+/// own borrow), so it takes `&Workspace` directly instead of re-entering its update.
+pub fn resolve_source(ws: &Workspace) -> Source {
+    if let Some((_, root)) = ws.active_remote() {
+        Source::Remote { server: root.server, dir: root.path }
+    } else if let Some(cwd) = ws.active_project().and_then(|p| p.default_cwd()) {
+        Source::Local { cwd }
+    } else {
+        Source::None
+    }
 }
 
 /// Blocking read of the findings JSON and the list of files present in the output folder.

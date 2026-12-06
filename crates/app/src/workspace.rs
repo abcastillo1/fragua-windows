@@ -1009,8 +1009,10 @@ impl Workspace {
     /// The native findings page (D-sec): reads `hallazgos-seguridad/` for the active project.
     pub(crate) fn open_security_findings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = cx.weak_entity();
+        // Resolve the source now, while we hold the borrow: the view must not re-enter us in `new`.
+        let source = crate::security_findings_view::resolve_source(self);
         self.open_page("security-findings", window, cx, move |window, cx| {
-            let view = cx.new(|cx| crate::security_findings_view::SecurityFindingsView::new(ws, window, cx));
+            let view = cx.new(|cx| crate::security_findings_view::SecurityFindingsView::new(ws, source, window, cx));
             let focus = view.read(cx).focus.clone();
             crate::editor_view::Page {
                 key: "security-findings".into(),
