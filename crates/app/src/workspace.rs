@@ -96,6 +96,7 @@ actions!(
         OpenClaude,
         SecurityAudit,
         SecurityAuditChanges,
+        SecurityAuditExternal,
         ShowGit,
         CloseDiff,
         ShowTools,
@@ -5983,6 +5984,7 @@ impl Render for Workspace {
                 this.open_claude(cwd, None, w, cx);
             }))
             .on_action(cx.listener(|this, _: &SecurityAudit, w, cx| this.security_audit(crate::security_audit::Scope::Full, w, cx)))
+            .on_action(cx.listener(|this, _: &SecurityAuditExternal, w, cx| this.security_audit(crate::security_audit::Scope::External, w, cx)))
             .on_action(cx.listener(|this, _: &SecurityAuditChanges, w, cx| this.security_audit(crate::security_audit::Scope::Changes, w, cx)))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
             .on_action(cx.listener(|this, _: &ToggleAutosave, _, cx| {

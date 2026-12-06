@@ -84,6 +84,7 @@ fn builtin_commands() -> Vec<Command> {
         c("Claude: New Claude Session", "⌘⇧C", Box::new(w::OpenClaude)),
         c("Seguridad: Auditoría de seguridad del proyecto", "", Box::new(w::SecurityAudit)),
         c("Seguridad: Auditoría de los cambios recientes", "", Box::new(w::SecurityAuditChanges)),
+        c("Seguridad: Análisis externo pasivo de la web publicada", "", Box::new(w::SecurityAuditExternal)),
         c("Git: Show Git Panel", "⌘⇧G", Box::new(w::ShowGit)),
         c("Git: Close Diff", "", Box::new(w::CloseDiff)),
         c("Code Quality: Lint Project (oxlint)", "⌘⇧L", Box::new(w::LintProject)),

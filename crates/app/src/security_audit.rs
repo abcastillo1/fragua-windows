@@ -26,6 +26,8 @@ pub enum Scope {
     Full,
     /// What changed against the main branch (and what calls it).
     Changes,
+    /// What is published (webs, APIs, subdomains), seen passively from outside and checked against the code.
+    External,
 }
 
 /// Where findings go, relative to the project folder.
@@ -174,6 +176,33 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Passive look at what is published, shared by every scope (the full audit offers it, the
+/// external one is mostly this).
+const EXTERNAL: &str = "## Vista externa (pasiva, solo con autorización)\n\
+     **Antes de tocar la red:** busca en el código y la configuración los dominios, URLs de APIs, buckets y apps publicadas, y pregúntame con \
+     la herramienta de preguntas cuáles son nuestros y autorizo analizar (selección múltiple, con «ninguno» como opción). Sin mi respuesta, \
+     no hagas ninguna petición. Solo esos dominios y sus subdominios; nada de terceros ni proveedores.\n\
+     **Permitido (lo que ve cualquier visitante):** pedir con GET, a ritmo humano (una petición cada uno o dos segundos, sin paralelizar), las \
+     páginas públicas, `robots.txt`, `sitemap.xml`, `/.well-known/`, los JavaScript, CSS y source maps que la propia web carga; leer los headers y \
+     el certificado TLS; consultar DNS (A, CNAME, MX, TXT, SPF/DMARC) y fuentes públicas pasivas como los registros de Certificate Transparency \
+     (`crt.sh`) y el Wayback Machine; si tienes la app móvil o el instalador de escritorio en el repo o en un release, analízalo estático.\n\
+     **Prohibido:** fuerza bruta de rutas o subdominios, fuzzing, escáneres (nmap, nuclei, sqlmap, ZAP activo…), payloads de inyección, login con \
+     credenciales que no sean de prueba mías, POST/PUT/DELETE, subir archivos, cualquier cosa que cambie datos o cargue el servidor. Si algo \
+     solo se confirmaría atacando, no lo hagas: queda como Probable con la prueba que haría falta en un entorno de pruebas.\n\
+     **Qué buscar, siempre cruzándolo con el código:**\n\
+     - JavaScript y source maps publicados: claves y tokens, endpoints internos u ocultos, rutas de admin, flags de debug, lógica de precios o \
+     permisos en el cliente, URLs de staging, comentarios; por cada endpoint encontrado, busca en el código si está protegido.\n\
+     - Lo que se publicó por error: `.git/`, `.env`, respaldos, `phpinfo`, paneles, Swagger/GraphQL con introspección, consolas de debug, listados \
+     de directorio; solo comprobando las rutas que el código o la configuración mencionan, no adivinando.\n\
+     - Subdominios (Certificate Transparency y DNS): entornos de staging o de desarrollo expuestos, versiones viejas de la API, y **toma de \
+     subdominio** (CNAME a un servicio de nube o SaaS que ya no existe).\n\
+     - Correo: SPF/DMARC débiles o ausentes que permiten suplantar el dominio para phishing a clientes o empleados.\n\
+     - Diferencias entre lo publicado y el código: rutas que existen afuera y no en el repo (código viejo desplegado), versiones de \
+     frameworks visibles con CVE explotables en su uso real, configuración de producción distinta a la del repo.\n\
+     - Headers y TLS solo si habilitan un ataque concreto (CORS con credenciales que refleja el origen, cookies de sesión sin `Secure`/`HttpOnly` \
+     en un flujo robable, falta de HSTS en un login).\n\
+     Anota cada petición hecha (URL y hora) en `hallazgos-seguridad/EXTERNO.md` junto con lo encontrado.\n\n";
+
 /// The instructions Claude gets for an audit of `project` (folder `dir`). `project_catalog`:
 /// the contents of the project's `.fragua/auditoria.md`, if any.
 pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> String {
@@ -200,17 +229,26 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          módulos propios que use. Si el repo es grande, divídelo por módulos y cúbrelos todos.\n\n"
     ));
     p.push_str(match scope {
-        Scope::Full => "**Alcance:** todo el repositorio.\n\n",
+        Scope::Full => "**Alcance:** todo el repositorio, y la vista externa pasiva de lo publicado si la autorizo (ver «Vista externa»).\n\n",
         Scope::Changes => {
             "**Alcance:** los cambios respecto a la rama principal (`git merge-base HEAD origin/main` o `main`/`master`; incluye lo no commiteado) \
              y todo lo que llama o es llamado por ese código. Lo que el cambio toca puede romper una protección que estaba en otro lado.\n\n"
         }
+        Scope::External => {
+            "**Alcance:** lo que el proyecto tiene publicado en internet (webs, APIs, subdominios, apps), visto desde afuera de forma **pasiva** \
+             como lo vería un atacante en su reconocimiento, y **cruzado con el código** de este repositorio para confirmar o descartar cada \
+             pista. Empieza por la sección «Vista externa»; después usa las fases para rastrear en el código lo que veas afuera.\n\n"
+        }
     });
+    if scope != Scope::Changes {
+        p.push_str(EXTERNAL);
+    }
     p.push_str(&format!(
         "## Reglas (no negociables)\n\
          1. **Hasta la fase 7 no modifiques el código del proyecto:** solo escribes dentro de `{OUT_DIR}/`. En la fase 7 cambias solo lo que \
          yo apruebe, en una rama nueva, y nunca haces push ni despliegas.\n\
-         2. **Nunca ataques sistemas reales:** nada de peticiones a producción, a proveedores ni a terceros; nada de fuerza bruta ni carga. \
+         2. **Nunca ataques sistemas reales:** nada de peticiones a producción, a proveedores ni a terceros (salvo la vista externa pasiva, \
+         dentro de sus límites y sobre los dominios que yo autorice); nada de fuerza bruta, fuzzing, escaneo de puertos, payloads ni carga. \
          Una prueba dinámica solo contra algo local o un sandbox, y pregúntame antes con la herramienta de preguntas.\n\
          3. No instales nada. Si están instalados, usa `semgrep`, `gitleaks`, `trufflehog`, `osv-scanner`, `trivy`, `pnpm audit`/`npm audit` como apoyo, \
          pero sus resultados son pistas: confírmalas leyendo el código.\n\
@@ -316,6 +354,7 @@ pub fn shown(project: &str, scope: Scope) -> String {
     match scope {
         Scope::Full => format!("🛡 Auditoría de seguridad completa · {project}"),
         Scope::Changes => format!("🛡 Auditoría de seguridad de los cambios recientes · {project}"),
+        Scope::External => format!("🛡 Análisis externo pasivo de lo publicado · {project}"),
     }
 }
 
@@ -341,6 +380,8 @@ mod tests {
         }
         assert!(p.contains("ventas.ts"));
         assert!(prompt("x", Scope::Changes, None).contains("merge-base"));
+        assert!(prompt("x", Scope::External, None).contains("Prohibido"));
+        assert!(p.contains("Vista externa"));
         assert!(!prompt("x", Scope::Full, Some("  ")).contains("Catálogo propio"));
     }
 }
