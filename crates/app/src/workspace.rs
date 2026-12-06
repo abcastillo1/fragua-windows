@@ -987,9 +987,21 @@ impl Workspace {
     fn launch_audit(&mut self, scope: crate::security_audit::Scope, window: &mut Window, cx: &mut Context<Self>) {
         use crate::claude_chat_view::Target;
         let name = self.active_project().map(|p| p.name.clone()).unwrap_or_else(|| "proyecto".into());
+        // The external (active) test must originate from THIS machine, behind the user's VPN:
+        // never from a remote server, or the server's IP gets blocked and the VPN is pointless.
+        // So External always runs locally; code-reading scopes run where the code is.
+        let force_local = scope == crate::security_audit::Scope::External;
         let (target, catalog) = match self.active_remote() {
-            // On the server Claude reads the project's catalog itself (phase 0).
-            Some((_, root)) => (Target::Remote { server: root.server, dir: root.path }, None),
+            Some((mirror, root)) if !force_local => {
+                let _ = mirror;
+                // On the server Claude reads the project's catalog itself (phase 0).
+                (Target::Remote { server: root.server, dir: root.path }, None)
+            }
+            Some((mirror, _)) => {
+                // Remote project, external test: run on the user's machine from the local mirror.
+                let catalog = crate::security_audit::local_catalog(&mirror);
+                (Target::Local { cwd: mirror }, catalog)
+            }
             None => {
                 let cwd = self.active_project().and_then(|p| p.default_cwd()).unwrap_or_else(platform::home_dir);
                 let catalog = crate::security_audit::local_catalog(&cwd);

@@ -228,6 +228,10 @@ const EXTERNAL: &str = "## Prueba externa ofensiva (activa pero segura, solo con
      El objetivo es **probar** que el hueco existe, como un atacante que lanza el exploit, pero **deteniéndote en la prueba mínima**: nunca tomar \
      control, nunca causar daño. Esto es distinto a un escaneo ciego: cada prueba sale de una hipótesis que ya rastreaste en el código, y la \
      lanzas para confirmarla, no para \"ver qué pega\".\n\
+     **Origen del tráfico (clave):** esta prueba corre en MI máquina local, detrás de MI VPN; todas las peticiones salen de mi IP/VPN. \
+     **Jamás** enrutes los ataques a través de un servidor nuestro, del VPS donde vive el código, ni de ningún tercero: eso haría que bloqueen la IP \
+     del servidor y anula la VPN. Si por algún motivo estuvieras ejecutándote dentro de un servidor y no en mi máquina, **no lances ninguna petición \
+     activa**: avísame para correrla en local.\n\
      **Antes de tocar la red:** busca en el código y la configuración los dominios, URLs de APIs, buckets y apps publicadas, y pregúntame con la \
      herramienta de preguntas cuáles son nuestros, cuáles son de **pruebas/staging** (prefiérelos siempre) y cuáles **autorizo probar activamente**, \
      más las **cuentas de prueba** que me pertenecen para usar (selección múltiple, con «ninguno» como opción). Sin mi respuesta, ninguna petición. \
@@ -327,6 +331,10 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          lo que escribe o lo pesado, sobre staging (ver «Prueba externa ofensiva» y sus reglas de combate); nunca fuerza bruta a escala, DoS, \
          ni tomar control, persistir, destruir o tocar datos de clientes reales. Paras en la prueba mínima. \
          Una prueba dinámica solo contra algo local o un sandbox, y pregúntame antes con la herramienta de preguntas.\n\
+         2b. **Dónde corres importa.** Si estás ejecutándote dentro de un servidor nuestro o del VPS donde vive el código (proyecto remoto por SSH), \
+         tu trabajo aquí es SOLO leer y analizar el código: **no lances ninguna petición activa de ataque hacia nuestras webs ni hacia fuera desde el \
+         servidor** (saldría por la IP del servidor y la harían bloquear). Las pruebas activas externas se corren aparte, desde mi máquina local tras \
+         mi VPN. Consultas pasivas inofensivas (OSV, advisories por versión) sí puedes hacerlas.\n\
          3. No instales nada. Si están instalados, usa `semgrep`, `gitleaks`, `trufflehog`, `osv-scanner`, `trivy`, `pnpm audit`/`npm audit` como apoyo, \
          pero sus resultados son pistas: confírmalas leyendo el código.\n\
          4. **No des por confirmado lo que no rastreaste:** cada hallazgo lleva el flujo fuente → sumidero con `archivo:línea` y el porqué de que \
