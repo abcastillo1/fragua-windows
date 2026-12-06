@@ -42,6 +42,7 @@ pub fn tools() -> Vec<Value> {
     });
     let mut shot = target.clone();
     shot["wait_ms"] = json!({"type": "integer", "description": "Extra wait before capturing, after the page finished loading. Default 300."});
+    shot["quality"] = json!({"type": "string", "enum": ["low", "full"], "description": "low (default): grayscale JPEG, long edge 1000 px — enough to read the page and click. full: color PNG, long edge 1600 px; ask for it only when color or fine detail matters (checking a design, colors, tiny text)."});
     let mut eval = target.clone();
     eval["code"] = json!({"type": "string", "description": "JavaScript expression/statements; the value of the last expression is returned (as a string)."});
     vec![
@@ -61,7 +62,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "brave_screenshot",
-            "description": "Screenshot a Brave window (what the user sees: visible viewport plus browser chrome). Selecting a tab makes it the active one first. Returns the image and the saved PNG path.",
+            "description": "Screenshot a Brave window (what the user sees: visible viewport plus browser chrome). Selecting a tab makes it the active one first. By default returns a compressed grayscale image (quality=low); pass quality=full only when color or detail is needed. Returns the image, its size and the saved path.",
             "inputSchema": {"type": "object", "properties": shot},
         }),
         json!({
@@ -275,12 +276,43 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
             "Screenshot failed: macOS needs the Screen Recording permission for Fragua (System Settings › Privacy & Security › Screen & System Audio Recording › enable Fragua, then restart Fragua). ({err})"
         ));
     }
-    // Retina captures are huge; Claude downsizes anyway, so shrink to a long edge of 1600 px.
-    let _ = crate::sys::command("sips").args(["-Z", "1600"]).arg(&path).output();
+    // Por defecto sale en grises, comprimida y chica: basta para leer y ubicar clics, y no se manda la pantalla
+    // completa a color. `quality: "full"` la deja a color (lado largo 1600 px) para revisar diseño o detalle.
+    let full = args.get("quality").and_then(|v| v.as_str()) == Some("full");
+    let (path, mime) = if full {
+        let _ = crate::sys::command("sips").args(["-Z", "1600"]).arg(&path).output();
+        (path, "image/png")
+    } else {
+        let low = path.with_extension("jpg");
+        let out = crate::sys::command("sips")
+            .args(["-m", "/System/Library/ColorSync/Profiles/Generic Gray Gamma 2.2 Profile.icc", "-Z", "1000", "-s", "format", "jpeg", "-s", "formatOptions", "45"])
+            .arg(&path)
+            .arg("--out")
+            .arg(&low)
+            .output();
+        if out.map(|o| o.status.success()).unwrap_or(false) && low.exists() {
+            let _ = std::fs::remove_file(&path);
+            (low, "image/jpeg")
+        } else {
+            // Sin sips no se manda la original a color: falla y deja pedir `full` a propósito.
+            let _ = std::fs::remove_file(&path);
+            return Err("Couldn't compress the screenshot (sips failed). Retry, or pass quality=full if color is really needed.".into());
+        }
+    };
+    let size = crate::sys::command("sips").args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(&path).output().ok().map(|o| {
+        let s = String::from_utf8_lossy(&o.stdout).to_string();
+        let n = |k: &str| s.lines().find_map(|l| l.trim().strip_prefix(k).map(|v| v.trim().to_string())).unwrap_or_default();
+        format!("{}×{}", n("pixelWidth:"), n("pixelHeight:"))
+    });
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     Ok(vec![
-        text(format!("Brave window {window}: {title} — {url}\nSaved: {}", path.display())),
-        json!({"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": "image/png"}),
+        text(format!(
+            "Brave window {window}: {title} — {url}\nImage: {} {}\nSaved: {}",
+            if full { "full color" } else { "low (grayscale, compressed)" },
+            size.unwrap_or_default(),
+            path.display()
+        )),
+        json!({"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mimeType": mime}),
     ])
 }
 
