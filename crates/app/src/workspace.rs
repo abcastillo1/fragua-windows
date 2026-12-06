@@ -965,7 +965,7 @@ impl Workspace {
             crate::editor_view::Page {
                 key: "security-findings".into(),
                 title: "Seguridad".into(),
-                icon: "icons/badge-secure.svg",
+                icon: "icons/shield.svg",
                 color: theme::ACCENT,
                 view: view.into(),
                 focus: Some(focus),
@@ -3899,7 +3899,7 @@ impl Workspace {
                 .text_size(px(13.))
                 .text_color(theme::rgb(theme::TEXT))
                 .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)))
-                .child(gpui::svg().path("icons/badge-secure.svg").size(px(14.)).flex_none().text_color(theme::rgb(theme::ACCENT)))
+                .child(gpui::svg().path("icons/shield.svg").size(px(14.)).flex_none().text_color(theme::rgb(theme::ACCENT)))
                 .child(div().flex_1().child("Auditoría de seguridad"))
                 .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                     this.project_menu = None;
@@ -5273,7 +5273,7 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                icon_button("security-findings", "icons/badge-secure.svg")
+                                icon_button("security-findings", "icons/shield.svg")
                                     .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Auditoría de seguridad")).into())
                                     .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_security_findings(w, cx))),
                             )

@@ -253,7 +253,7 @@ impl Render for SecurityFindingsView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(gpui::svg().path("icons/badge-secure.svg").size(px(16.)).text_color(theme::rgb(theme::ACCENT)))
+                    .child(gpui::svg().path("icons/shield.svg").size(px(16.)).text_color(theme::rgb(theme::ACCENT)))
                     .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::rgb(theme::TEXT)).child("Auditoría de seguridad"))
                     .child(div().flex_1())
                     .child(tool_button("sec-run", "Auditar todo", true).on_click(cx.listener(|this, _, w, cx| this.run(Scope::Full, w, cx))))
