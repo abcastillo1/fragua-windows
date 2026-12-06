@@ -1171,7 +1171,7 @@ impl Workspace {
             env.extend(p.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         if let Some(server) = self.pending_ssh.take() {
-            crate::remote_project::set_askpass_env(&server, &mut env);
+            crate::remote_project::set_askpass_env(&server, true, &mut env);
         }
         // Windows: PowerShell with Fragua's prompt integration (block markers, cwd).
         let program = program.or_else(|| cfg!(windows).then(crate::shell_integration::windows_shell));
@@ -5811,7 +5811,10 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waiting = self.terminals.values().flat_map(|t| t.tabs.iter()).filter(|t| t.read(cx).attention.is_some()).count();
         crate::claude_bridge::set_dock_count(cx.entity_id().as_u64(), waiting);
-        if let Some(server) = self.remote_password_for.take() {
+        // Kept until no other box is open (else the request would be lost and its ssh wait).
+        if self.remote_picker.is_none()
+            && let Some(server) = self.remote_password_for.take()
+        {
             self.ask_remote_password(server, window, cx);
         }
         if let Some((jid, name)) = self.pending_chat.take() {

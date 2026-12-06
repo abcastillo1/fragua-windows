@@ -109,6 +109,13 @@ pub fn remember_password(server: &SshServer, password: String) {
     }
 }
 
+/// Drop `rejected` if it is still the saved password.
+fn forget_password_if(server: &SshServer, rejected: &str) {
+    if cached_password(server).as_deref() == Some(rejected) {
+        forget_password(server);
+    }
+}
+
 /// Drop a password the server rejected.
 fn forget_password(server: &SshServer) {
     let k = key(server);
@@ -148,15 +155,19 @@ pub fn password_requests() -> Option<futures::channel::mpsc::UnboundedReceiver<S
 }
 
 /// How a new `ssh` process to `server` logs in (terminals, the Claude chat): a password prompt
-/// is answered with the session's password, or, when there is none yet (or it was wrong),
-/// by asking the user in Fragua's password box and waiting; keys and the agent work as usual.
-pub fn auth_for(server: &SshServer) -> Auth {
+/// is answered with the saved password, or, when there is none yet (or it was wrong) and
+/// `interactive`, by asking the user in Fragua's password box and waiting. Not interactive
+/// (automatic reconnects): only the saved password, so a cancelled box doesn't come back on
+/// every retry. Keys and the agent work as usual.
+pub fn auth_for(server: &SshServer, interactive: bool) -> Auth {
     // macOS: ControlMaster reuses the logged-in connection; nothing to answer.
     if !cfg!(windows) {
         return Auth::Batch;
     }
     let server = server.clone();
-    let asked = std::sync::atomic::AtomicU32::new(0);
+    // The answer this ssh got last: forgotten only if the server rejects that same value
+    // (another ssh may have saved a newer, right one meanwhile).
+    let given: Mutex<Option<String>> = Mutex::new(None);
     let provider: ssh_remote::askpass::Provider = Arc::new(move |prompt: &str| {
         let p = prompt.to_lowercase();
         // Only passwords: key passphrases, host key questions… get no answer.
@@ -164,33 +175,36 @@ pub fn auth_for(server: &SshServer) -> Auth {
             return None;
         }
         let start = std::time::Instant::now();
-        let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n == 0
-            && let Some(pw) = cached_password(&server)
-        {
-            return Some(pw);
+        let mut given = given.lock().ok()?;
+        let retry = given.is_some();
+        if let Some(rejected) = given.take() {
+            // Asked again: what we answered was wrong.
+            forget_password_if(&server, &rejected);
         }
-        if n > 0 {
-            // Asked again: the password given was wrong.
-            forget_password(&server);
+        let answer = |pw: String, given: &mut Option<String>| {
+            *given = Some(pw.clone());
+            Some(pw)
+        };
+        if let Some(pw) = cached_password(&server) {
+            return answer(pw, &mut given);
         }
-        if n >= 3 {
+        if !interactive {
             return None;
         }
         // Cancelled a moment ago: don't open the box again for every waiting ssh.
-        let recently_declined = |since: std::time::Instant| DECLINED.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key(&server)).copied())).is_some_and(|t| t >= since);
-        if recently_declined(start.checked_sub(std::time::Duration::from_secs(60)).unwrap_or(start)) {
+        let declined_since = |since: std::time::Instant| DECLINED.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key(&server)).copied())).is_some_and(|t| t >= since);
+        if !retry && declined_since(start.checked_sub(std::time::Duration::from_secs(60)).unwrap_or(start)) {
             return None;
         }
         with_requests(|r| r.0.unbounded_send(server.clone()));
         while start.elapsed() < ssh_remote::askpass::PROVIDER_LIFETIME {
             if let Some(pw) = cached_password(&server) {
-                return Some(pw);
+                return answer(pw, &mut given);
             }
-            if recently_declined(start) {
+            if declined_since(start) {
                 return None;
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
         None
     });
@@ -199,11 +213,12 @@ pub fn auth_for(server: &SshServer) -> Auth {
 
 /// Set `env` (a terminal's) so its `ssh` to `server` logs in with the session's password, if
 /// there is one; clears a previous, already used askpass token either way.
-pub fn set_askpass_env(server: &SshServer, env: &mut HashMap<String, String>) {
+/// `interactive`: see [`auth_for`].
+pub fn set_askpass_env(server: &SshServer, interactive: bool, env: &mut HashMap<String, String>) {
     for k in Auth::ENV_KEYS {
         env.remove(k);
     }
-    env.extend(auth_for(server).env_vars());
+    env.extend(auth_for(server, interactive).env_vars());
 }
 
 /// Connection for a remote project's operation, as an error message when it can't (the user

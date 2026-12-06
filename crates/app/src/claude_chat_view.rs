@@ -334,7 +334,7 @@ impl ClaudeChat {
                 let inner = format!("{cd}exec claude {}", args.join(" "));
                 // Windows has no shared connection: log in with the session's password (if the
                 // server wanted one) instead of BatchMode, which failed at once.
-                let auth = crate::remote_project::auth_for(server);
+                let auth = crate::remote_project::auth_for(server, true);
                 let mut cmd = platform::command("ssh");
                 cmd.args(ssh_remote::base_options(server, auth.is_batch()))
                     .args(["-p".to_string(), server.port_or_default().to_string(), server.destination()])

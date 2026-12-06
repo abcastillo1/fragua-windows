@@ -98,6 +98,15 @@ fn answer(stream: TcpStream, token: &str, secret: &str) -> bool {
     if reader.read_line(&mut line).is_err() || line.trim_end() != token {
         return false;
     }
+    // Only a password prompt gets the password (not a key's passphrase or a host key
+    // question). An old helper sends no prompt line: answer it as before.
+    let mut prompt = String::new();
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = reader.read_line(&mut prompt);
+    let p = prompt.to_lowercase();
+    if !p.trim().is_empty() && !(p.contains("password") || p.contains("contraseña")) {
+        return false;
+    }
     let mut w = &stream;
     w.write_all(secret.as_bytes()).and_then(|_| w.write_all(b"\n")).is_ok()
 }

@@ -53,8 +53,12 @@ pub struct RemotePicker {
     hosts: Vec<(SshServer, String)>,
     selected: usize,
     error: Option<String>,
-    /// Only log in again (a restored remote project): no folder browsing afterwards.
+    /// Only log in again (a restored remote project, an ssh waiting for the password): no
+    /// folder browsing afterwards.
     reconnect: bool,
+    /// [`reconnect`](Self::reconnect) succeeded (else closing the box tells waiting ssh
+    /// processes to give up).
+    connected: bool,
     _task: Option<Task<()>>,
     _sub: Subscription,
 }
@@ -83,7 +87,7 @@ impl RemotePicker {
                 hosts.push((s, detail));
             }
         }
-        Self { input, stage: Stage::Hosts, hosts, selected: 0, error: None, reconnect: false, _task: None, _sub: sub }
+        Self { input, stage: Stage::Hosts, hosts, selected: 0, error: None, reconnect: false, connected: false, _task: None, _sub: sub }
     }
 
     /// Ask for `server`'s password and connect (a remote project restored at startup whose
@@ -101,14 +105,16 @@ impl RemotePicker {
     }
 
     fn host_items(&self, cx: &App) -> Vec<HostItem> {
-        let q = self.query(cx).to_lowercase();
+        let raw = self.query(cx);
+        let q = raw.to_lowercase();
         let mut v: Vec<HostItem> = self
             .hosts
             .iter()
             .filter(|(s, d)| q.is_empty() || s.name.to_lowercase().contains(&q) || d.to_lowercase().contains(&q))
             .map(|(s, d)| HostItem::Server { server: s.clone(), detail: d.clone() })
             .collect();
-        if let Some(typed) = ssh_remote::ssh_config::parse_destination(&q).filter(|t| !self.hosts.iter().any(|(s, _)| s.name.eq_ignore_ascii_case(&t.name)))
+        // The typed destination as written: user names are case-sensitive.
+        if let Some(typed) = ssh_remote::ssh_config::parse_destination(raw.trim()).filter(|t| !self.hosts.iter().any(|(s, _)| s.name.eq_ignore_ascii_case(&t.name)))
             && q.contains('@')
         {
             v.insert(0, HostItem::Server { detail: format!("puerto {}", typed.port_or_default()), server: typed });
@@ -208,6 +214,7 @@ impl RemotePicker {
         self.error = None;
         self.set_input("", "", false, cx);
         let s = server.clone();
+        let sent = password.is_some();
         self._task = Some(cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -218,14 +225,23 @@ impl RemotePicker {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match res {
-                Ok(_) if this.reconnect => cx.emit(RemotePickerEvent::Connected),
+                Ok(_) if this.reconnect => {
+                    this.connected = true;
+                    cx.emit(RemotePickerEvent::Connected);
+                }
                 Ok((conn, start)) => {
                     this.stage = Stage::Folder { server, conn, dir: String::new(), entries: Vec::new(), loading: true, error: None };
                     this.load(start, cx);
                 }
                 Err(ConnectError::NeedsPassword(msg)) => {
-                    let wrong = matches!(this.stage, Stage::Connecting(_)) && msg.contains("Permission denied");
-                    this.stage = Stage::Password { server, error: wrong.then(|| "El servidor rechazó la conexión sin contraseña.".to_string()) };
+                    let wrong = sent && msg.contains("Permission denied");
+                    this.stage = Stage::Password { server, error: wrong.then(|| "Contraseña incorrecta.".to_string()) };
+                    this.set_input("", "Contraseña", true, cx);
+                    cx.notify();
+                }
+                // Only logging in again: stay on the password box with the reason.
+                Err(ConnectError::Other(msg)) if this.reconnect => {
+                    this.stage = Stage::Password { server, error: Some(format!("No se pudo conectar: {msg}")) };
                     this.set_input("", "Contraseña", true, cx);
                     cx.notify();
                 }
@@ -341,7 +357,7 @@ impl Render for RemotePicker {
             }
             Stage::Connecting(_) => list = list.child(note("Abriendo conexión SSH…", theme::TEXT_MUTED)),
             Stage::Password { error, .. } => {
-                list = list.child(note("Escribe la contraseña y pulsa Enter. Fragua no la guarda.", theme::TEXT_MUTED));
+                list = list.child(note(if cfg!(windows) { "Escribe la contraseña y pulsa Enter. Se guarda cifrada en el Administrador de credenciales de Windows." } else { "Escribe la contraseña y pulsa Enter. Fragua no la guarda." }, theme::TEXT_MUTED));
                 if let Some(e) = error {
                     list = list.child(note(e.clone(), theme::TEXT_FAINT));
                 }
@@ -391,7 +407,7 @@ impl Render for RemotePicker {
                     .text_size(px(12.))
                     .text_color(theme::rgb(theme::TEXT_MUTED))
                     .child(title)
-                    .when(!matches!(self.stage, Stage::Hosts), |d| {
+                    .when(!matches!(self.stage, Stage::Hosts) && !self.reconnect, |d| {
                         d.child(div().id("remote-back").cursor_pointer().text_color(theme::rgb(theme::TEXT_FAINT)).hover(|s| s.text_color(theme::rgb(theme::TEXT))).child("← Hosts").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))))
                     }),
             )
@@ -441,5 +457,18 @@ impl Render for RemotePicker {
             .when_some(self.error.clone(), |d, e| d.child(note(e, 0xe06c75)))
             .child(list)
             .when(in_folder, |d| d.child(note("Enter entra a la carpeta · Shift+Enter o Aceptar la abre", theme::TEXT_FAINT)))
+    }
+}
+
+impl Drop for RemotePicker {
+    fn drop(&mut self) {
+        // Closed without logging in (Escape, a click outside, the shortcut): ssh processes
+        // waiting for this password stop waiting.
+        if self.reconnect
+            && !self.connected
+            && let Stage::Password { server, .. } | Stage::Connecting(server) = &self.stage
+        {
+            crate::remote_project::declined(server);
+        }
     }
 }
