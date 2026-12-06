@@ -19,6 +19,8 @@
 
 use std::path::Path;
 
+use serde::Deserialize;
+
 /// What to audit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scope {
@@ -176,6 +178,25 @@ pub const FAMILIES: &[(&str, &str)] = &[
          - Credenciales de las conexiones: llaves SSH, tokens de nube, de GitHub, de bases, de proveedores guardados en el workspace o en el home; qué alcanzaría quien obtenga cada uno (movimiento lateral entre servidores y proyectos).",
     ),
     (
+        "Ataques raros, avanzados y exóticos (el techo, no el piso)",
+        "Los estándares son el mínimo. Aquí está lo que casi nadie revisa y lo que más duele. Busca activamente estas clases donde el stack las permita:\n\
+         - **HTTP request smuggling / desync** (CL.TE, TE.CL, CL.CL, TE.TE) entre proxy/CDN/balanceador y backend; envenenamiento de cola de peticiones, saltarse el WAF o el auth del proxy.\n\
+         - **Web cache poisoning y cache deception**: headers no clave que envenenan la caché, servir contenido privado desde una URL que la caché guarda como pública.\n\
+         - **Parser differentials / confusión de parseo**: dos componentes interpretan distinto el mismo JSON/XML/URL/multipart/content-type (clave duplicada, charset, comentarios), y la validación mira uno pero actúa el otro.\n\
+         - **Unicode y normalización**: normalización NFC/NFKC que colapsa caracteres distintos en el mismo (homoglifos en usuarios/dominios/rutas), case-folding del turco, truncado que parte un multibyte, bytes de ancho cero, bidi/RTL override en nombres y en código (trojan source), punycode.\n\
+         - **Deserialización con cadenas de gadgets** (Java/.NET/PHP/Python pickle/Ruby/Node), prototype pollution que escala a RCE o a saltar auth por un gadget, YAML/Marshal inseguro.\n\
+         - **Criptografía rota en detalle**: padding oracle, bit-flipping sobre CBC, nonce repetido en GCM/CTR, hash length-extension, firmas que no cubren todo el mensaje, confusión de algoritmo en JWT (RS256→HS256 con la pública como secreto, `jku`/`jwk`/`kid` inyectables, `kid` con path traversal o SQLi), comparación de MAC no constante.\n\
+         - **OAuth/OIDC/SAML/SSO**: redirect_uri laxo, robo de `code`, falta de `state` (CSRF de login), confusión de `aud`/`iss`, XML signature wrapping en SAML, IdP-mixup, `nonce` ausente.\n\
+         - **Condiciones de carrera finas**: ventana single-packet / last-byte sync para forzar simultaneidad, TOCTOU en sistema de archivos (symlink, `/proc`), doble gasto por reintento, límite que se pasa en paralelo.\n\
+         - **Canales laterales y de tiempo**: comparación de secretos dependiente de datos, tamaño/tiempo de respuesta que filtra existencia o contenido, oráculos por mensajes de error, compresión + secreto (BREACH/CRIME) en respuestas.\n\
+         - **Inyecciones de segundo orden y en sitios olvidados**: payload que se guarda y detona después, log injection que escala, CSV/formula injection en exportaciones, inyección en plantillas de correo, SSTI, XSLT, LDAP, inyección en encabezados y en el propio motor de búsqueda/ORM.\n\
+         - **SSRF avanzada**: DNS rebinding, redirecciones, `gopher://`/`dict://`/`file://`, IPv6 y notaciones raras de IP, saltos a metadata de nube (IMDSv1), a sockets internos.\n\
+         - **Cadena de suministro profunda**: dependency confusion (paquete interno publicado afuera), typosquatting, lockfile envenenado, scripts de postinstall, `pull_request_target` en CI con checkout del PR, cache de CI envenenada, firma de artefactos ausente.\n\
+         - **Específicos del stack si aplican**: GraphQL (introspección, batching/aliasing para DoS o fuerza bruta, inyección por campos), gRPC/protobuf, WebSocket sin auth por mensaje, Web3/contratos (reentrancia, oráculos, overflow), colas (mensajes falsificables), serverless (event injection, permisos de la función).\n\
+         - **Antipatrones de IA/agente**: inyección de prompt indirecta que llega a herramientas peligrosas, exfiltración por el canal de salida, confused deputy del agente con credenciales amplias.\n\
+         Si el proyecto usa algo que no está aquí, investiga sus ataques conocidos específicos. Un hallazgo exótico pero real y demostrado vale oro.",
+    ),
+    (
         "Memoria y código nativo",
         "C, C++, Rust con `unsafe`, FFI, Go con cgo, parsers propios. Donde entra dato no confiable (red, archivos, IPC, terminal, portapapeles):\n\
          - desbordamientos de buffer, enteros que se desbordan antes de reservar o indexar, use-after-free, doble liberación, lecturas fuera de rango;\n\
@@ -205,6 +226,12 @@ const EXTERNAL: &str = "## Prueba externa ofensiva (activa pero segura, solo con
      Una prueba de inyección usa un payload inocuo que demuestra la ejecución sin dañar (`SLEEP` corto, un `id`, un marcador, una colisión de \
      tiempo controlada), no `DROP TABLE` ni `rm`.\n\
      - **Despacio y una a la vez:** peticiones secuenciales a ritmo humano (una cada uno o dos segundos), nunca en paralelo contra producción.\n\
+     - **Alertas (no evadir, avisar):** muchas de estas pruebas pueden disparar alarmas en el objetivo (WAF, IDS, logs, detección de fraude del \
+     proveedor de pagos, alertas de login fallido o de rate-limit). Eso es normal y hasta útil: confirma que la detección funciona. **No ocultes \
+     ni evadas la detección** (eso es de atacante real); al revés: antes de la tanda activa dime qué pruebas podrían levantar alarma para que yo \
+     coordine con quien vigila o ponga la IP de prueba en lista blanca, prefiere staging para lo ruidoso, y anota en `EXTERNO.md` qué prueba \
+     habría disparado qué alerta y **si el sistema realmente la registró o la bloqueó** (un ataque que no deja rastro ni alerta es, en sí, un \
+     hallazgo: falta de detección).\n\
      - **Para y pregúntame** antes de cualquier cosa escrita (POST/PUT/DELETE) sobre producción, antes de un payload que pudiera cambiar estado, y \
      ante cualquier duda de si algo es destructivo o irreversible. Si un hueco solo se probaría cruzando una de estas líneas, no lo cruces: \
      déjalo **Confirmado** por código con el exploit exacto escrito, listo para lanzar en staging.\n\
@@ -376,7 +403,24 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          - Actualiza el hallazgo (estado **Saneado**, el commit y cómo se verificó) en su archivo, en `hallazgos.json` y en `INDICE.md`.\n\
          - Si un arreglo necesita algo fuera del código (rotar una clave, config de producción, cambio con el proveedor), no lo inventes: \
          déjalo escrito como pendiente con los pasos exactos.\n\n\
-         ## Familias de ataque\n\n"
+         ## Cobertura total (no dejar ningún tipo de ataque sin revisar)\n\
+         Las familias de abajo son tu guía, pero la meta es **no dejar ángulo sin cubrir**. Cruza tu trabajo con los catálogos reconocidos que \
+         apliquen al tipo de proyecto y asegúrate de que cada categoría quedó revisada (o descartada con razón):\n\
+         - **OWASP Top 10** web (control de acceso roto, fallas criptográficas, inyección, diseño inseguro, mala configuración, componentes \
+         vulnerables, fallas de identificación/autenticación, integridad de datos y software, fallas de logging/monitoreo, SSRF).\n\
+         - **OWASP API Security Top 10** (BOLA/IDOR, autenticación rota, BOPLA/property level, consumo de recursos sin límite, BFLA, acceso \
+         sin restricción a flujos sensibles del negocio, SSRF, mala configuración, inventario de APIs, consumo inseguro de APIs de terceros).\n\
+         - **OWASP Mobile Top 10** y **MASVS** para apps móviles; **OWASP LLM Top 10** para agentes y funciones con IA (inyección de prompt, \
+         fuga de datos, envenenamiento, consumo, exceso de autonomía).\n\
+         - **CWE Top 25** y **SANS** como lista de clases de fallo; **MITRE ATT&CK** para pensar movimiento lateral, persistencia y exfiltración.\n\
+         - Para nube e infraestructura, las malas configuraciones típicas (buckets, IAM amplio, metadata, secretos, contenedores como root).\n\
+         **Pero los estándares son el piso, no el techo:** la familia «Ataques raros, avanzados y exóticos» es obligatoria. Lo que casi nadie \
+         revisa (request smuggling, parser differentials, trucos de Unicode, cadenas de gadgets, oráculos criptográficos, carreras finas, canales \
+         laterales) es justo lo que un escáner jamás encuentra y lo que más daño hace. Préstale atención especial.\n\
+         Escribe `{OUT_DIR}/COBERTURA.md`: una tabla con cada categoría de estos catálogos que aplique, marcada **Revisado / No aplica (por qué) / \
+         Pendiente**, y para las revisadas el resultado (limpio o el ID del hallazgo). Esa tabla es la prueba de que la auditoría fue exhaustiva.\n\n\
+         ## Familias de ataque (mapa de tipos de ataque)\n\
+         Cada hallazgo lleva su `familia` (una de estas) para poder mapear qué tipos de ataque tocan al proyecto.\n\n"
     ));
     for (name, playbook) in FAMILIES {
         p.push_str(&format!("### {name}\n{playbook}\n\n"));
@@ -394,6 +438,151 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
 /// The project's own catalog from a local folder (remote projects read it on the server).
 pub fn local_catalog(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(PROJECT_CATALOG)).ok()
+}
+
+/// One finding as written to `hallazgos.json`. Every field is optional so a half-written or
+/// slightly different file still parses (the audit may be mid-run).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Finding {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub proyecto: String,
+    #[serde(default, alias = "título")]
+    pub titulo: String,
+    #[serde(default)]
+    pub severidad: String,
+    #[serde(default)]
+    pub estado: String,
+    #[serde(default)]
+    pub demostracion: String,
+    #[serde(default)]
+    pub archivo: String,
+    #[serde(default, deserialize_with = "flexible_line")]
+    pub linea: Option<u32>,
+    #[serde(default)]
+    pub familia: String,
+    #[serde(default)]
+    pub resumen: String,
+}
+
+/// `linea` may be a number, a string, or absent.
+fn flexible_line<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    use serde::Deserialize as _;
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_u64().map(|v| v as u32),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
+}
+
+impl Finding {
+    /// Rank for sorting: 0 = most severe. Unknown severities sort last.
+    pub fn severity_rank(&self) -> u8 {
+        match severity_key(&self.severidad).as_str() {
+            "critica" => 0,
+            "alta" => 1,
+            "media" => 2,
+            "baja" => 3,
+            "info" | "informativa" => 4,
+            _ => 5,
+        }
+    }
+
+    /// Rank for the status: Demostrado first, then Confirmado, Probable, Saneado, rest.
+    pub fn status_rank(&self) -> u8 {
+        let s = severity_key(&self.estado);
+        if s.starts_with("demostr") {
+            0
+        } else if s.starts_with("confirm") {
+            1
+        } else if s.starts_with("probable") {
+            2
+        } else if s.starts_with("sanead") {
+            4
+        } else {
+            3
+        }
+    }
+
+    /// `archivo:línea` as a project-relative location, or just the file, or empty.
+    pub fn location(&self) -> String {
+        match (self.archivo.trim(), self.linea) {
+            ("", _) => String::new(),
+            (f, Some(n)) => format!("{f}:{n}"),
+            (f, None) => f.to_string(),
+        }
+    }
+}
+
+/// Lowercased, accent-stripped first word, for matching severities and statuses regardless of
+/// how Claude spelled them ("Crítica", "critical", "ALTA", "Confirmado (code)").
+fn severity_key(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            c => c.to_ascii_lowercase(),
+        })
+        .take_while(|c| c.is_alphabetic())
+        .collect()
+}
+
+/// Parse a `hallazgos.json` body. Accepts a bare array or an object with a `hallazgos`/`findings`
+/// field. Unknown or broken entries are skipped; findings come back sorted by severity then status.
+pub fn parse_findings(json: &str) -> Vec<Finding> {
+    let value: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let array = match value {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(mut o) => o
+            .remove("hallazgos")
+            .or_else(|| o.remove("findings"))
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<Finding> = array
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .filter(|f: &Finding| !f.titulo.trim().is_empty() || !f.id.trim().is_empty())
+        .collect();
+    out.sort_by_key(|f| (f.severity_rank(), f.status_rank()));
+    out
+}
+
+/// A phase of the audit and the artifact file that shows it has started/finished, so the live
+/// panel can show progress by which files exist in `hallazgos-seguridad/`.
+pub const PHASES: &[(&str, &str)] = &[
+    ("Mapa de ataque", "MAPA.md"),
+    ("Prueba externa", "EXTERNO.md"),
+    ("Escenarios de ataque", "ESCENARIOS.md"),
+    ("Cobertura", "COBERTURA.md"),
+    ("Hallazgos", "hallazgos.json"),
+    ("Índice", "INDICE.md"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhaseState {
+    Pending,
+    Done,
+}
+
+/// For each phase, whether its artifact exists among `present` (file names in the output folder).
+pub fn phase_states(present: &[String]) -> Vec<(&'static str, PhaseState)> {
+    PHASES
+        .iter()
+        .map(|(name, file)| {
+            let done = present.iter().any(|p| p.eq_ignore_ascii_case(file));
+            (*name, if done { PhaseState::Done } else { PhaseState::Pending })
+        })
+        .collect()
 }
 
 /// Shown in the chat instead of the whole prompt.
@@ -423,6 +612,9 @@ mod tests {
         assert!(p.contains("Cero falsos positivos"));
         assert!(p.contains("0-day"));
         assert!(p.contains("prompt injection"));
+        assert!(p.contains("request smuggling"));
+        assert!(p.contains("COBERTURA.md"));
+        assert!(p.contains("OWASP"));
         assert!(p.contains("Solo impacto real"));
         assert!(p.contains("Verificación adversaria"));
         assert!(p.starts_with("ultrathink"));
@@ -437,5 +629,34 @@ mod tests {
         assert!(p.contains("Prueba externa ofensiva"));
         assert!(p.contains("No tomar control"));
         assert!(!prompt("x", Scope::Full, Some("  ")).contains("Catálogo propio"));
+    }
+
+    #[test]
+    fn parses_findings_tolerantly_and_sorts() {
+        let json = r#"[
+            {"id":"SEC-02","titulo":"IDOR en pedidos","severidad":"Alta","estado":"Confirmado","archivo":"api/pedidos.ts","linea":"42","familia":"Autorización"},
+            {"id":"SEC-01","título":"Saldo gastable dos veces","severidad":"Crítica","estado":"Demostrado","archivo":"ventas.ts","linea":10},
+            {"basura":true},
+            {"id":"SEC-03","titulo":"SPF débil","severidad":"Media","estado":"Probable"}
+        ]"#;
+        let f = parse_findings(json);
+        assert_eq!(f.len(), 3, "junk entry dropped");
+        assert_eq!(f[0].id, "SEC-01", "crítica demostrada va primero");
+        assert_eq!(f[0].location(), "ventas.ts:10");
+        assert_eq!(f[1].location(), "api/pedidos.ts:42", "string line parsed");
+        assert_eq!(f[2].id, "SEC-03");
+        let wrapped = parse_findings(r#"{"hallazgos":[{"id":"X","titulo":"t","severidad":"baja","archivo":"a.rs"}]}"#);
+        assert_eq!(wrapped.len(), 1);
+        assert_eq!(wrapped[0].location(), "a.rs");
+        assert!(parse_findings("no json").is_empty());
+    }
+
+    #[test]
+    fn phases_reflect_present_files() {
+        let states = phase_states(&["MAPA.md".into(), "hallazgos.json".into()]);
+        let get = |name: &str| states.iter().find(|(n, _)| *n == name).unwrap().1;
+        assert_eq!(get("Mapa de ataque"), PhaseState::Done);
+        assert_eq!(get("Prueba externa"), PhaseState::Pending);
+        assert_eq!(get("Hallazgos"), PhaseState::Done);
     }
 }

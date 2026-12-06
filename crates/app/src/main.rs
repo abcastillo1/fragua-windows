@@ -20,6 +20,7 @@ mod claude_account;
 mod claude_chat_md;
 mod scroll_bar;
 mod security_audit;
+mod security_findings_view;
 mod selectable_text;
 mod claude_chat_view;
 mod claude_board;

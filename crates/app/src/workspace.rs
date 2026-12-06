@@ -97,6 +97,7 @@ actions!(
         SecurityAudit,
         SecurityAuditChanges,
         SecurityAuditExternal,
+        SecurityFindings,
         ShowGit,
         CloseDiff,
         ShowTools,
@@ -952,6 +953,42 @@ impl Workspace {
                 c.use_model(crate::security_audit::MODEL);
                 c.send_prompt(&prompt, &shown, cx)
             });
+        }
+    }
+
+    /// The native findings page (D-sec): reads `hallazgos-seguridad/` for the active project.
+    pub(crate) fn open_security_findings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = cx.weak_entity();
+        self.open_page("security-findings", window, cx, move |window, cx| {
+            let view = cx.new(|cx| crate::security_findings_view::SecurityFindingsView::new(ws, window, cx));
+            let focus = view.read(cx).focus.clone();
+            crate::editor_view::Page {
+                key: "security-findings".into(),
+                title: "Seguridad".into(),
+                icon: "icons/badge-secure.svg",
+                color: theme::ACCENT,
+                view: view.into(),
+                focus: Some(focus),
+            }
+        });
+    }
+
+    /// Open a project file (path relative to the project folder, or absolute) at `line`, for a
+    /// local or remote project. Used by the findings page.
+    pub(crate) fn open_project_file(&mut self, rel: &str, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let p = Path::new(rel);
+        let path = if p.is_absolute() {
+            p.to_path_buf()
+        } else if let Some((mirror, _)) = self.active_remote() {
+            mirror.join(rel)
+        } else if let Some(cwd) = self.active_project().and_then(|p| p.default_cwd()) {
+            cwd.join(rel)
+        } else {
+            p.to_path_buf()
+        };
+        self.open_file(&path, true, window, cx);
+        if let (Some(l), Some(e)) = (line, self.active_editor().cloned()) {
+            e.update(cx, |e, cx| e.go_to((l.saturating_sub(1)) as usize, 0, cx));
         }
     }
 
@@ -3851,6 +3888,26 @@ impl Workspace {
         }
         list = list.child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(theme::BORDER))).child(
             div()
+                .id("project-menu-security")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(theme::rgb(theme::TEXT))
+                .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)))
+                .child(gpui::svg().path("icons/badge-secure.svg").size(px(14.)).flex_none().text_color(theme::rgb(theme::ACCENT)))
+                .child(div().flex_1().child("Auditoría de seguridad"))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.project_menu = None;
+                    this.open_security_findings(w, cx);
+                    cx.notify();
+                })),
+        ).child(
+            div()
                 .id("project-menu-new-window")
                 .flex()
                 .items_center()
@@ -5216,6 +5273,11 @@ impl Workspace {
                                     })),
                             )
                             .child(
+                                icon_button("security-findings", "icons/badge-secure.svg")
+                                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Auditoría de seguridad")).into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.open_security_findings(w, cx))),
+                            )
+                            .child(
                                 icon_button("connect-remote", "icons/remote.svg")
                                     .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Conectar a host SSH…")).into())
                                     .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.connect_remote(&ConnectRemote, w, cx))),
@@ -5985,6 +6047,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &SecurityAudit, w, cx| this.security_audit(crate::security_audit::Scope::Full, w, cx)))
             .on_action(cx.listener(|this, _: &SecurityAuditExternal, w, cx| this.security_audit(crate::security_audit::Scope::External, w, cx)))
+            .on_action(cx.listener(|this, _: &SecurityFindings, w, cx| this.open_security_findings(w, cx)))
             .on_action(cx.listener(|this, _: &SecurityAuditChanges, w, cx| this.security_audit(crate::security_audit::Scope::Changes, w, cx)))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.save_all(cx)))
             .on_action(cx.listener(|this, _: &ToggleAutosave, _, cx| {
