@@ -45,6 +45,50 @@ pub fn serve(secret: String) -> std::io::Result<Auth> {
     Ok(Auth::Askpass { program, env: vec![(TOKEN_ENV.into(), token), (PORT_ENV.into(), port.to_string())] })
 }
 
+/// Answers each prompt with `provider(prompt)`, which may block (e.g. until the user types the
+/// password in a dialog). Unlike [`serve`] it answers more than once (a second prompt means
+/// the first answer was wrong) and lives for [`PROVIDER_LIFETIME`].
+pub type Provider = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub const PROVIDER_LIFETIME: Duration = Duration::from_secs(15 * 60);
+
+pub fn serve_provider(provider: Provider) -> std::io::Result<Auth> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let mut raw = [0u8; 24];
+    platform::random_bytes(&mut raw)?;
+    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let expected = token.clone();
+    listener.set_nonblocking(true)?;
+    std::thread::Builder::new().name("ssh-askpass".into()).spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < PROVIDER_LIFETIME {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let (provider, expected) = (provider.clone(), expected.clone());
+                    let _ = std::thread::Builder::new().name("ssh-askpass-answer".into()).spawn(move || {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut reader = BufReader::new(&stream);
+                        let (mut token, mut prompt) = (String::new(), String::new());
+                        if reader.read_line(&mut token).is_err() || token.trim_end() != expected {
+                            return;
+                        }
+                        let _ = reader.read_line(&mut prompt);
+                        if let Some(secret) = provider(prompt.trim_end()) {
+                            let mut w = &stream;
+                            let _ = w.write_all(secret.as_bytes()).and_then(|_| w.write_all(b"\n"));
+                        }
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => return,
+            }
+        }
+    })?;
+    let program = std::env::current_exe()?;
+    Ok(Auth::Askpass { program, env: vec![(TOKEN_ENV.into(), token), (PORT_ENV.into(), port.to_string())] })
+}
+
 /// One helper request: "<token>\n" → "<secret>\n". True when it was answered.
 fn answer(stream: TcpStream, token: &str, secret: &str) -> bool {
     let _ = stream.set_nonblocking(false);
@@ -64,8 +108,10 @@ pub fn client_main() -> i32 {
     let (Ok(token), Ok(port)) = (std::env::var(TOKEN_ENV), std::env::var(PORT_ENV)) else { return 1 };
     let Ok(port) = port.parse::<u16>() else { return 1 };
     let Ok(mut s) = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(3)) else { return 1 };
-    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    if s.write_all(format!("{token}\n").as_bytes()).is_err() {
+    // The answer may wait for the user to type the password in Fragua.
+    let _ = s.set_read_timeout(Some(PROVIDER_LIFETIME));
+    let prompt: String = std::env::args().nth(1).unwrap_or_default().replace(['\r', '\n'], " ");
+    if s.write_all(format!("{token}\n{prompt}\n").as_bytes()).is_err() {
         return 1;
     }
     let mut secret = String::new();
@@ -82,6 +128,27 @@ pub fn client_main() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_gets_the_prompt_and_answers_each_time() {
+        let provider: Provider = std::sync::Arc::new(|prompt: &str| prompt.contains("password").then(|| "pw".to_string()));
+        let Auth::Askpass { env, .. } = serve_provider(provider).unwrap() else { panic!() };
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
+        let port: u16 = get(PORT_ENV).parse().unwrap();
+        let ask = |token: &str, prompt: &str| {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            s.write_all(format!("{token}\n{prompt}\n").as_bytes()).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut line = String::new();
+            let _ = BufReader::new(&s).read_line(&mut line);
+            line
+        };
+        let t = get(TOKEN_ENV);
+        assert_eq!(ask(&t, "dev@host's password:"), "pw\n");
+        assert_eq!(ask(&t, "dev@host's password:"), "pw\n");
+        assert_eq!(ask(&t, "Enter passphrase for key"), "");
+        assert_eq!(ask("wrong", "password:"), "");
+    }
 
     #[test]
     fn answers_once_and_only_with_the_token() {

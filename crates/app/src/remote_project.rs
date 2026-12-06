@@ -38,41 +38,163 @@ pub fn existing(server: &SshServer) -> Option<Arc<Connection>> {
 /// a server that wants a password gives [`ConnectError::NeedsPassword`]. Blocking.
 pub fn connect(server: &SshServer, password: Option<String>) -> Result<Arc<Connection>, ConnectError> {
     if let Some(c) = existing(server) {
+        // Typed in the password box while a connection was open: an ssh terminal wants it.
+        if cfg!(windows)
+            && let Some(p) = password
+        {
+            remember_password(server, p);
+        }
         return Ok(c);
     }
+    // Windows: a password saved earlier (Credential Manager) logs in without asking.
+    let saved = password.is_none().then(|| cached_password(server)).flatten();
+    let password = password.or(saved.clone());
     let auth = match &password {
         Some(p) => ssh_remote::askpass::serve(p.clone()).map_err(|e| ConnectError::Other(e.to_string()))?,
         None => Auth::Batch,
     };
-    let conn = Arc::new(Connection::open(server, &auth)?);
+    let conn = match Connection::open(server, &auth) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            // The saved password no longer works (changed on the server): ask for it again.
+            if saved.is_some() && matches!(e, ConnectError::NeedsPassword(_)) {
+                forget_password(server);
+            }
+            return Err(e);
+        }
+    };
     if let Ok(mut g) = CONNECTIONS.lock() {
         g.get_or_insert_with(HashMap::new).insert(key(server), conn.clone());
     }
-    // Windows: no ControlMaster, so every other ssh (Claude chat, …) is a new login. Keep the
-    // password that worked, in memory only, for those (see `auth_for`).
+    // Windows: no ControlMaster, so every other ssh (terminals, Claude chat…) is a new login.
+    // Keep the password that worked for those, and for the next start (see `auth_for`).
     if cfg!(windows)
         && let Some(p) = password
-        && let Ok(mut g) = PASSWORDS.lock()
+        && saved.is_none()
     {
-        g.get_or_insert_with(HashMap::new).insert(key(server), p);
+        remember_password(server, p);
     }
     Ok(conn)
 }
 
-/// Windows: passwords that opened a connection this session, by server. In memory only (never
-/// on disk, in an environment variable or an argument); handed to each new ssh through the
-/// one-shot askpass helper. macOS doesn't need it: ControlMaster reuses the logged-in
-/// connection.
+/// Windows: server passwords that worked, by server: in memory for this session, and in the
+/// Windows Credential Manager (encrypted for this user) for the next. Never in a file of
+/// ours, an environment variable or an argument: each ssh gets it through the askpass helper.
+/// macOS doesn't need it: ControlMaster reuses the logged-in connection.
 static PASSWORDS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-/// How a new `ssh` process to `server` logs in: with the session's password on Windows when
-/// the server wanted one, else key / agent only (BatchMode).
-pub fn auth_for(server: &SshServer) -> Auth {
-    let password = PASSWORDS.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key(server)).cloned()));
-    match password {
-        Some(p) => ssh_remote::askpass::serve(p).unwrap_or(Auth::Batch),
-        None => Auth::Batch,
+const SECRET_SERVICE: &str = "Fragua SSH";
+
+fn cached_password(server: &SshServer) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
     }
+    let k = key(server);
+    let mut g = PASSWORDS.lock().ok()?;
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some(p) = map.get(&k) {
+        return Some(p.clone());
+    }
+    let p = platform::secret_get(SECRET_SERVICE, &k).filter(|p| !p.is_empty())?;
+    map.insert(k, p.clone());
+    Some(p)
+}
+
+/// Remember a server's password (this session and the next).
+pub fn remember_password(server: &SshServer, password: String) {
+    let k = key(server);
+    let _ = platform::secret_set(SECRET_SERVICE, &k, &format!("Fragua: contraseña SSH de {k}"), &password);
+    if let Ok(mut g) = PASSWORDS.lock() {
+        g.get_or_insert_with(HashMap::new).insert(k, password);
+    }
+}
+
+/// Drop a password the server rejected.
+fn forget_password(server: &SshServer) {
+    let k = key(server);
+    platform::secret_delete(SECRET_SERVICE, &k);
+    if let Ok(mut g) = PASSWORDS.lock()
+        && let Some(m) = g.as_mut()
+    {
+        m.remove(&k);
+    }
+}
+
+/// Servers whose password box was cancelled, and when: ssh processes waiting for it give up.
+static DECLINED: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+
+pub fn declined(server: &SshServer) {
+    if let Ok(mut g) = DECLINED.lock() {
+        g.get_or_insert_with(HashMap::new).insert(key(server), std::time::Instant::now());
+    }
+}
+
+type Requests = (futures::channel::mpsc::UnboundedSender<SshServer>, Option<futures::channel::mpsc::UnboundedReceiver<SshServer>>);
+static REQUESTS: Mutex<Option<Requests>> = Mutex::new(None);
+
+fn with_requests<R>(f: impl FnOnce(&mut Requests) -> R) -> Option<R> {
+    let mut g = REQUESTS.lock().ok()?;
+    let r = g.get_or_insert_with(|| {
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        (tx, Some(rx))
+    });
+    Some(f(r))
+}
+
+/// Servers an ssh needs the password of (the window shows the password box). The first
+/// window takes it.
+pub fn password_requests() -> Option<futures::channel::mpsc::UnboundedReceiver<SshServer>> {
+    with_requests(|r| r.1.take()).flatten()
+}
+
+/// How a new `ssh` process to `server` logs in (terminals, the Claude chat): a password prompt
+/// is answered with the session's password, or, when there is none yet (or it was wrong),
+/// by asking the user in Fragua's password box and waiting; keys and the agent work as usual.
+pub fn auth_for(server: &SshServer) -> Auth {
+    // macOS: ControlMaster reuses the logged-in connection; nothing to answer.
+    if !cfg!(windows) {
+        return Auth::Batch;
+    }
+    let server = server.clone();
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    let provider: ssh_remote::askpass::Provider = Arc::new(move |prompt: &str| {
+        let p = prompt.to_lowercase();
+        // Only passwords: key passphrases, host key questions… get no answer.
+        if !(p.contains("password") || p.contains("contraseña")) {
+            return None;
+        }
+        let start = std::time::Instant::now();
+        let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n == 0
+            && let Some(pw) = cached_password(&server)
+        {
+            return Some(pw);
+        }
+        if n > 0 {
+            // Asked again: the password given was wrong.
+            forget_password(&server);
+        }
+        if n >= 3 {
+            return None;
+        }
+        // Cancelled a moment ago: don't open the box again for every waiting ssh.
+        let recently_declined = |since: std::time::Instant| DECLINED.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key(&server)).copied())).is_some_and(|t| t >= since);
+        if recently_declined(start.checked_sub(std::time::Duration::from_secs(60)).unwrap_or(start)) {
+            return None;
+        }
+        with_requests(|r| r.0.unbounded_send(server.clone()));
+        while start.elapsed() < ssh_remote::askpass::PROVIDER_LIFETIME {
+            if let Some(pw) = cached_password(&server) {
+                return Some(pw);
+            }
+            if recently_declined(start) {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        None
+    });
+    ssh_remote::askpass::serve_provider(provider).unwrap_or(Auth::Batch)
 }
 
 /// Set `env` (a terminal's) so its `ssh` to `server` logs in with the session's password, if

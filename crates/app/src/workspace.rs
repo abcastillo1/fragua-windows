@@ -374,6 +374,24 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(store: StateStore, state: WorkspaceState, primary: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dock_owner = cx.entity_id().as_u64();
+        // An ssh (terminal, Claude chat) needs a server's password: show the password box.
+        if let Some(mut requests) = crate::remote_project::password_requests() {
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt as _;
+                while let Some(server) = requests.next().await {
+                    if this
+                        .update(cx, |this, cx| {
+                            this.remote_password_for = Some(server);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let mut subscriptions = vec![
             cx.on_app_quit(|this, cx| {
                 this.save_scrollback(cx);
@@ -4237,8 +4255,8 @@ impl Workspace {
         if self.remote_picker.is_some() {
             return;
         }
-        let picker = cx.new(|cx| crate::remote_picker::RemotePicker::reconnect(server, window, cx));
-        let sub = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+        let picker = cx.new(|cx| crate::remote_picker::RemotePicker::reconnect(server.clone(), window, cx));
+        let sub = cx.subscribe_in(&picker, window, move |this, _, event, window, cx| {
             use crate::remote_picker::RemotePickerEvent as E;
             match event {
                 E::Connected => {
@@ -4252,6 +4270,8 @@ impl Workspace {
                     this.focus_main(window, cx);
                 }
                 _ => {
+                    // ssh terminals waiting for this password stop waiting.
+                    crate::remote_project::declined(&server);
                     this.remote_picker = None;
                     this.focus_main(window, cx);
                 }
