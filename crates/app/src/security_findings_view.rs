@@ -166,7 +166,21 @@ impl SecurityFindingsView {
         }
     }
 
-    fn open_finding(&mut self, f: &Finding, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the finding's own report (`hallazgos-seguridad/<ID>.md`): the explanation, PoC and fix.
+    fn open_report(&mut self, f: &Finding, window: &mut Window, cx: &mut Context<Self>) {
+        let id = f.id.trim();
+        if id.is_empty() {
+            self.open_code(f, window, cx);
+            return;
+        }
+        let rel = format!("{}/{}.md", crate::security_audit::OUT_DIR, id);
+        if let Some(ws) = self.ws.upgrade() {
+            ws.update(cx, |ws, cx| ws.open_project_file(&rel, None, window, cx));
+        }
+    }
+
+    /// Jump to the finding's location in the source.
+    fn open_code(&mut self, f: &Finding, window: &mut Window, cx: &mut Context<Self>) {
         let (archivo, linea) = (f.archivo.trim().to_string(), f.linea);
         if archivo.is_empty() {
             return;
@@ -530,7 +544,9 @@ impl SecurityFindingsView {
             let r = f.status_rank();
             if r == 0 { theme::ADDED } else if r == 1 { theme::INFO } else if r == 4 { theme::TEXT_FAINT } else { 0xe0a33b }
         };
-        let f_open = f.clone();
+        let f_report = f.clone();
+        let f_code = f.clone();
+        let has_loc = !loc.is_empty();
         div()
             .id(gpui::SharedString::from(format!("sec-row-{i}")))
             .flex()
@@ -542,7 +558,7 @@ impl SecurityFindingsView {
             .border_color(theme::rgb(theme::BORDER))
             .hover(|s| s.bg(theme::rgb(theme::HOVER)))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, w, cx| this.open_finding(&f_open, w, cx)))
+            .on_click(cx.listener(move |this, _, w, cx| this.open_report(&f_report, w, cx)))
             .child(
                 div()
                     .flex()
@@ -555,16 +571,32 @@ impl SecurityFindingsView {
                     .child(div().flex_1().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).child(if f.titulo.trim().is_empty() { "(sin título)".to_string() } else { f.titulo.trim().to_string() })),
             )
             .when(!f.resumen.trim().is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)).child(f.resumen.trim().to_string())))
-            .when(!loc.is_empty() || !f.proyecto.trim().is_empty(), |d| {
+            .when(has_loc || !f.proyecto.trim().is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .text_size(px(11.))
-                        .text_color(theme::rgb(theme::INFO))
                         .when(!f.proyecto.trim().is_empty(), |d| d.child(div().text_color(theme::rgb(theme::TEXT_FAINT)).child(f.proyecto.trim().to_string())))
-                        .when(!loc.is_empty(), |d| d.child(loc.clone())),
+                        .when(has_loc, |d| {
+                            d.child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("sec-loc-{i}")))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_color(theme::rgb(theme::INFO))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(theme::rgb(theme::TEXT)))
+                                    .child(gpui::svg().path("icons/file.svg").size(px(11.)).flex_none().text_color(theme::rgb(theme::INFO)))
+                                    .child(loc.clone())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.open_code(&f_code, w, cx);
+                                    })),
+                            )
+                        }),
                 )
             })
     }
