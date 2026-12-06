@@ -140,6 +140,38 @@ pub const FAMILIES: &[(&str, &str)] = &[
          - Colas y jobs que un usuario puede inundar; consultas N+1 o sin índice disparables desde una ruta pública.\n\
          - Fallos que dejan el sistema en estado inconsistente (excepción a mitad de una operación sin rollback), recursos que no se liberan (conexiones, archivos, locks).",
     ),
+    (
+        "Aplicaciones de escritorio",
+        "Electron, Tauri, .NET/WPF/WinForms, Java, Qt, Rust/C/C++ nativo, apps de bandeja y servicios del sistema. El objetivo: ejecutar código en la máquina del usuario, escalar privilegios o robar lo que la app guarda.\n\
+         - Electron: `nodeIntegration` activo, `contextIsolation`/`sandbox` apagados, contenido remoto o HTML de usuario cargado en una ventana con poderes, `preload` que expone `ipcRenderer`/`fs`/`child_process` enteros, handlers IPC que confían en el renderer sin validar, `shell.openExternal`/`openPath` con URLs o rutas no confiables, `webview` sin restricciones, navegación y `window.open` sin filtro.\n\
+         - Tauri: allowlist/capabilities amplias (shell, fs, http con scope `**`), comandos `invoke` que reciben rutas o comandos sin validar.\n\
+         - Actualizador: descarga por HTTP, sin firma o con verificación que se salta, URL del feed configurable, reemplazo del ejecutable con permisos de escritura para cualquiera. Instalador que deja carpetas escribibles en Program Files/ProgramData.\n\
+         - Carga de código: DLL hijacking / orden de búsqueda (DLLs cargadas por nombre desde la carpeta de trabajo o del documento), rutas sin comillas en servicios, plugins o scripts cargados desde carpetas escribibles por el usuario, `LD_PRELOAD`/`DYLD_*`.\n\
+         - Superficie local: servidores en `localhost`, named pipes, sockets o puertos de depuración sin autenticación (cualquier web visitada puede hablarles: CSRF y DNS rebinding contra localhost), protocolos personalizados (`miapp://`) y asociaciones de archivo que ejecutan acciones con parámetros del enlace o del archivo.\n\
+         - Archivos no confiables: abrir un documento, proyecto, imagen o archivo de configuración malicioso que ejecuta comandos (tareas, hooks, macros, rutas a ejecutables), path traversal al extraer, deserialización.\n\
+         - Terminales y shells: comandos armados con interpolación, secuencias de escape de terminal que inyectan comandos o engañan al usuario, variables de entorno heredadas.\n\
+         - Privilegios: servicios o helpers que corren como SYSTEM/root y aceptan órdenes de usuarios sin privilegios, archivos temporales predecibles (symlink/TOCTOU), elevación sin validar quién la pide.\n\
+         - Secretos locales: contraseñas, tokens o claves en texto plano en archivos, registro, logs o configuración, en vez del almacén del sistema (Credential Manager, Keychain, libsecret); claves de API embebidas en el binario.",
+    ),
+    (
+        "Aplicaciones móviles",
+        "Android, iOS, Flutter, React Native. Asume que el atacante descompila la app y controla su propio teléfono.\n\
+         - Secretos en la app (claves de API con poder, credenciales de servicios, firmas de webhooks, claves de cifrado) y endpoints ocultos que el backend no protege porque \"solo la app los conoce\".\n\
+         - Decisiones de seguridad en el cliente: montos, límites, roles, validación de OTP, comprobación de root/jailbreak o de integridad usada como única barrera; el backend debe repetir todo.\n\
+         - Android: componentes exportados (activities, services, receivers, providers) sin permiso, intents y PendingIntents mutables, deep links / App Links que ejecutan acciones o abren URLs sin validar, WebViews con `addJavascriptInterface`, `setAllowFileAccess`, JavaScript sobre contenido no confiable, FileProvider con rutas amplias.\n\
+         - iOS: URL schemes y universal links que disparan acciones, excepciones de ATS, datos sensibles fuera del Keychain, pasteboard.\n\
+         - Almacenamiento: tokens y datos en SharedPreferences/UserDefaults/SQLite sin cifrar, respaldos habilitados, logs con datos.\n\
+         - Backends móviles: reglas de Firebase/Firestore/Supabase/S3 abiertas, claves de servicio en la app, funciones cloud sin auth, notificaciones push falsificables.\n\
+         - Comunicación: sin TLS o validación de certificado desactivada; la falta de pinning solo cuenta si habilita un ataque concreto.",
+    ),
+    (
+        "Memoria y código nativo",
+        "C, C++, Rust con `unsafe`, FFI, Go con cgo, parsers propios. Donde entra dato no confiable (red, archivos, IPC, terminal, portapapeles):\n\
+         - desbordamientos de buffer, enteros que se desbordan antes de reservar o indexar, use-after-free, doble liberación, lecturas fuera de rango;\n\
+         - `unsafe` que rompe invariantes (`from_raw_parts` con largos del usuario, transmute, punteros que sobreviven a su dueño), FFI con tamaños o vidas incorrectas;\n\
+         - formatos de cadena, `system()`/`popen` con datos externos;\n\
+         - pánicos o recursión sin límite que tumban el proceso con una entrada (DoS).",
+    ),
 ];
 
 /// The instructions Claude gets for an audit of `project` (folder `dir`). `project_catalog`:
@@ -156,8 +188,10 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          - **robar o manipular dinero** (saldos, pagos, comisiones, recargas, reembolsos, gastar dos veces, cobrar sin entregar);\n\
          - **tomar control de la máquina o la infraestructura** (ejecución de código, shell, escribir archivos que se ejecutan, credenciales de \
          servidores/nube/base, pivotear a la red interna);\n\
-         - **tomar cuentas ajenas o de administrador**, o **robar datos en masa** (KYC, documentos, credenciales);\n\
-         - **tumbar el servicio** o dejarlo inconsistente (una petición o pocas que lo cuelgan, agotan recursos o corrompen el estado).\n\
+         - **tomar cuentas ajenas o de administrador**, o **robar datos en masa** (datos personales, documentos, credenciales);\n\
+         - **tumbar el servicio** o dejarlo inconsistente (una petición o pocas que lo cuelgan, agotan recursos o corrompen el estado);\n\
+         - en apps de escritorio y móviles: **ejecutar código en el equipo del usuario, escalar privilegios o robar lo que la app guarda** \
+         (sesiones, credenciales, llaves, archivos) desde un enlace, un archivo, una web visitada, otra app o una actualización.\n\
          Nada de code smells, estilo, buenas prácticas, headers faltantes sin explotación, versiones viejas sin camino de ataque real ni \
          \"podría ser mejor\": si no llevas a uno de esos impactos con un camino concreto, no lo reportes.\n\n\
          **Esfuerzo máximo.** Esto no es un repaso rápido: es una auditoría profunda que puede tomar horas y muchos subagentes, y está bien. \
@@ -188,7 +222,12 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          numeración, **sigue su formato** si ya tiene uno y revisa si los anteriores siguen abiertos. Lee también \
          `{PROJECT_CATALOG}` si existe, README/CLAUDE.md/docs y el historial de git reciente (`git log --oneline -50`; los arreglos de seguridad pasados \
          son pistas: busca sus variantes no arregladas).\n\n\
-         **1. Mapa de ataque.** Antes de buscar bugs, mapea: puntos de entrada (rutas HTTP, webhooks/callbacks, colas/consumidores, cron, websockets, \
+         **1. Mapa de ataque.** Primero identifica **qué tipo de proyecto es** (puede ser varios): backend/API, web frontend, app de escritorio, \
+         app móvil, CLI, librería, extensión/plugin, infraestructura, firmware. Eso decide quién es el atacante (un usuario de internet, un sitio \
+         web que el usuario visita, un archivo o enlace que abre, otra app del equipo, quien controla la red, quien publica una actualización) y \
+         qué familias de abajo aplican: lanza las que aplican y anota en `MAPA.md` por qué descartas las demás. \
+         Después mapea: puntos de entrada (rutas HTTP, webhooks/callbacks, colas/consumidores, cron, websockets, IPC, servidores locales, \
+         protocolos y archivos que la app abre, intents/deep links, argumentos y variables de entorno, actualizaciones, \
          subidas de archivos, paneles admin), cómo se autentica y autoriza cada uno (middlewares y dónde se montan), fronteras de confianza \
          (qué datos vienen de usuarios, de proveedores, de la base), flujos de dinero y de estado, e integraciones externas. Escríbelo en \
          `{OUT_DIR}/MAPA.md` (corto, con `archivo:línea`).\n\
@@ -222,8 +261,11 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          - **proveedor o integración comprometida** (webhook falso, respuesta manipulada, DNS/dominio del proveedor tomado);\n\
          - **quien roba una laptop del equipo, este workspace, un respaldo o un token filtrado** (repos, `.env`, accesos, CI);\n\
          - **ataque a la cadena de suministro** (dependencia o acción de CI comprometida);\n\
-         - **quien quiere tumbar el servicio** en el peor momento (picos de ventas, cierre de caja).\n\
-         Para cada perfil, los escenarios plausibles: objetivo, punto de entrada, la cadena paso a paso (cada paso con el hallazgo o el \
+         - **quien quiere tumbar el servicio** en el peor momento (picos de ventas, cierre de caja);\n\
+         - en apps de escritorio o móviles: **una web maliciosa que el usuario visita** mientras la app corre (servidores locales, protocolos \
+         propios), **un archivo o enlace malicioso que el usuario abre**, **otra app o un usuario sin privilegios del mismo equipo**, \
+         **quien controla la red** (wifi pública, proxy) y **quien suplanta el servidor de actualizaciones**.\n\
+         Usa los perfiles que tengan sentido para este tipo de proyecto. Para cada perfil, los escenarios plausibles: objetivo, punto de entrada, la cadena paso a paso (cada paso con el hallazgo o el \
          `archivo:línea` que lo permite, cruzando proyectos si hace falta), qué lo frena hoy y qué no, si los logs o alertas actuales lo verían, \
          impacto en dinero/control/disponibilidad y qué lo cortaría con menos esfuerzo. Solo escenarios sostenidos por el código: si un paso es \
          una suposición, dilo. Escríbelos en `{OUT_DIR}/ESCENARIOS.md`, ordenados por daño × probabilidad.\n\n\
@@ -288,6 +330,7 @@ mod tests {
         assert!(p.contains("Saneamiento"));
         assert!(p.contains("ESCENARIOS.md"));
         assert!(p.contains("un solo sistema"));
+        assert!(p.contains("qué tipo de proyecto es"));
         assert!(p.contains("Solo impacto real"));
         assert!(p.contains("Verificación adversaria"));
         assert!(p.starts_with("ultrathink"));
