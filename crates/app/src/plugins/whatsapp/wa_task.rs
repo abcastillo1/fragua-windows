@@ -214,7 +214,8 @@ pub fn write_file(project: &workspace_state::Project, path: &str, data: &[u8]) -
 
 /// Blocking: gathers, makes the task's worktree (and books it in "Tareas de clientes"), uploads
 /// for a remote project, and returns the terminal to open.
-pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_state::Project) -> Result<ProjectAction, String> {
+/// `note`: what I add for Claude (empty: nothing).
+pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_state::Project, note: &str) -> Result<ProjectAction, String> {
     let base = workspace_state::state_dir().join("wa-tasks");
     prune(&base);
     let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
@@ -226,7 +227,7 @@ pub fn prepare(wa: &WhatsApp, jid: &str, a: &str, b: &str, project: &workspace_s
     let wt = crate::wa_auto::make_worktree(project, &id, &branch).ok();
     // The task is only booked at the end: if a step fails before that, take the worktree and
     // its branch away, or nothing would ever list them to be discarded.
-    let res = prepare_in(wa, jid, a, b, project, &id, &g, &title, &branch, wt.as_ref());
+    let res = prepare_in(wa, jid, a, b, project, &id, &g, &title, &branch, wt.as_ref(), note);
     if res.is_err()
         && let Some((repo, root, _)) = &wt
     {
@@ -247,6 +248,7 @@ fn prepare_in(
     title: &str,
     branch: &str,
     wt: Option<&(String, String, String)>,
+    note: &str,
 ) -> Result<ProjectAction, String> {
     let (id, g, title, branch, wt) = (id.to_string(), g, title.to_string(), branch.to_string(), wt.cloned());
     let remote = project.remote.is_some();
@@ -262,8 +264,10 @@ fn prepare_in(
         ),
         None => String::new(),
     };
+    // My own indications go first: they take priority over the general steps below.
+    let mine = if note.trim().is_empty() { String::new() } else { format!("## Indicaciones mías (tienen prioridad)\n\n{}\n\n", note.trim()) };
     let instructions = format!(
-        "Proyecto: **{}**\n\n{where_}\
+        "Proyecto: **{}**\n\n{mine}{where_}\
          ## Cómo trabajarla\n\
          1. Lee TODO antes de empezar: cada mensaje y cada imagen o documento (ábrelos con Read). Las capturas suelen mostrar el error o cómo debe quedar.\n\
          2. Investiga el proyecto (código, README, CLAUDE.md, docs, historial de git) para ubicar dónde va el cambio.\n\

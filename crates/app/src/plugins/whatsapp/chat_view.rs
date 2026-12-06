@@ -151,7 +151,8 @@ pub enum ChatEvent {
     /// Open the 1:1 chat with someone (group member in the info sheet).
     OpenChat { jid: String, name: String },
     /// "Tarea para Claude": messages `start`..=`end` of `jid` are a task for `project`.
-    Task { account: String, jid: String, start: String, end: String, project: String },
+    /// `note`: what the user adds for Claude (may be empty).
+    Task { account: String, jid: String, start: String, end: String, project: String, note: String },
 }
 
 /// "Tarea para Claude" selection: first and last message of the task and its project.
@@ -163,6 +164,9 @@ struct TaskPick {
     project: Option<String>,
     /// (messages, pictures/videos, audios, documents) once both ends are set.
     counts: Option<(usize, usize, usize, usize)>,
+    /// My own indications for Claude, added to the task.
+    note: Entity<TextArea>,
+    _note_sub: Subscription,
 }
 
 #[derive(Clone)]
@@ -862,7 +866,13 @@ impl ChatView {
             .collect();
         projects.sort_by_key(|(id, _, l)| (!l, linked.iter().position(|x| x == id)));
         let project = projects.iter().find(|p| p.2).map(|p| p.0.clone());
-        self.task = Some(TaskPick { start: None, end: None, projects, project, counts: None });
+        let note = cx.new(|cx| TextArea::new("Agrega indicaciones para Claude (opcional): qué priorizar, contexto, restricciones…", 1, 6, cx));
+        let _note_sub = cx.subscribe(&note, |this, _, e: &TextAreaEvent, cx| {
+            if matches!(e, TextAreaEvent::Submit) {
+                this.send_task(cx);
+            }
+        });
+        self.task = Some(TaskPick { start: None, end: None, projects, project, counts: None, note, _note_sub });
         self.menu = None;
         cx.notify();
     }
@@ -889,7 +899,8 @@ impl ChatView {
     fn send_task(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.task.as_ref() else { return };
         let (Some(a), Some(b), Some(project)) = (&t.start, &t.end, &t.project) else { return };
-        let ev = ChatEvent::Task { account: self.wa.account().to_string(), jid: self.jid.clone(), start: a.id.clone(), end: b.id.clone(), project: project.clone() };
+        let note = t.note.read(cx).content.trim().to_string();
+        let ev = ChatEvent::Task { account: self.wa.account().to_string(), jid: self.jid.clone(), start: a.id.clone(), end: b.id.clone(), project: project.clone(), note };
         self.task = None;
         self.interacted(cx);
         cx.emit(ev);
@@ -1053,6 +1064,16 @@ impl ChatView {
                     .gap(px(6.))
                     .child(div().flex_none().text_size(px(12.)).text_color(theme::rgb(theme::TEXT_FAINT)).child("Proyecto:"))
                     .child(div().id("task-projects").flex().gap(px(6.)).overflow_x_scroll().min_w_0().children(projects)),
+            )
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme::rgb(theme::BORDER))
+                    .text_size(px(13.))
+                    .child(t.note.clone()),
             )
             .into_any_element()
     }

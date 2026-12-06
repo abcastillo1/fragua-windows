@@ -1001,16 +1001,17 @@ impl Workspace {
     /// "Tarea para Claude" from a chat: gather the marked messages (downloading media,
     /// transcribing voice notes, uploading them to a remote project's server) in the
     /// background, then switch to the project and open Claude Code on the task (D22).
-    pub(crate) fn start_wa_task(&mut self, account: &str, jid: &str, start: &str, end: &str, project: &str, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_wa_task(&mut self, account: &str, jid: &str, start: &str, end: &str, project: &str, note: &str, cx: &mut Context<Self>) {
         let wa = whatsapp::WhatsApp::of(account);
         let Some(p) = self.state.project(project).cloned() else {
             self.error = Some("Tarea para Claude: el proyecto ya no existe.".into());
             cx.notify();
             return;
         };
-        let (jid, start, end) = (jid.to_string(), start.to_string(), end.to_string());
+        let (jid, start, end, note) = (jid.to_string(), start.to_string(), end.to_string(), note.to_string());
         let id = p.id.clone();
-        let task = cx.background_executor().spawn(async move { crate::wa_task::prepare(wa, &jid, &start, &end, &p) });
+        let task = cx.background_executor().spawn(async move { crate::wa_task::prepare(wa, &jid, &start, &end, &p, &note) });
         self._ask_task = Some(cx.spawn(async move |this, cx| {
             let plan = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -2631,7 +2632,7 @@ impl Workspace {
                 this.open_file(&path, true, window, cx);
             }
             EditorEvent::AskClaude { account, jid, instruction } => this.ask_claude_about_chat(account, jid, instruction, cx),
-            EditorEvent::WaTask { account, jid, start, end, project } => this.start_wa_task(account, jid, start, end, project, cx),
+            EditorEvent::WaTask { account, jid, start, end, project, note } => this.start_wa_task(account, jid, start, end, project, note, cx),
             EditorEvent::OpenChat { jid, name } => {
                 this.pending_chat = Some((jid.clone(), name.clone()));
                 cx.notify();
