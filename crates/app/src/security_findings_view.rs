@@ -45,6 +45,8 @@ pub struct SecurityFindingsView {
     filter: Option<String>,
     vpn: Option<crate::vpn::Status>,
     vpn_checking: bool,
+    arsenal: Vec<(&'static str, Vec<(&'static str, bool)>)>,
+    show_arsenal: bool,
     _poll: Task<()>,
     _vpn_task: Option<Task<()>>,
 }
@@ -90,11 +92,28 @@ impl SecurityFindingsView {
             filter: None,
             vpn: None,
             vpn_checking: false,
+            arsenal: security_audit::arsenal_status(),
+            show_arsenal: false,
             _poll: poll,
             _vpn_task: None,
         };
         this.check_vpn(cx);
         this
+    }
+
+    /// (installed, total) tools across the arsenal.
+    fn arsenal_count(&self) -> (usize, usize) {
+        let mut have = 0;
+        let mut total = 0;
+        for (_, tools) in &self.arsenal {
+            for (_, ok) in tools {
+                total += 1;
+                if *ok {
+                    have += 1;
+                }
+            }
+        }
+        (have, total)
     }
 
     /// Read the VPN status off the UI thread and show it.
@@ -447,7 +466,59 @@ impl Render for SecurityFindingsView {
             .text_color(theme::rgb(theme::TEXT))
             .child(header)
             .child(map)
+            .child(self.arsenal_section(cx))
             .child(list)
+    }
+}
+
+impl SecurityFindingsView {
+    /// The arsenal: pentest tools detected on this machine (green = installed), collapsible.
+    fn arsenal_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (have, total) = self.arsenal_count();
+        let header = div()
+            .id("arsenal-toggle")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+            .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(if self.show_arsenal { "▾" } else { "▸" }))
+            .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme::rgb(theme::TEXT_MUTED)).child("Arsenal (en esta máquina)"))
+            .child(badge(format!("{have}/{total}"), if have > 0 { theme::ADDED } else { theme::TEXT_FAINT }))
+            .child(div().flex_1())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_arsenal = !this.show_arsenal;
+                cx.notify();
+            }));
+        let mut section = div().flex().flex_col().border_b_1().border_color(theme::rgb(theme::BORDER)).child(header);
+        if self.show_arsenal {
+            let body = div().flex().flex_col().gap(px(8.)).px(px(14.)).pb(px(12.)).children(self.arsenal.iter().map(|(cat, tools)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_size(px(11.)).text_color(theme::rgb(theme::TEXT_FAINT)).child(*cat))
+                    .child(div().flex().flex_wrap().gap(px(5.)).children(tools.iter().map(|(name, ok)| {
+                        let color = if *ok { theme::ADDED } else { theme::TEXT_FAINT };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .bg(tint(color, 0.12))
+                            .text_size(px(11.))
+                            .text_color(theme::rgb(color))
+                            .child(if *ok { "●" } else { "○" })
+                            .child(*name)
+                    })))
+            }));
+            section = section.child(body);
+        }
+        section
     }
 }
 

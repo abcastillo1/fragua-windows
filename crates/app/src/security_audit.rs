@@ -452,6 +452,25 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
     p
 }
 
+/// The pentest arsenal: categories of tools the audit can use when installed. Shown in the panel
+/// so the user sees their loadout (like Kali's toolset, but surfaced and checked).
+pub const ARSENAL: &[(&str, &[&str])] = &[
+    ("Análisis estático (SAST)", &["semgrep", "codeql", "infer", "bandit", "gosec", "brakeman"]),
+    ("Secretos", &["gitleaks", "trufflehog", "detect-secrets"]),
+    ("Dependencias / 0-day conocido", &["osv-scanner", "trivy", "grype", "npm", "pnpm"]),
+    ("Fuzzing", &["cargo-fuzz", "afl-fuzz", "jazzer", "atheris", "go-fuzz", "honggfuzz"]),
+    ("Recon / DAST (uso con autorización)", &["nuclei", "nmap", "ffuf", "sqlmap", "nikto", "amass", "subfinder", "httpx", "zap"]),
+    ("Red / crypto / binario", &["openssl", "curl", "radare2", "binwalk", "objdump"]),
+];
+
+/// For each arsenal category, the tools and whether each is on PATH.
+pub fn arsenal_status() -> Vec<(&'static str, Vec<(&'static str, bool)>)> {
+    ARSENAL
+        .iter()
+        .map(|(cat, tools)| (*cat, tools.iter().map(|t| (*t, code_quality::which(t).is_some())).collect()))
+        .collect()
+}
+
 /// The project's own catalog from a local folder (remote projects read it on the server).
 pub fn local_catalog(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(PROJECT_CATALOG)).ok()
