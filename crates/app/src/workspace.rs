@@ -947,7 +947,10 @@ impl Workspace {
         let prompt = crate::security_audit::prompt(&name, scope, catalog.as_deref());
         let shown = crate::security_audit::shown(&name, scope);
         if let Some(chat) = self.open_claude_chat_entity(target, None, Some(shown.clone()), window, cx) {
-            chat.update(cx, |c, cx| c.send_prompt(&prompt, &shown, cx));
+            chat.update(cx, |c, cx| {
+                c.use_model(crate::security_audit::MODEL);
+                c.send_prompt(&prompt, &shown, cx)
+            });
         }
     }
 

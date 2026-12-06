@@ -531,6 +531,10 @@ impl ClaudeChat {
 
     /// Start (or continue) the conversation with `prompt` while the transcript shows only
     /// `shown`: Fragua's own long instructions (the security audit) stay out of the way.
+    pub fn use_model(&mut self, model: &str) {
+        self.model = Some(model.to_string());
+    }
+
     pub fn send_prompt(&mut self, prompt: &str, shown: &str, cx: &mut Context<Self>) {
         if self.transcript.busy || self.transcript.pending_permission().is_some() {
             return;

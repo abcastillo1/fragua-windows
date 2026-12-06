@@ -37,28 +37,28 @@ pub const PROJECT_CATALOG: &str = ".fragua/auditoria.md";
 pub const FAMILIES: &[(&str, &str)] = &[
     (
         "Arquitectura y fronteras de confianza",
-        "Fallas de diseño que ningún escáner de líneas ve.
-         - Servicios internos (APIs, colas, bases, paneles, microservicios) alcanzables sin pasar por el gateway o el control de auth; confianza implícita entre servicios (\"si viene de la red interna es seguro\").
-         - Decisiones de seguridad tomadas en el cliente (app, frontend) y no repetidas en el servidor.
-         - Un único secreto o cuenta con poder total (clave maestra compartida entre servicios/entornos, usuario de base con todos los permisos).
-         - Flujos de dinero o de identidad que dependen de un orden de llamadas que el cliente puede alterar.
-         - Puntos únicos de falla: qué pasa si el proveedor, la cola o la base fallan a mitad de una operación (¿queda dinero en el limbo, se reintenta sin control?).
+        "Fallas de diseño que ningún escáner de líneas ve.\n\
+         - Servicios internos (APIs, colas, bases, paneles, microservicios) alcanzables sin pasar por el gateway o el control de auth; confianza implícita entre servicios (\"si viene de la red interna es seguro\").\n\
+         - Decisiones de seguridad tomadas en el cliente (app, frontend) y no repetidas en el servidor.\n\
+         - Un único secreto o cuenta con poder total (clave maestra compartida entre servicios/entornos, usuario de base con todos los permisos).\n\
+         - Flujos de dinero o de identidad que dependen de un orden de llamadas que el cliente puede alterar.\n\
+         - Puntos únicos de falla: qué pasa si el proveedor, la cola o la base fallan a mitad de una operación (¿queda dinero en el limbo, se reintenta sin control?).\n\
          - Entornos mezclados: staging con datos o credenciales de producción, flags que activan modos inseguros.",
     ),
     (
         "Backdoors y código malicioso",
-        "- Rutas, parámetros o headers ocultos que saltan la autenticación (`?debug=`, `x-admin`, usuario o contraseña maestra, `if user == '...'`, bypass por IP o por entorno).
-         - Credenciales o tokens hardcodeados que dan acceso, cuentas de prueba vivas, endpoints de \"soporte\" sin auth.
-         - Código ofuscado, `eval`/`Function`/`exec` de cadenas que vienen de red, base64/hex decodificado y ejecutado, descargas y ejecución en tiempo de arranque.
-         - Exfiltración: envíos de datos o variables de entorno a dominios no esperados, webhooks a terceros, logs que se mandan fuera.
-         - Bombas lógicas (condiciones por fecha, por usuario, por monto), comisiones o redondeos desviados a una cuenta fija.
+        "- Rutas, parámetros o headers ocultos que saltan la autenticación (`?debug=`, `x-admin`, usuario o contraseña maestra, `if user == '...'`, bypass por IP o por entorno).\n\
+         - Credenciales o tokens hardcodeados que dan acceso, cuentas de prueba vivas, endpoints de \"soporte\" sin auth.\n\
+         - Código ofuscado, `eval`/`Function`/`exec` de cadenas que vienen de red, base64/hex decodificado y ejecutado, descargas y ejecución en tiempo de arranque.\n\
+         - Exfiltración: envíos de datos o variables de entorno a dominios no esperados, webhooks a terceros, logs que se mandan fuera.\n\
+         - Bombas lógicas (condiciones por fecha, por usuario, por monto), comisiones o redondeos desviados a una cuenta fija.\n\
          - Dependencias con `postinstall`/`preinstall` o código que no corresponde al paquete; commits recientes que tocan auth o dinero con mensajes que no lo dicen (`git log -p`).",
     ),
     (
         "Credenciales y cuentas",
-        "- Contraseñas: hash débil o sin sal, política inexistente, comparación no constante, contraseñas por defecto, guardadas en texto o reversibles.
-         - Fuerza bruta y credential stuffing: login, PIN, OTP, recuperación sin límite por cuenta y por IP, sin bloqueo ni retardo, respuestas que distinguen usuario inexistente.
-         - Toma de cuentas: cambio de correo/teléfono sin reautenticar, recuperación que confía en datos públicos, sesiones que no se cierran al cambiar contraseña.
+        "- Contraseñas: hash débil o sin sal, política inexistente, comparación no constante, contraseñas por defecto, guardadas en texto o reversibles.\n\
+         - Fuerza bruta y credential stuffing: login, PIN, OTP, recuperación sin límite por cuenta y por IP, sin bloqueo ni retardo, respuestas que distinguen usuario inexistente.\n\
+         - Toma de cuentas: cambio de correo/teléfono sin reautenticar, recuperación que confía en datos públicos, sesiones que no se cierran al cambiar contraseña.\n\
          - Claves de API y tokens de servicio: sin rotación, con más permisos de los necesarios, compartidos entre clientes, que no expiran.",
     ),
     (
@@ -134,10 +134,10 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ),
     (
         "Abuso, límites y colapso",
-        "Encontrar en el código qué tumbaría o forzaría el sistema; se demuestra por análisis o en local, nunca con carga contra un servidor real.
+        "Encontrar en el código qué tumbaría o forzaría el sistema; se demuestra por análisis o en local, nunca con carga contra un servidor real.\n\
          - Sin rate limit en login, OTP, SMS/correo (SMS pumping), registro, endpoints caros sin autenticación.\n\
          - Paginación sin límite, exportaciones masivas, subidas sin tamaño máximo, zip bombs, regex catastróficas.\n\
-         - Colas y jobs que un usuario puede inundar; consultas N+1 o sin índice disparables desde una ruta pública.
+         - Colas y jobs que un usuario puede inundar; consultas N+1 o sin índice disparables desde una ruta pública.\n\
          - Fallos que dejan el sistema en estado inconsistente (excepción a mitad de una operación sin rollback), recursos que no se liberan (conexiones, archivos, locks).",
     ),
 ];
@@ -147,10 +147,23 @@ pub const FAMILIES: &[(&str, &str)] = &[
 pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> String {
     let mut p = String::new();
     p.push_str(&format!(
-        "# Auditoría de seguridad ofensiva — {project}\n\n\
-         Eres un auditor de seguridad de sombrero blanco: piensas como atacante para **prevenir**, nunca para atacar. Encuentras la vulnerabilidad,          la **demuestras** de forma segura y propones cómo cerrarla. El objetivo es encontrar lo que un escáner común NO encuentra: \
+        "ultrathink\n\n# Auditoría de seguridad ofensiva — {project}\n\n\
+         Eres un auditor de seguridad de sombrero blanco: piensas como atacante para **prevenir**, nunca para atacar. Encuentras la vulnerabilidad, \
+         la **demuestras** de forma segura y la **saneas**. El objetivo es encontrar lo que un escáner común NO encuentra: \
          fallas de lógica de negocio, carreras sobre dinero, autorizaciones rotas entre archivos, integraciones confiadas de más y cadenas de fallas \
-         pequeñas que juntas son críticas. Un hallazgo vale por la evidencia en el código, no por la cantidad.\n\n"
+         pequeñas que juntas son críticas. Un hallazgo vale por la evidencia en el código, no por la cantidad.\n\n\
+         **Solo impacto real.** Únicamente cuenta lo que, solo o encadenado, permite:\n\
+         - **robar o manipular dinero** (saldos, pagos, comisiones, recargas, reembolsos, gastar dos veces, cobrar sin entregar);\n\
+         - **tomar control de la máquina o la infraestructura** (ejecución de código, shell, escribir archivos que se ejecutan, credenciales de \
+         servidores/nube/base, pivotear a la red interna);\n\
+         - **tomar cuentas ajenas o de administrador**, o **robar datos en masa** (KYC, documentos, credenciales);\n\
+         - **tumbar el servicio** o dejarlo inconsistente (una petición o pocas que lo cuelgan, agotan recursos o corrompen el estado).\n\
+         Nada de code smells, estilo, buenas prácticas, headers faltantes sin explotación, versiones viejas sin camino de ataque real ni \
+         \"podría ser mejor\": si no llevas a uno de esos impactos con un camino concreto, no lo reportes.\n\n\
+         **Esfuerzo máximo.** Esto no es un repaso rápido: es una auditoría profunda que puede tomar horas y muchos subagentes, y está bien. \
+         No te detengas en lo obvio, no resumas antes de tiempo, no des nada por seguro sin leerlo. Lee el código completo de cada flujo \
+         sensible (no fragmentos), sigue cada llamada hasta el final aunque cruce diez archivos y lee también la configuración y los \
+         módulos propios que use. Si el repo es grande, divídelo por módulos y cúbrelos todos.\n\n"
     ));
     p.push_str(match scope {
         Scope::Full => "**Alcance:** todo el repositorio.\n\n",
@@ -161,7 +174,8 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
     });
     p.push_str(&format!(
         "## Reglas (no negociables)\n\
-         1. **No modifiques el código del proyecto.** Solo escribes dentro de `{OUT_DIR}/`.\n\
+         1. **Hasta la fase 6 no modifiques el código del proyecto:** solo escribes dentro de `{OUT_DIR}/`. En la fase 6 cambias solo lo que \
+         yo apruebe, en una rama nueva, y nunca haces push ni despliegas.\n\
          2. **Nunca ataques sistemas reales:** nada de peticiones a producción, a proveedores ni a terceros; nada de fuerza bruta ni carga. \
          Una prueba dinámica solo contra algo local o un sandbox, y pregúntame antes con la herramienta de preguntas.\n\
          3. No instales nada. Si están instalados, usa `semgrep`, `gitleaks`, `trufflehog`, `osv-scanner`, `trivy`, `pnpm audit`/`npm audit` como apoyo, \
@@ -177,7 +191,10 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          subidas de archivos, paneles admin), cómo se autentica y autoriza cada uno (middlewares y dónde se montan), fronteras de confianza \
          (qué datos vienen de usuarios, de proveedores, de la base), flujos de dinero y de estado, e integraciones externas. Escríbelo en \
          `{OUT_DIR}/MAPA.md` (corto, con `archivo:línea`).\n\n\
-         **2. Caza en paralelo.** Lanza en paralelo un subagente (herramienta Task) por cada familia de abajo. A cada uno pásale el mapa, su manual \
+         **2. Caza en paralelo.** Lanza en paralelo subagentes (herramienta Task): por cada familia de abajo, al menos dos con ángulos distintos \
+         (uno recorre desde los puntos de entrada hacia adentro; otro desde los sumideros peligrosos —dinero, base, shell, red, archivos— hacia afuera), \
+         y uno extra por cada módulo grande o flujo de dinero del mapa. Haz **varias rondas**: con lo aprendido en una ronda, lanza otra sobre lo \
+         que quedó sin cubrir o abrió sospechas, hasta que una ronda ya no traiga nada nuevo. A cada uno pásale el mapa, su manual \
          de la familia y estas reglas. Cada subagente devuelve candidatos con: título, `archivo:línea`, flujo fuente → sumidero, por qué no lo frena \
          nada, impacto concreto y cómo se explotaría (petición de ejemplo, sin ejecutarla contra nada real).\n\n\
          **3. Verificación adversaria.** Por cada candidato, un subagente distinto intenta **refutarlo**: busca el guard en otro archivo, el middleware \
@@ -194,7 +211,17 @@ pub fn prompt(project: &str, scope: Scope, project_catalog: Option<&str>) -> Str
          - `{OUT_DIR}/hallazgos.json`: lista de objetos `{{\"id\", \"titulo\", \"severidad\", \"estado\", \"archivo\", \"linea\", \"familia\", \"resumen\"}}` \
          (todos los hallazgos de esta y las anteriores auditorías que sigan abiertos).\n\
          - `{OUT_DIR}/INDICE.md`: tabla ordenada por severidad y las cadenas de ataque.\n\
-         Al final, en el chat: las cadenas y los hallazgos Críticos/Altos primero, en pocas líneas cada uno, con su archivo.\n\n\
+         Después, en el chat: las cadenas y los hallazgos Críticos/Altos primero, en pocas líneas cada uno, con su archivo.\n\n\
+         **6. Saneamiento.** Pregúntame con la herramienta de preguntas (selección múltiple) qué hallazgos sanear, con los Críticos y Altos \
+         recomendados. Para los que elija:\n\
+         - Crea una rama nueva desde la actual (`seguridad/<ID-o-fecha>`); si hay cambios sin commitear, pregúntame antes de tocar nada.\n\
+         - Corrige la causa, no el síntoma: la operación atómica o la transacción, la verificación de firma, el filtro por dueño, la validación \
+         en el servidor, el límite. Arregla también las variantes encontradas. Cambio mínimo, con el estilo y la arquitectura del proyecto.\n\
+         - Agrega un test que reproduzca el ataque y falle sin el arreglo (si el proyecto tiene tests), y corre los tests y el build del proyecto.\n\
+         - Un commit por hallazgo con su ID en el mensaje. Sin push.\n\
+         - Actualiza el hallazgo (estado **Saneado**, el commit y cómo se verificó) en su archivo, en `hallazgos.json` y en `INDICE.md`.\n\
+         - Si un arreglo necesita algo fuera del código (rotar una clave, config de producción, cambio con el proveedor), no lo inventes: \
+         déjalo escrito como pendiente con los pasos exactos.\n\n\
          ## Familias de ataque\n\n"
     ));
     for (name, playbook) in FAMILIES {
@@ -216,6 +243,9 @@ pub fn local_catalog(dir: &Path) -> Option<String> {
 }
 
 /// Shown in the chat instead of the whole prompt.
+/// The model the audit runs on: the most capable one.
+pub const MODEL: &str = "opus";
+
 pub fn shown(project: &str, scope: Scope) -> String {
     match scope {
         Scope::Full => format!("🛡 Auditoría de seguridad completa · {project}"),
@@ -230,8 +260,12 @@ mod tests {
     #[test]
     fn prompt_has_rules_phases_families_and_project_catalog() {
         let p = prompt("Bemovil", Scope::Full, Some("- El saldo se descuenta en dos pasos en ventas.ts"));
-        assert!(p.contains("No modifiques el código del proyecto"));
+        assert!(p.contains("Hasta la fase 6 no modifiques"));
+        assert!(p.contains("Saneamiento"));
+        assert!(p.contains("Solo impacto real"));
         assert!(p.contains("Verificación adversaria"));
+        assert!(p.starts_with("ultrathink"));
+        assert!(p.contains("varias rondas"));
         assert!(p.contains("hallazgos.json"));
         for (name, _) in FAMILIES {
             assert!(p.contains(name), "{name}");
