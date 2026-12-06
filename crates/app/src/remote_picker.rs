@@ -27,6 +27,8 @@ pub enum RemotePickerEvent {
     AddHost,
     /// "Configurar hosts SSH…": open ~/.ssh/config in a tab.
     ConfigureHosts,
+    /// [`RemotePicker::reconnect`]: the connection is open again.
+    Connected,
     Dismiss,
 }
 
@@ -51,6 +53,8 @@ pub struct RemotePicker {
     hosts: Vec<(SshServer, String)>,
     selected: usize,
     error: Option<String>,
+    /// Only log in again (a restored remote project): no folder browsing afterwards.
+    reconnect: bool,
     _task: Option<Task<()>>,
     _sub: Subscription,
 }
@@ -79,7 +83,17 @@ impl RemotePicker {
                 hosts.push((s, detail));
             }
         }
-        Self { input, stage: Stage::Hosts, hosts, selected: 0, error: None, _task: None, _sub: sub }
+        Self { input, stage: Stage::Hosts, hosts, selected: 0, error: None, reconnect: false, _task: None, _sub: sub }
+    }
+
+    /// Ask for `server`'s password and connect (a remote project restored at startup whose
+    /// server wants one); emits [`RemotePickerEvent::Connected`].
+    pub fn reconnect(server: SshServer, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(Vec::new(), window, cx);
+        this.reconnect = true;
+        this.stage = Stage::Password { server, error: None };
+        this.set_input("", "Contraseña", true, cx);
+        this
     }
 
     fn query(&self, cx: &App) -> String {
@@ -204,6 +218,7 @@ impl RemotePicker {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match res {
+                Ok(_) if this.reconnect => cx.emit(RemotePickerEvent::Connected),
                 Ok((conn, start)) => {
                     this.stage = Stage::Folder { server, conn, dir: String::new(), entries: Vec::new(), loading: true, error: None };
                     this.load(start, cx);

@@ -46,15 +46,24 @@ impl Auth {
     /// Set up an `ssh` command for this auth: the askpass environment (the `BatchMode`
     /// option comes from [`crate::base_options`]).
     pub fn apply(&self, cmd: &mut Command) {
-        if let Auth::Askpass { program, env } = self {
-            cmd.env("SSH_ASKPASS", program).env("SSH_ASKPASS_REQUIRE", "force");
-            // Some OpenSSH builds only use askpass when DISPLAY is set.
-            if std::env::var_os("DISPLAY").is_none() {
-                cmd.env("DISPLAY", ":0");
-            }
-            cmd.envs(env.iter().map(|(k, v)| (k, v)));
-        }
+        cmd.envs(self.env_vars());
     }
+
+    /// The environment [`apply`](Self::apply) sets (empty for [`Auth::Batch`]), for an ssh
+    /// started some other way (a terminal).
+    pub fn env_vars(&self) -> Vec<(String, String)> {
+        let Auth::Askpass { program, env } = self else { return Vec::new() };
+        let mut v = vec![("SSH_ASKPASS".to_string(), program.to_string_lossy().into_owned()), ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string())];
+        // Some OpenSSH builds only use askpass when DISPLAY is set.
+        if std::env::var_os("DISPLAY").is_none() {
+            v.push(("DISPLAY".into(), ":0".into()));
+        }
+        v.extend(env.iter().cloned());
+        v
+    }
+
+    /// Every variable [`env_vars`](Self::env_vars) may set (to clear a stale one).
+    pub const ENV_KEYS: [&str; 5] = ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY", crate::askpass::TOKEN_ENV, crate::askpass::PORT_ENV];
 
     pub fn is_batch(&self) -> bool {
         matches!(self, Auth::Batch)

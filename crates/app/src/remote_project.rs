@@ -75,6 +75,15 @@ pub fn auth_for(server: &SshServer) -> Auth {
     }
 }
 
+/// Set `env` (a terminal's) so its `ssh` to `server` logs in with the session's password, if
+/// there is one; clears a previous, already used askpass token either way.
+pub fn set_askpass_env(server: &SshServer, env: &mut HashMap<String, String>) {
+    for k in Auth::ENV_KEYS {
+        env.remove(k);
+    }
+    env.extend(auth_for(server).env_vars());
+}
+
 /// Connection for a remote project's operation, as an error message when it can't (the user
 /// reconnects from the host picker if a password is needed again).
 pub fn conn(server: &SshServer) -> Result<Arc<Connection>, String> {

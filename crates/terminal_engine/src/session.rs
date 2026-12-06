@@ -356,6 +356,14 @@ impl TerminalSession {
         Self::spawn(self.config.clone(), self.dims, self.palette.clone())
     }
 
+    /// [`spawn_again`](Self::spawn_again) with the environment adjusted first (e.g. a fresh
+    /// one-shot askpass token for ssh).
+    pub fn spawn_again_with(&self, env: impl FnOnce(&mut HashMap<String, String>)) -> Result<(Self, UnboundedReceiver<Event>)> {
+        let mut config = self.config.clone();
+        env(&mut config.env);
+        Self::spawn(config, self.dims, self.palette.clone())
+    }
+
     /// Theme switch: later snapshots and OSC 4/10/11 color queries use the new palette.
     /// Programs that enabled DEC mode 2031 (Claude Code, neovim…) get a light/dark report.
     pub fn set_palette(&mut self, palette: Palette) {

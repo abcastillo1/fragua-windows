@@ -721,7 +721,8 @@ impl TerminalView {
         self.reconnect_task = None;
         let Some(r) = self.reconnect.as_mut() else { return };
         r.started = std::time::Instant::now();
-        match self.session.spawn_again() {
+        let server = r.server.clone();
+        match self.session.spawn_again_with(|env| crate::remote_project::set_askpass_env(&server, env)) {
             Ok((session, rx)) => {
                 // The old session already ended (ssh exited); dropping it closes its console.
                 self.session = session;

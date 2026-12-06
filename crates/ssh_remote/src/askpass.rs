@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::connection::Auth;
 
 pub const TOKEN_ENV: &str = "FRAGUA_ASKPASS_TOKEN";
-const PORT_ENV: &str = "FRAGUA_ASKPASS_PORT";
+pub const PORT_ENV: &str = "FRAGUA_ASKPASS_PORT";
 const LIFETIME: Duration = Duration::from_secs(60);
 
 /// Serve `secret` once to the helper and return the [`Auth`] that makes ssh use it.

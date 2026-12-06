@@ -303,6 +303,11 @@ pub struct Workspace {
     pending_restore: Option<String>,
     /// Windows: message the next terminal's PowerShell prints above its first prompt.
     pending_notice: Option<String>,
+    /// The next terminal is an ssh to this server: give it the session's password (askpass).
+    pending_ssh: Option<workspace_state::SshServer>,
+    /// A remote project's server wants its password again (restored at startup): asked from
+    /// render, which has a window.
+    remote_password_for: Option<workspace_state::SshServer>,
     /// Repos found by rediscovery, applied to the Git panel when a window is at hand.
     pending_git_repos: Option<Vec<(String, PathBuf)>>,
     /// Launcher action waiting for its project to become active.
@@ -453,6 +458,8 @@ impl Workspace {
             next_terminal_id: 1,
             pending_restore: None,
             pending_notice: None,
+            pending_ssh: None,
+            remote_password_for: None,
             pending_git_repos: None,
             pending_launch: None,
             tools_panel: None,
@@ -1058,7 +1065,10 @@ impl Workspace {
         let session = ssh_remote::session_name(&format!("{}-{}-{}", server.id, std::process::id(), self.next_terminal_id));
         let args = ssh_remote::persistent_shell_args_in(server, &session, dir);
         let label = server.name.clone();
-        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), window, cx)?;
+        self.pending_ssh = Some(server.clone());
+        let view = self.spawn_terminal_with(None, None, Some(("ssh".into(), args)), window, cx);
+        self.pending_ssh = None;
+        let view = view?;
         let server = server.clone();
         view.update(cx, |t, cx| {
             t.label = Some(format!("ssh · {label}"));
@@ -1121,6 +1131,9 @@ impl Workspace {
                 env.insert("JT_MCP_CONFIG".into(), cfg.to_string_lossy().into_owned());
             }
             env.extend(p.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        if let Some(server) = self.pending_ssh.take() {
+            crate::remote_project::set_askpass_env(&server, &mut env);
         }
         // Windows: PowerShell with Fragua's prompt integration (block markers, cwd).
         let program = program.or_else(|| cfg!(windows).then(crate::shell_integration::windows_shell));
@@ -4135,7 +4148,17 @@ impl Workspace {
             self.remote_loading.insert(dir.clone());
             let server = root.server.clone();
             cx.spawn(async move |this, cx| {
-                let res = cx.background_executor().spawn(async move { crate::remote_project::conn(&server).and_then(|c| c.list(&remote).map_err(|e| e.to_string())) }).await;
+                let s2 = server.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        match crate::remote_project::connect(&s2, None) {
+                            Ok(c) => c.list(&remote).map_err(|e| (false, e.to_string())),
+                            Err(ssh_remote::connection::ConnectError::NeedsPassword(m)) => Err((true, m)),
+                            Err(ssh_remote::connection::ConnectError::Other(m)) => Err((false, format!("{}: {m}", s2.name))),
+                        }
+                    })
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     this.remote_loading.remove(&dir);
                     match res {
@@ -4147,10 +4170,17 @@ impl Workspace {
                                 .collect();
                             this.dir_cache.insert(dir, Rc::new(entries));
                         }
-                        Err(e) => {
+                        Err((needs_password, e)) => {
                             // Cache the empty listing so a dead connection isn't retried each frame.
                             this.dir_cache.insert(dir, Rc::new(Vec::new()));
-                            this.error = Some(e.into());
+                            if needs_password {
+                                // Ask for the password (once) instead of an error banner.
+                                if this.remote_picker.is_none() {
+                                    this.remote_password_for = Some(server);
+                                }
+                            } else {
+                                this.error = Some(e.into());
+                            }
                         }
                     }
                     cx.notify();
@@ -4201,6 +4231,37 @@ impl Workspace {
         true
     }
 
+    /// Ask for a remote project's password (its server wants one and no connection is open,
+    /// e.g. just after starting), then list its folders again.
+    fn ask_remote_password(&mut self, server: workspace_state::SshServer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_picker.is_some() {
+            return;
+        }
+        let picker = cx.new(|cx| crate::remote_picker::RemotePicker::reconnect(server, window, cx));
+        let sub = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+            use crate::remote_picker::RemotePickerEvent as E;
+            match event {
+                E::Connected => {
+                    this.remote_picker = None;
+                    this.error = None;
+                    // The empty listings cached while it was down: fetch them again.
+                    let remote: Vec<PathBuf> = this.dir_cache.keys().filter(|d| this.remote_for(d).is_some()).cloned().collect();
+                    for d in remote {
+                        this.dir_cache.remove(&d);
+                    }
+                    this.focus_main(window, cx);
+                }
+                _ => {
+                    this.remote_picker = None;
+                    this.focus_main(window, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.remote_picker = Some((picker, sub));
+        cx.notify();
+    }
+
     fn connect_remote(&mut self, _: &ConnectRemote, window: &mut Window, cx: &mut Context<Self>) {
         if self.remote_picker.take().is_some() {
             self.focus_main(window, cx);
@@ -4239,7 +4300,7 @@ impl Workspace {
                     }
                     this.open_file(&path, true, window, cx);
                 }
-                E::Dismiss => {
+                E::Connected | E::Dismiss => {
                     this.remote_picker = None;
                     this.focus_main(window, cx);
                 }
@@ -5487,6 +5548,9 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waiting = self.terminals.values().flat_map(|t| t.tabs.iter()).filter(|t| t.read(cx).attention.is_some()).count();
         crate::claude_bridge::set_dock_count(cx.entity_id().as_u64(), waiting);
+        if let Some(server) = self.remote_password_for.take() {
+            self.ask_remote_password(server, window, cx);
+        }
         if let Some((jid, name)) = self.pending_chat.take() {
             self.open_chat(&jid, &name, window, cx);
         }
