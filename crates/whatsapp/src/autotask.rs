@@ -178,6 +178,7 @@ mod tests {
             status: MsgStatus::None,
             edited: false,
             forwarded: 0,
+            mentions: Vec::new(),
             media: None,
             mime: None,
             file_name: None,

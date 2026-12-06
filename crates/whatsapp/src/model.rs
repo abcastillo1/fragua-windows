@@ -186,6 +186,16 @@ pub struct ChatMessage {
     pub reactions: Vec<Reaction>,
     /// Whisper transcription of a voice note (None = not done yet; "" = nothing understood).
     pub transcript: Option<String>,
+    /// `@mentions` in `text`, already resolved to names.
+    pub mentions: Vec<Mention>,
+}
+
+/// An `@mention` in a message's `text` (byte range of the shown `@Name`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Mention {
+    pub range: std::ops::Range<usize>,
+    /// Mentions the account owner.
+    pub me: bool,
 }
 
 impl ChatMessage {

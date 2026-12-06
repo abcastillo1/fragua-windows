@@ -955,6 +955,17 @@ async fn on_event(shared: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         Event::PairError(e) => shared.set_status(Status::Error(format!("No se pudo vincular: {}", e.error))),
         Event::Connected(_) => {
             shared.store.set_meta("paired", "1");
+            // Our own ids and name, to show "@me" mentions with our name.
+            let me = client.persistence_manager().get_device_snapshot();
+            if let Some(j) = &me.lid {
+                shared.store.set_meta("me_lid", j.user.as_str());
+            }
+            if let Some(j) = &me.pn {
+                shared.store.set_meta("me_pn", j.user.as_str());
+            }
+            if !me.push_name.is_empty() {
+                shared.store.set_meta("me_name", &me.push_name);
+            }
             shared.set_status(Status::Connected);
             let (s, c) = (shared.clone(), client.clone());
             tokio::spawn(async move { after_connect(&s, &c).await });
