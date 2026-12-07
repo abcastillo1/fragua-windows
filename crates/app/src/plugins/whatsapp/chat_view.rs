@@ -943,6 +943,7 @@ impl ChatView {
                 .border_1()
                 .border_color(theme::rgb(theme::BORDER))
                 .shadow_lg()
+                .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.ask = None;
                     cx.notify();
@@ -2367,6 +2368,7 @@ impl ChatView {
             .border_1()
             .border_color(theme::rgb(theme::BORDER))
             .shadow_lg()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.phone_pop = None;
                 cx.notify();
@@ -2987,6 +2989,7 @@ impl ChatView {
             .border_1()
             .border_color(theme::rgb(theme::BORDER))
             .shadow_lg()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.react_bar = None;
                 this.react_more = false;
@@ -3051,6 +3054,7 @@ impl ChatView {
             .border_1()
             .border_color(theme::rgb(theme::BORDER))
             .shadow_lg()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
@@ -3151,6 +3155,7 @@ impl ChatView {
             .border_1()
             .border_color(theme::rgb(theme::BORDER))
             .shadow_lg()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();

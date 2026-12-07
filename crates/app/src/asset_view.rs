@@ -723,6 +723,7 @@ impl AssetView {
             .border_1()
             .border_color(theme::rgb(theme::BORDER))
             .shadow_lg()
+            .occlude()
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| close(this, cx)));
         if self.kind == AssetKind::Image {
             list = list.child(item("asset-m-copy", "Copiar imagen").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

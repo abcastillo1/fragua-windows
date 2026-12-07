@@ -3224,6 +3224,7 @@ impl Workspace {
             .shadow_lg()
             .flex()
             .flex_col()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.context_menu = None;
                 cx.notify();
@@ -3315,6 +3316,7 @@ impl Workspace {
             .shadow_lg()
             .flex()
             .flex_col()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.term_menu = None;
                 cx.notify();
@@ -3352,6 +3354,7 @@ impl Workspace {
             .shadow_lg()
             .flex()
             .flex_col()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.project_menu = None;
                 cx.notify();
@@ -3421,6 +3424,7 @@ impl Workspace {
             .shadow_lg()
             .flex()
             .flex_col()
+            .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.new_tab_menu = None;
                 cx.notify();
