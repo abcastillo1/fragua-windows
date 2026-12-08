@@ -580,6 +580,7 @@ pub fn frame_end(suppress: bool) -> impl IntoElement {
                 }
             });
             crate::plugins::video_editor::webview::end_frame(host, suppress, g);
+            crate::plugins::browser::webview::end_frame(host, suppress, g);
             GEN.with(|c| c.set(g + 1));
         },
     )

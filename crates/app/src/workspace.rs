@@ -108,6 +108,8 @@ actions!(
         OpenHttpClient,
         OpenClipboardHistory,
         OpenAgenda,
+        NewBrowserTab,
+        ImportBraveData,
     ]
 );
 
@@ -118,6 +120,8 @@ fn clock_now() -> (i64, i64) {
 }
 
 const SCRATCH: &str = "";
+/// Fragua's Dock strip at the bottom (plugin "Ventana y Dock").
+const DOCK_STRIP_HEIGHT: f32 = 52.;
 const TOP_BAR_HEIGHT: f32 = 38.;
 const ROW_HEIGHT: f32 = 28.;
 const MIN_SIDEBAR: f32 = 160.;
@@ -237,6 +241,9 @@ pub struct Workspace {
     term_menu: Option<(gpui::Point<gpui::Pixels>, Entity<TerminalView>)>,
     /// Project dropdown under the sidebar title (anchor position).
     project_menu: Option<gpui::Point<gpui::Pixels>>,
+    running_apps: Vec<crate::plugins::desktop::RunningApp>,
+    /// Fragua's windows (one project each) for the Dock strip.
+    project_windows: Vec<crate::plugins::desktop::ProjectWindow>,
     name_prompt: Option<NamePrompt>,
     sidebar_mode: SidebarMode,
     /// Repaints the Claude sessions board every second while it's visible.
@@ -264,6 +271,8 @@ pub struct Workspace {
     /// Video-editor mode (plugin `video-editor`): the editor replaces the sidebar and the editor area.
     video_editor: Option<Entity<crate::plugins::video_editor::editor::VideoEditor>>,
     video_mode: bool,
+    /// Browser plugin: while a browser tab is in front, hide the sidebar and the terminal panel.
+    browser_full: bool,
     video_panel: Option<Entity<crate::plugins::video_editor::panel::VideoPanel>>,
     video_panel_active: bool,
     video_dirs: std::cell::RefCell<HashMap<PathBuf, (bool, std::time::Instant)>>,
@@ -368,6 +377,9 @@ impl Workspace {
             // A closed window no longer counts toward the Dock badge.
             cx.on_release(move |_, _| crate::claude_bridge::set_dock_count(dock_owner, 0)),
             cx.observe_window_bounds(window, |this, window, _| {
+                if crate::plugins::desktop::always_full() {
+                    crate::plugins::desktop::fill_screen(window);
+                }
                 if let WindowBounds::Windowed(b) = window.window_bounds() {
                     this.state.window = Some(WindowGeometry {
                         x: b.origin.x.into(),
@@ -380,6 +392,9 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
                 this.stay_awake.set(active);
+                if crate::plugins::desktop::always_full() {
+                    crate::plugins::desktop::fill_screen(window);
+                }
                 // Repaint so a shared video player moves to the window just focused.
                 cx.notify();
                 if active {
@@ -403,8 +418,11 @@ impl Workspace {
             new_tab_menu: None,
             term_menu: None,
             project_menu: None,
+            running_apps: Vec::new(),
+            project_windows: Vec::new(),
             name_prompt: None,
             sidebar_mode: SidebarMode::Files,
+            browser_full: false,
             board_tick: None,
             quick_open: None,
             palette: None,
@@ -514,6 +532,18 @@ impl Workspace {
         this.ide = crate::claude_bridge::start(window, cx);
         this.ensure_project_loaded(window, cx);
         this.sync_ide(cx);
+        // Plugin "Ventana y Dock": keep the window on the whole screen (the usable area changes
+        // when the Dock hides) and count the open apps.
+        cx.spawn_in(window, async move |this, cx| {
+            gpui::Timer::after(std::time::Duration::from_millis(300)).await;
+            loop {
+                if this.update_in(cx, |this, window, cx| this.desktop_tick(window, cx)).is_err() {
+                    break;
+                }
+                gpui::Timer::after(std::time::Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
         // Project schedules: lock/close projects when their hours end.
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -748,6 +778,16 @@ impl Workspace {
             let active = self.active_project().and_then(|p| p.active_file).unwrap_or(0);
             for f in files.into_iter().filter(|f| f.is_file()) {
                 self.open_file(&f, false, window, cx);
+            }
+            let browser = crate::plugins::browser::enabled() && crate::plugins::setting(crate::plugins::BROWSER, "restore_tabs");
+            let urls: Vec<String> = if browser { self.active_project().map(|p| p.browser_tabs.clone()).unwrap_or_default() } else { Vec::new() };
+            for url in urls {
+                // Not loaded until first shown.
+                let page = cx.new(|cx| crate::plugins::browser::page::BrowserPage::new(Some(url), None, false, window, cx));
+                let font_size = self.font_size;
+                let view = cx.new(|cx| EditorView::new_browser(page, font_size, cx));
+                self.subscribe_editor(&view, window, cx);
+                self.editors.entry(key.clone()).or_default().tabs.push(view);
             }
             if let Some(tabs) = self.editors.get_mut(&key) {
                 tabs.active = active.min(tabs.tabs.len().saturating_sub(1));
@@ -1485,7 +1525,11 @@ impl Workspace {
             self.video_offer = None;
         }
         let media = plugins::enabled(MEDIA);
+        if plugins::desktop::always_full() {
+            plugins::desktop::fill_screen(window);
+        }
         if app_wide {
+            plugins::desktop::apply_dock();
             if media {
                 if crate::music::global(cx).is_none() {
                     crate::music::init(cx);
@@ -1548,6 +1592,14 @@ impl Workspace {
         }
         if self.primary {
             self.apply_blocked_websites(cx);
+        }
+        if plugins::enabled(plugins::BROWSER) {
+            if app_wide {
+                crate::plugins::browser::init(cx);
+                crate::plugins::browser::webview::apply_settings();
+            }
+        } else {
+            self.close_browser_tabs(window, cx);
         }
         cx.notify();
     }
@@ -1732,6 +1784,173 @@ impl Workspace {
             let focus = view.read(cx).focus.clone();
             crate::editor_view::Page { key: "agenda".into(), title: "Agenda y correo".into(), icon: "icons/calendar.svg", color: 0x4285f4, view: view.into(), focus: Some(focus) }
         });
+    }
+
+    /// A link opened in Fragua (plugin `browser`): a new tab in front, loading `url`. None: an
+    /// empty tab with the cursor in its address bar.
+    pub(crate) fn open_browser(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_browser_tab(url, None, false, window, cx);
+    }
+
+
+    /// Browser tab after the active one. `popup`: the view a page opened (window.open,
+    /// target=_blank); `background`: ⌘-click (stays behind, loads when first shown).
+    pub(crate) fn open_browser_tab(
+        &mut self,
+        url: Option<String>,
+        popup: Option<u64>,
+        background: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::plugins::browser::page::BrowserPage>> {
+        if !crate::plugins::browser::enabled() {
+            return None;
+        }
+        if self.video_mode {
+            self.video_mode = false;
+        }
+        self.diff_active = false;
+        let empty = url.is_none() && popup.is_none();
+        let page = cx.new(|cx| crate::plugins::browser::page::BrowserPage::new(url, popup, !background, window, cx));
+        let font_size = self.font_size;
+        let view = cx.new(|cx| EditorView::new_browser(page.clone(), font_size, cx));
+        self.subscribe_editor(&view, window, cx);
+        let tabs = self.editors.entry(self.active_key()).or_default();
+        let at = if tabs.tabs.is_empty() { 0 } else { (tabs.active + 1).min(tabs.tabs.len()) };
+        tabs.tabs.insert(at, view);
+        if !background {
+            tabs.active = at;
+            if empty {
+                page.update(cx, |p, cx| p.focus_address(window, cx));
+            } else {
+                window.focus(&page.read(cx).focus);
+            }
+        } else if at <= tabs.active && tabs.tabs.len() > 1 {
+            tabs.active += 1;
+        }
+        self.sync_browser_full(cx);
+        self.persist(cx);
+        cx.notify();
+        Some(page)
+    }
+
+    /// Browser pages of the active project, in tab order (Claude's browser tools).
+    pub(crate) fn browser_pages(&self, cx: &App) -> Vec<Entity<crate::plugins::browser::page::BrowserPage>> {
+        self.editors.get(&self.active_key()).map(|t| t.tabs.iter().filter_map(|e| e.read(cx).browser.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The browser page in front, if the active editor tab is one.
+    pub(crate) fn front_browser_page(&self, cx: &App) -> Option<Entity<crate::plugins::browser::page::BrowserPage>> {
+        if self.diff_active || self.video_mode {
+            return None;
+        }
+        self.active_editor().and_then(|e| e.read(cx).browser.clone())
+    }
+
+    /// Closes the tab of `page` (its web process ends).
+    pub(crate) fn close_browser_page(&mut self, page: &Entity<crate::plugins::browser::page::BrowserPage>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.editors.values().flat_map(|t| t.tabs.iter()).find(|e| e.read(cx).browser.as_ref() == Some(page)).cloned();
+        if let Some(view) = view {
+            self.remove_editor(&view, window, cx);
+        }
+    }
+
+    /// Brings the tab of `page` to the front.
+    pub(crate) fn show_browser_page(&mut self, page: &Entity<crate::plugins::browser::page::BrowserPage>, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.active_key();
+        let ix = self.editors.get(&key).and_then(|t| t.tabs.iter().position(|e| e.read(cx).browser.as_ref() == Some(page)));
+        if let Some(ix) = ix {
+            self.video_mode = false;
+            self.select_editor(ix, window, cx);
+        }
+    }
+
+    /// Brings Brave's sessions (cookies) and history into Fragua's browser.
+    fn import_brave_data(&mut self, _: &ImportBraveData, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx.background_executor().spawn(async { crate::plugins::browser::import::read() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let denied = matches!(&res, Err(e) if e.to_string() == crate::plugins::browser::import::NO_ACCESS);
+                let (level, msg) = match res {
+                    Ok(data) => {
+                        let cookies = crate::plugins::browser::webview::import_cookies(&data.cookies);
+                        let pages = crate::plugins::browser::history::import(data.visits);
+                        // Open pages pick up the sessions on reload.
+                        for p in this.browser_pages(cx) {
+                            if let Some(w) = p.read(cx).web() {
+                                w.reload();
+                            }
+                        }
+                        let mut m = format!("Perfil “{}”: {cookies} cookies y {pages} páginas nuevas en el historial.", data.profile);
+                        if data.failed > 0 {
+                            m.push_str(&format!(" {} cookies no se pudieron leer.", data.failed));
+                        }
+                        (gpui::PromptLevel::Info, m)
+                    }
+                    Err(e) => (gpui::PromptLevel::Warning, e.to_string()),
+                };
+                if denied {
+                    let answer = window.prompt(level, "Importar de Brave", Some(&msg), &["Abrir Ajustes", "Cancelar"], cx);
+                    cx.spawn(async move |_, _| {
+                        if answer.await == Ok(0) {
+                            crate::plugins::browser::import::open_privacy_settings();
+                        }
+                    })
+                    .detach();
+                } else {
+                    let _ = window.prompt(level, "Importar de Brave", Some(&msg), &["OK"], cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn new_browser_tab(&mut self, _: &NewBrowserTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_browser(None, window, cx);
+    }
+
+    /// Full-size layout applies while a browser tab is in front.
+    fn browser_in_front(&self, cx: &App) -> bool {
+        !self.video_mode && !self.diff_active && self.active_editor().is_some_and(|e| e.read(cx).browser.is_some())
+    }
+
+    fn toggle_browser_full(&mut self, cx: &mut Context<Self>) {
+        self.browser_full = !self.browser_full;
+        self.sync_browser_full(cx);
+        cx.notify();
+    }
+
+    /// Tells the browser tabs whether full size is on (their button shows it).
+    fn sync_browser_full(&mut self, cx: &mut Context<Self>) {
+        let full = self.browser_full;
+        let pages: Vec<_> = self.editors.values().flat_map(|t| t.tabs.iter()).filter_map(|e| e.read(cx).browser.clone()).collect();
+        for p in pages {
+            p.update(cx, |p, cx| {
+                if p.full != full {
+                    p.full = full;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Plugin switched off: its tabs close (their pages and memory go with them).
+    fn close_browser_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut any = false;
+        for tabs in self.editors.values_mut() {
+            let before = tabs.tabs.len();
+            Self::shut_browser_pages(&tabs.tabs, cx);
+            tabs.tabs.retain(|e| e.read(cx).browser.is_none());
+            if tabs.tabs.len() != before {
+                any = true;
+                tabs.active = tabs.active.min(tabs.tabs.len().saturating_sub(1));
+            }
+        }
+        if any {
+            self.browser_full = false;
+            self.focus_main(window, cx);
+            cx.notify();
+        }
     }
 
     /// Open (or focus) a WhatsApp conversation as an editor tab.
@@ -2395,6 +2614,11 @@ impl Workspace {
                 this.pending_chat = Some((jid.clone(), name.clone()));
                 cx.notify();
             }
+            EditorEvent::OpenBrowser { url, popup, background } => {
+                this.open_browser_tab(url.clone(), *popup, *background, window, cx);
+            }
+            EditorEvent::CloseSelf => this.remove_editor(view, window, cx),
+            EditorEvent::ToggleBrowserFull => this.toggle_browser_full(cx),
         });
         self._subscriptions.push(sub);
     }
@@ -2593,7 +2817,16 @@ impl Workspace {
         }
     }
 
+    /// Closes the browser pages among `views` (their web processes end now).
+    fn shut_browser_pages<'a>(views: impl IntoIterator<Item = &'a Entity<EditorView>>, cx: &mut App) {
+        let pages: Vec<_> = views.into_iter().filter_map(|v| v.read(cx).browser.clone()).collect();
+        for p in pages {
+            p.update(cx, |p, _| p.shut());
+        }
+    }
+
     fn remove_editor(&mut self, view: &Entity<EditorView>, window: &mut Window, cx: &mut Context<Self>) {
+        Self::shut_browser_pages([view], cx);
         for tabs in self.editors.values_mut() {
             tabs.remove(view);
         }
@@ -2662,7 +2895,9 @@ impl Workspace {
         let old = self.active_key();
         self.persist(cx); // records terminal cwds and open files of the old project
         self.terminals.remove(&old);
-        self.editors.remove(&old);
+        if let Some(tabs) = self.editors.remove(&old) {
+            Self::shut_browser_pages(&tabs.tabs, cx);
+        }
         // Stops tsgo / oxlint servers of the project being left.
         self.lsp.clear();
         self.sync_server_status(cx);
@@ -2976,6 +3211,8 @@ impl Workspace {
             no_video: s.brave_no_video(),
             adult_filter: crate::plugins::setting(crate::plugins::WEBSITE_BLOCKER, "adult_filter"),
         });
+        // Fragua's browser follows the same rules: tabs on a site that just got blocked go blank.
+        crate::plugins::browser::webview::enforce_blocking();
     }
 
     /// settings.toml plus the website blocker's categories and custom profiles.
@@ -3363,6 +3600,258 @@ impl Workspace {
         Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }
 
+    /// Every 2 s: whole-screen window and the open apps (plugin "Ventana y Dock").
+    fn desktop_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::plugins::desktop;
+        if desktop::always_full() {
+            desktop::fill_screen(window);
+        }
+        let on = desktop::hide_dock();
+        let apps = if on { desktop::running_apps() } else { Vec::new() };
+        if apps != self.running_apps {
+            self.running_apps = apps;
+            cx.notify();
+        }
+        let wins = if on { self.list_project_windows(window, cx) } else { Vec::new() };
+        if wins != self.project_windows {
+            self.project_windows = wins;
+            cx.notify();
+        }
+    }
+
+    /// Fragua's windows in the order they were opened: this one (being updated, so read from
+    /// `self`) and the others.
+    fn list_project_windows(&self, window: &Window, cx: &App) -> Vec<crate::plugins::desktop::ProjectWindow> {
+        let me = window.window_handle();
+        let name = |p: Option<&workspace_state::Project>| p.map(|p| p.name.clone()).unwrap_or_else(|| "Fragua".into());
+        cx.windows()
+            .into_iter()
+            .filter_map(|h| {
+                if h == me {
+                    return Some(crate::plugins::desktop::ProjectWindow { window: h, name: name(self.active_project()), current: true });
+                }
+                let ws = h.downcast::<Workspace>()?;
+                let n = ws.read(cx).ok().map(|ws| name(ws.active_project()))?;
+                Some(crate::plugins::desktop::ProjectWindow { window: h, name: n, current: false })
+            })
+            .collect()
+    }
+
+    /// Fragua's own Dock (plugin "Ventana y Dock" with the macOS Dock hidden): a thin strip at
+    /// the bottom with Finder, the Trash and the open apps (click: go to it; ×: quit it).
+    fn render_dock_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::plugins::desktop;
+        if !desktop::hide_dock() {
+            return None;
+        }
+        // One Dock icon: grows a little and gets a background on hover; `quit` adds a × (top
+        // right, on hover) that quits the app.
+        let item = |id: gpui::ElementId, group: SharedString, path: Option<PathBuf>, tip: SharedString, quit: Option<gpui::AnyElement>| {
+            let g = group.clone();
+            div()
+                .id(id)
+                .group(group)
+                .relative()
+                .flex_none()
+                .size(px(42.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                .child(match path {
+                    Some(p) => gpui::img(p).size(px(32.)).object_fit(gpui::ObjectFit::Contain).group_hover(g, |s| s.size(px(36.))).into_any_element(),
+                    None => gpui::svg().path("icons/grid.svg").size(px(24.)).text_color(theme::rgb(theme::TEXT_MUTED)).into_any_element(),
+                })
+                .children(quit)
+                .tooltip(move |_, cx| cx.new(|_| crate::git_panel::DynTooltip(tip.clone())).into())
+        };
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(item("dock-finder".into(), "dock-finder".into(), desktop::finder_icon(), "Finder".into(), None).on_click(|_: &ClickEvent, _, _| desktop::open_finder()))
+            .child(item("dock-trash".into(), "dock-trash".into(), desktop::trash_icon(), "Papelera".into(), None).on_click(|_: &ClickEvent, _, _| desktop::open_trash()));
+        // WhatsApp lives here (not in the sidebar's row) with its unread count, like a Mac app.
+        if crate::plugins::enabled(crate::plugins::WHATSAPP) {
+            let unread = self.whatsapp_panel.as_ref().map(|p| p.read(cx).total_unread()).unwrap_or(0);
+            let on = self.sidebar_visible && self.sidebar_mode == SidebarMode::WhatsApp;
+            row = row.child(
+                div()
+                    .id("dock-whatsapp")
+                    .group("dock-whatsapp")
+                    .relative()
+                    .flex_none()
+                    .size(px(42.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme::rgb(theme::SELECTED)))
+                    .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                    .child(gpui::img("icons/app-whatsapp.svg").size(px(30.)).rounded(px(7.)).object_fit(gpui::ObjectFit::Contain).group_hover("dock-whatsapp", |s| s.size(px(33.))))
+                    .when(unread > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(0.))
+                                .right(px(0.))
+                                .h(px(17.))
+                                .min_w(px(17.))
+                                .px(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(theme::rgb(0xff3b30))
+                                .text_size(px(10.5))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(theme::rgb(0xffffff))
+                                .child(if unread > 99 { "99+".to_string() } else { unread.to_string() }),
+                        )
+                    })
+                    .tooltip(move |_, cx| {
+                        let label: SharedString = if unread > 0 { format!("WhatsApp · {unread} sin leer").into() } else { "WhatsApp".into() };
+                        cx.new(|_| crate::git_panel::DynTooltip(label)).into()
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.sidebar_visible && this.sidebar_mode == SidebarMode::WhatsApp {
+                            this.sidebar_mode = SidebarMode::Files;
+                        } else {
+                            this.sidebar_visible = true;
+                            this.show_whatsapp(cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        // Fragua's projects (its windows), like apps: icon + project name; click goes to it,
+        // × closes that window.
+        if !self.project_windows.is_empty() {
+            row = row.child(div().flex_none().w(px(1.)).h(px(26.)).mx(px(6.)).bg(theme::rgb(theme::BORDER)));
+            let fragua_icon = desktop::fragua_icon();
+            for (ix, pw) in self.project_windows.clone().into_iter().enumerate() {
+                let group: SharedString = format!("dock-project-{ix}").into();
+                let handle = pw.window;
+                let close = div()
+                    .id(("dock-project-close", ix))
+                    .absolute()
+                    .top(px(-3.))
+                    .right(px(-3.))
+                    .size(px(17.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme::rgb(0x3a3d44))
+                    .border_1()
+                    .border_color(theme::rgb(0x55585f))
+                    .invisible()
+                    .group_hover(group.clone(), |s| s.visible())
+                    .hover(|s| s.bg(theme::rgb(theme::DELETED)))
+                    .child(gpui::svg().path("icons/close.svg").size(px(8.)).text_color(theme::rgb(0xffffff)))
+                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Cerrar esta ventana")).into())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        if handle == window.window_handle() {
+                            this.on_close(cx);
+                            window.remove_window();
+                        } else {
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |root, window, cx| {
+                                    if let Ok(ws) = root.downcast::<Workspace>() {
+                                        ws.update(cx, |ws, cx| ws.on_close(cx));
+                                    }
+                                    window.remove_window();
+                                });
+                            });
+                        }
+                    }));
+                let g = group.clone();
+                row = row.child(
+                    div()
+                        .id(("dock-project", ix))
+                        .group(group)
+                        .relative()
+                        .flex_none()
+                        .h(px(42.))
+                        .max_w(px(200.))
+                        .pl(px(5.))
+                        .pr(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .rounded(px(9.))
+                        .cursor_pointer()
+                        .when(pw.current, |d| d.bg(theme::rgb(theme::SELECTED)))
+                        .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                        .child(match fragua_icon.clone() {
+                            Some(p) => gpui::img(p).flex_none().size(px(30.)).object_fit(gpui::ObjectFit::Contain).group_hover(g, |s| s.size(px(33.))).into_any_element(),
+                            None => gpui::svg().path("icons/grid.svg").size(px(22.)).text_color(theme::rgb(theme::TEXT_MUTED)).into_any_element(),
+                        })
+                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.5)).text_color(theme::rgb(if pw.current { theme::TEXT } else { theme::TEXT_MUTED })).child(pw.name.clone()))
+                        .child(close)
+                        .on_click(move |_: &ClickEvent, _, cx| {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            cx.activate(true);
+                        }),
+                );
+            }
+        }
+        if !self.running_apps.is_empty() {
+            row = row.child(div().flex_none().w(px(1.)).h(px(26.)).mx(px(6.)).bg(theme::rgb(theme::BORDER)));
+        }
+        for app in self.running_apps.clone() {
+            let pid = app.pid;
+            let key = pid as u32 as usize;
+            let group: SharedString = format!("dock-app-{pid}").into();
+            let quit = div()
+                .id(("dock-app-quit", key))
+                .absolute()
+                .top(px(-3.))
+                .right(px(-3.))
+                .size(px(17.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme::rgb(0x3a3d44))
+                .border_1()
+                .border_color(theme::rgb(0x55585f))
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .hover(|s| s.bg(theme::rgb(theme::DELETED)))
+                .child(gpui::svg().path("icons/close.svg").size(px(8.)).text_color(theme::rgb(0xffffff)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    desktop::quit_app(pid);
+                    // Gone right away; the next poll confirms (an app asking to save comes back).
+                    this.running_apps.retain(|a| a.pid != pid);
+                    cx.notify();
+                }))
+                .into_any_element();
+            row = row.child(item(("dock-app", key).into(), group, app.icon, app.name.clone().into(), Some(quit)).on_click(move |_: &ClickEvent, _, _| desktop::activate_app(pid)));
+        }
+        let strip = div()
+            .id("dock-strip")
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(DOCK_STRIP_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme::rgb(theme::TABBAR_BG))
+            .border_t_1()
+            .border_color(theme::rgb(theme::BORDER))
+            .occlude()
+            .child(row);
+        Some(strip.into_any_element())
+    }
+
     fn render_project_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let position = self.project_menu?;
         let active = self.state.active_project.clone();
@@ -3740,6 +4229,7 @@ impl Workspace {
         for (key, tabs) in &self.editors {
             let Some(project) = self.state.project_mut(key) else { continue };
             project.open_files = tabs.tabs.iter().filter_map(|e| e.read(cx).path().cloned()).collect();
+            project.browser_tabs = tabs.tabs.iter().filter_map(|e| e.read(cx).browser_info(cx).and_then(|(_, url)| url)).collect();
             project.active_file = Some(tabs.active);
         }
         // Only projects this window has open: the others' folders belong to other windows.
@@ -3936,7 +4426,9 @@ impl Workspace {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.terminals.remove(&id);
-                this.editors.remove(&id);
+                if let Some(tabs) = this.editors.remove(&id) {
+                    Self::shut_browser_pages(&tabs.tabs, cx);
+                }
                 this.state.remove_project(&id);
                 this.ensure_project_loaded(window, cx);
                 this.persist(cx);
@@ -4421,7 +4913,7 @@ impl Workspace {
                     .overflow_hidden()
                     .on_click(|e: &ClickEvent, window, _| {
                         if e.click_count() == 2 {
-                            window.titlebar_double_click();
+                            crate::plugins::desktop::titlebar_double_click(window);
                         }
                     })
                     .when_some(title_project, |d, (icon_path, name)| {
@@ -4553,7 +5045,7 @@ impl Workspace {
                         this.show_git(w, cx);
                     })))
                     .child(mode_tab("mode-servers", "icons/server.svg", "Servers", self.sidebar_mode == SidebarMode::Servers).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.show_servers(w, cx))))
-                    .when(wa_on, |d| d.child(mode_tab("mode-whatsapp", "icons/whatsapp.svg", "WhatsApp", self.sidebar_mode == SidebarMode::WhatsApp).when(wa_unread > 0, |d| d.child(
+                    .when(wa_on && !crate::plugins::desktop::hide_dock(), |d| d.child(mode_tab("mode-whatsapp", "icons/whatsapp.svg", "WhatsApp", self.sidebar_mode == SidebarMode::WhatsApp).when(wa_unread > 0, |d| d.child(
                         mode_badge(wa_unread, 0x1f9d55, 0xffffff),
                     )).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_whatsapp(cx))))),
             )
@@ -4631,7 +5123,7 @@ impl Workspace {
             .overflow_x_scroll()
             .on_click(|e: &ClickEvent, window, _| {
                 if e.click_count() == 2 {
-                    window.titlebar_double_click();
+                    crate::plugins::desktop::titlebar_double_click(window);
                 }
             });
         let video_tab = self.video_mode && self.video_editor.as_ref().is_some_and(|v| v.read(cx).has_studio());
@@ -4778,10 +5270,10 @@ impl Workspace {
             .border_b_1()
             .border_color(theme::rgb(theme::BORDER))
             .overflow_x_scroll()
-            .when(!self.sidebar_visible, |d| d.pl(px(78.)))
+            .when(!self.sidebar_visible || self.browser_full && self.browser_in_front(cx), |d| d.pl(px(78.)))
             .on_click(|e: &ClickEvent, window, _| {
                 if e.click_count() == 2 {
-                    window.titlebar_double_click();
+                    crate::plugins::desktop::titlebar_double_click(window);
                 }
             });
         for (ix, tab) in tabs.iter().enumerate() {
@@ -4795,10 +5287,14 @@ impl Workspace {
             };
             let full_path: Option<SharedString> = e.path().map(|p| p.display().to_string().into());
             let chat = e.chat_badge(cx);
+            let web = e.browser_info(cx);
+            let full_path = full_path.or_else(|| web.as_ref().and_then(|(_, u)| u.clone()).map(Into::into));
             let tab_ref = tab.clone();
-            let lead = match &chat {
-                Some((avatar, _)) => crate::wa_ui::avatar(avatar.as_ref(), &title, 18.),
-                None => icon(icon_path, icon_color),
+            let lead = match (&chat, &web) {
+                (Some((avatar, _)), _) => crate::wa_ui::avatar(avatar.as_ref(), &title, 18.),
+                (None, Some((Some(fav), _))) => gpui::img(fav.clone()).size(px(16.)).flex_none().rounded(px(3.)).into_any_element(),
+                (None, Some((None, _))) => icon("icons/globe.svg", 0x5ab0ff),
+                (None, None) => icon(icon_path, icon_color),
             };
             let unread = chat.map(|(_, n)| n).unwrap_or(0);
             bar = bar.child(
@@ -4859,6 +5355,29 @@ impl Workspace {
                         cx.stop_propagation();
                         this.close_diff(&CloseDiff, w, cx);
                     }))),
+            );
+        }
+        if crate::plugins::browser::enabled() {
+            bar = bar.child(
+                div()
+                    .id("new-browser-tab")
+                    .flex_none()
+                    .mb(px(7.))
+                    .ml(px(4.))
+                    .p(px(4.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .hover(|s| s.bg(theme::rgb(theme::HOVER)))
+                    .child(gpui::svg().path("icons/plus.svg").size(px(11.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                    .child(gpui::svg().path("icons/globe.svg").size(px(12.)).text_color(theme::rgb(theme::TEXT_MUTED)))
+                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::DynTooltip("Nuevo tab del navegador (⌘⇧B)".into())).into())
+                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        this.open_browser(None, w, cx);
+                    })),
             );
         }
         let content: AnyElement = match (self.diff.as_ref().filter(|_| self.diff_active), self.active_editor()) {
@@ -5173,11 +5692,13 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.window_title = title;
         }
-        let sidebar = (self.sidebar_visible && !self.video_mode).then(|| self.render_sidebar(window, cx));
+        let full = self.browser_full && self.browser_in_front(cx);
+        let sidebar = (self.sidebar_visible && !self.video_mode && !full).then(|| self.render_sidebar(window, cx));
         let context_menu = self.render_context_menu(cx);
         let new_tab_menu = self.render_new_tab_menu(cx);
         let term_menu = self.render_term_menu(cx);
         let project_menu = self.render_project_menu(cx);
+        let dock_strip = self.render_dock_strip(cx);
         let name_prompt = self.render_name_prompt(cx);
         let video = self.video_mode.then(|| self.video_editor.clone()).flatten();
         let video_overlay = video.as_ref().is_some_and(|v| v.read(cx).has_overlay());
@@ -5186,7 +5707,7 @@ impl Render for Workspace {
             None => self.render_editor_area(cx),
         };
         let video_banner = self.render_video_offer(cx);
-        let right = self.terminal_visible.then(|| self.render_terminal_panel(cx));
+        let right = (self.terminal_visible && !full).then(|| self.render_terminal_panel(cx));
         let resizing = self.resizing_sidebar || self.resizing_terminal || self.resizing_actions;
         // Native video players sit above GPUI content: hide them while an overlay is open.
         let overlay = self.palette.is_some() || self.quick_open.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || term_menu.is_some() || project_menu.is_some() || name_prompt.is_some() || video_overlay;
@@ -5200,6 +5721,7 @@ impl Render for Workspace {
             .bg(theme::rgb(theme::APP_BG))
             .font_family(theme::UI_FONT)
             .text_color(theme::rgb(theme::TEXT))
+            .when(dock_strip.is_some(), |d| d.pb(px(DOCK_STRIP_HEIGHT)))
             .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(|this, _: &NewWindow, window, cx| this.open_project_window(None, window, cx)))
             .on_action(cx.listener(|this, _: &NewFile, window, cx| this.new_untitled(window, cx)))
@@ -5227,6 +5749,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &OpenClipboardHistory, w, cx| this.open_clipboard(w, cx)))
             .on_action(cx.listener(|this, _: &OpenAgenda, w, cx| this.open_agenda(w, cx)))
+            .on_action(cx.listener(Self::new_browser_tab))
+            .on_action(cx.listener(Self::import_brave_data))
+            // A click on Fragua's own UI takes the keyboard back from a web page.
+            .capture_any_mouse_down(|_, window, _| crate::plugins::browser::webview::release_keyboard(window))
             .on_action(cx.listener(Self::close_diff))
             .on_action(cx.listener(|this, _: &ShowGit, w, cx| this.show_git(w, cx)))
             .on_action(cx.listener(|this, _: &ShowTools, w, cx| this.show_tools(w, cx)))
@@ -5318,7 +5844,7 @@ impl Render for Workspace {
                     )
             })
             .children(sidebar)
-            .when(self.sidebar_visible && !self.video_mode, |d| {
+            .when(self.sidebar_visible && !self.video_mode && !full, |d| {
                 d.child(
                     div()
                         .id("sidebar-resize")
@@ -5347,7 +5873,7 @@ impl Render for Workspace {
                 )
             })
             .child(center)
-            .when(self.terminal_visible, |d| {
+            .when(self.terminal_visible && !full, |d| {
                 d.child(
                     div()
                         .id("terminal-resize")
@@ -5418,6 +5944,7 @@ impl Render for Workspace {
                         .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(p)),
                 )
             })
+            .children(dock_strip)
             .children(video_banner)
             .children(context_menu)
             .children(new_tab_menu)

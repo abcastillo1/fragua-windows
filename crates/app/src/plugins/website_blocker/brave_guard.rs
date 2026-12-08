@@ -255,6 +255,18 @@ fn first_handoff(url: &str) -> bool {
     true
 }
 
+/// Fragua's own browser follows the same rules: is `url` blocked right now?
+pub fn blocks_url(url: &str) -> bool {
+    let Some(rules) = RULES.lock().unwrap().clone() else { return false };
+    url_host(url).is_some_and(|h| is_blocked(&h, &rules.blocked))
+}
+
+/// Guard script for a page of Fragua's browser (adult filter, no-video sites), if any applies.
+pub fn page_guard_js() -> Option<String> {
+    let rules = RULES.lock().unwrap().clone()?;
+    (rules.adult_filter || !rules.no_video.is_empty()).then(|| guard_js(&rules.no_video, rules.adult_filter))
+}
+
 /// Lowercase host of an http(s) URL.
 fn url_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;

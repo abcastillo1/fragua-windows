@@ -33,6 +33,7 @@ pub fn commands() -> Vec<Command> {
         Run::Action(a) if a.partial_eq(&w::ToggleMusic) => plugins::enabled(plugins::MEDIA),
         Run::Action(a) if a.partial_eq(&w::OpenClipboardHistory) => plugins::enabled(plugins::CLIPBOARD),
         Run::Action(a) if a.partial_eq(&w::OpenAgenda) => plugins::enabled(plugins::GOOGLE),
+        Run::Action(a) if a.partial_eq(&w::NewBrowserTab) || a.partial_eq(&w::ImportBraveData) => plugins::enabled(plugins::BROWSER),
         _ => true,
     });
     for m in plugins::external().into_iter().filter(|m| plugins::enabled(&m.id)) {
@@ -95,6 +96,8 @@ fn builtin_commands() -> Vec<Command> {
         c("HTTP: Cliente HTTP (colecciones de Postman)", "", Box::new(w::OpenHttpClient)),
         c("Portapapeles: Historial", "⌃⌘V", Box::new(w::OpenClipboardHistory)),
         c("Google: Agenda y correo", "", Box::new(w::OpenAgenda)),
+        c("Navegador: Nuevo tab", "⌘⇧B", Box::new(w::NewBrowserTab)),
+        c("Navegador: Importar sesiones (cookies) e historial de Brave", "", Box::new(w::ImportBraveData)),
         c("App: Settings (schedules, blocked websites)", "⌘,", Box::new(w::OpenSettings)),
         c("Project: Keep Project Open 1 More Hour (emergency)", "", Box::new(w::ExtendProjectHours)),
         c("Developer: Reload Window", "", Box::new(w::ReloadWindow)),

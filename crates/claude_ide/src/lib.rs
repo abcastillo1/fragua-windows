@@ -127,7 +127,12 @@ pub fn lock_dir() -> PathBuf {
 }
 
 fn file_url(p: &Path) -> String {
-    format!("file://{}", p.display())
+    // A web page (Fragua's browser) is sent as its own URL.
+    let s = p.display().to_string();
+    if s.starts_with("http://") || s.starts_with("https://") {
+        return s;
+    }
+    format!("file://{s}")
 }
 
 fn path_from_uri(s: &str) -> PathBuf {

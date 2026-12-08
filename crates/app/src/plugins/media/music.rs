@@ -1813,13 +1813,13 @@ pub fn open_link(url: &str, cx: &mut App) -> bool {
     true
 }
 
-/// `cx.open_url`, except that YouTube video links play in the player and WhatsApp links
-/// (wa.me…) open the chat in Fragua.
+/// `cx.open_url`, except that YouTube video links play in the player, WhatsApp links (wa.me…)
+/// open the chat in Fragua and, with the browser plugin on, web links open in a browser tab.
 pub fn open_url(url: &str, cx: &mut App) {
     if crate::plugins::whatsapp::wa_link::open_link(url, cx) {
         return;
     }
-    if !open_link(url, cx) {
+    if !open_link(url, cx) && !crate::plugins::browser::open_link(url, cx) {
         cx.open_url(url);
     }
 }

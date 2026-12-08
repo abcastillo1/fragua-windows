@@ -325,7 +325,7 @@ impl PortsPanel {
                     .font_family(theme::MONO_FONT)
                     .text_color(theme::rgb(if l.ours { theme::ACCENT } else { theme::TEXT_MUTED }))
                     .tooltip(move |_, cx| cx.new(|_| crate::git_panel::Tooltip(if local { "localhost only · click to open" } else { "open to the network · click to open" })).into())
-                    .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}")))
+                    .on_click(move |_, _, cx| crate::music::open_url(&format!("http://localhost:{port}"), cx))
                     .when(!local, |d| d.child(div().size(px(4.)).rounded_full().bg(theme::rgb(theme::MODIFIED))))
                     .child(port.to_string()),
             );

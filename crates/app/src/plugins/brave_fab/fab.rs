@@ -31,6 +31,39 @@ const FAB_JS: &str = include_str!("../../../assets/brave_fab.js");
 const TARGET: &str = "active tab of front window";
 /// How long after turning the plugin off (or launching with it off) open tabs get cleaned up.
 const CLEANUP: Duration = Duration::from_secs(10 * 60);
+const DESTROY_JS: &str = "(function(){if(window.__jtFabDestroy){window.__jtFabDestroy();window.__jtFabDestroy=null;}return '';})()";
+
+/// Where the button lives: Brave's active tab (never Fragua's own browser: there Claude gets
+/// the page as IDE context instead).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tgt {
+    Brave,
+}
+
+impl Tgt {
+    /// The browser in front, if any.
+    fn front() -> Option<Tgt> {
+        brave_frontmost().then_some(Tgt::Brave)
+    }
+
+    fn js(self, code: &str) -> Result<String, String> {
+        match self {
+            Tgt::Brave => crate::brave::js_in(TARGET, code),
+        }
+    }
+
+    fn url(self) -> Result<String, String> {
+        match self {
+            Tgt::Brave => crate::brave::active_url(TARGET),
+        }
+    }
+
+    fn pick(self) -> Result<Option<crate::brave::Pick>, String> {
+        match self {
+            Tgt::Brave => crate::brave::pick_element(Duration::from_secs(180)),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Rule {
@@ -137,19 +170,22 @@ pub fn request_inspect(cx: &App) -> bool {
 
 /// Run the picker in the active tab and open the launcher on the element (`project`
 /// preselects the project). The picked element waits in `pending` for the send.
-fn inspect(pending: &mut Option<crate::brave::Pick>, project: Option<&str>) {
+/// `ensure` (re)injects the button when the tab doesn't have it yet (after the pick: in Fragua
+/// the pick may bring another tab to the front).
+fn inspect(t: Tgt, pending: &mut Option<crate::brave::Pick>, project: Option<&str>, ensure: &dyn Fn(Tgt)) {
     *pending = None;
-    let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabHide)window.__jtFabHide();return '';})()");
-    match crate::brave::pick_element(Duration::from_secs(180)) {
+    let _ = t.js("(function(){if(window.__jtFabHide)window.__jtFabHide();return '';})()");
+    match t.pick() {
         Ok(Some(pick)) => {
+            ensure(t);
             let label = pick.summary.lines().next().unwrap_or_default().to_string();
             let call = format!("(function(){{if(window.__jtFabInspected)window.__jtFabInspected({},{});return '';}})()", serde_json::json!(label), serde_json::json!(project.unwrap_or("")));
-            let _ = crate::brave::js_in(TARGET, &call);
+            let _ = t.js(&call);
             *pending = Some(pick);
         }
         // Cancelled, timed out or failed: bring the buttons back.
         _ => {
-            let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabShow)window.__jtFabShow();return '';})()");
+            let _ = t.js("(function(){if(window.__jtFabShow)window.__jtFabShow();return '';})()");
         }
     }
 }
@@ -210,15 +246,21 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
         }
         was_on = on;
         if !on {
-            if Instant::now() < cleanup_until && brave_frontmost() && !crate::brave::active_url(TARGET).is_ok_and(|u| excluded(&u, &cfg.exclude)) {
-                let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabDestroy){window.__jtFabDestroy();window.__jtFabDestroy=null;}return '';})()");
+            if Instant::now() < cleanup_until
+                && let Some(t) = Tgt::front()
+                && !t.url().is_ok_and(|u| excluded(&u, &cfg.exclude))
+            {
+                let _ = t.js(DESTROY_JS);
             }
             continue;
         }
         let request = INSPECT_REQUEST.lock().ok().and_then(|mut r| r.take());
-        if request.is_none() && !brave_frontmost() {
-            continue;
-        }
+        // From the terminal's Inspect button: in Brave.
+        let target = match request {
+            Some(_) => Some(Tgt::Brave),
+            None => Tgt::front(),
+        };
+        let Some(t) = target else { continue };
         if loaded.elapsed() > Duration::from_secs(10) {
             let (corner, pos, model) = (cfg.corner, cfg.pos, cfg.model.clone());
             cfg = load_config();
@@ -230,7 +272,7 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
             loaded = Instant::now();
         }
         let ver = version(&cfg, &projects);
-        let cfg_json = || {
+        let cfg_json = {
             serde_json::json!({
                 "ver": ver,
                 "model": cfg.model,
@@ -240,30 +282,32 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
                 "pos": cfg.pos,
             })
         };
+        let inject = FAB_JS.replace("__CFG__", &cfg_json.to_string());
+        let probe = format!("(function(){{return (window.__jtFabVer==='{ver}'&&window.__jtFabHost&&window.__jtFabHost.isConnected)?'ok':'#inject';}})()");
+        // Make sure the launcher is in the tab.
+        let ensure = |t: Tgt| {
+            if t.js(&probe).is_ok_and(|out| out.trim() == "#inject") {
+                let _ = t.js(&inject);
+            }
+        };
         if let Some(project) = request {
-            // From the terminal: make sure the launcher is in the tab, then pick.
-            let probe = format!("(function(){{return (window.__jtFabVer==='{ver}'&&window.__jtFabHost&&window.__jtFabHost.isConnected)?'ok':'#inject';}})()");
-            match crate::brave::js_in(TARGET, &probe) {
-                Ok(out) => {
-                    if out.trim() == "#inject" {
-                        let _ = crate::brave::js_in(TARGET, &FAB_JS.replace("__CFG__", &cfg_json().to_string()));
-                    }
-                    inspect(&mut pending, project.as_deref());
-                }
-                Err(_) => {}
+            // From the terminal: the launcher first, then pick.
+            if t.js(&probe).is_ok() {
+                ensure(t);
+                inspect(t, &mut pending, project.as_deref(), &ensure);
             }
             continue;
         }
         // Excluded site: don't run any JavaScript in it (reading the URL is plain AppleScript).
-        if !cfg.exclude.is_empty() && crate::brave::active_url(TARGET).is_ok_and(|u| excluded(&u, &cfg.exclude)) {
+        if !cfg.exclude.is_empty() && t.url().is_ok_and(|u| excluded(&u, &cfg.exclude)) {
             continue;
         }
         let drain = format!("(function(){{if(window.__jtFabVer!=='{ver}'||!window.__jtFabHost||!window.__jtFabHost.isConnected)return '#inject';var o=window.__jtOut||[];window.__jtOut=[];return o.length?JSON.stringify(o):'';}})()");
         // Errors: no window, a page JavaScript can't run on (brave://, new tab), or Brave
         // blocking JavaScript from Apple Events. Nothing to do but try again later.
-        let Ok(out) = crate::brave::js_in(TARGET, &drain) else { continue };
+        let Ok(out) = t.js(&drain) else { continue };
         if out.trim() == "#inject" {
-            let _ = crate::brave::js_in(TARGET, &FAB_JS.replace("__CFG__", &cfg_json().to_string()));
+            let _ = t.js(&inject);
             continue;
         }
         let Ok(Value::Array(messages)) = serde_json::from_str::<Value>(out.trim()) else { continue };
@@ -289,10 +333,10 @@ fn run(tx: futures::channel::mpsc::UnboundedSender<Job>) {
                             cfg.exclude.push(d);
                             save_config(&cfg);
                         }
-                        let _ = crate::brave::js_in(TARGET, "(function(){if(window.__jtFabDestroy){window.__jtFabDestroy();window.__jtFabDestroy=null;}return '';})()");
+                        let _ = t.js(DESTROY_JS);
                     }
                 }
-                Some("inspect") => inspect(&mut pending, None),
+                Some("inspect") => inspect(t, &mut pending, None, &ensure),
                 Some("inspect-discard") => pending = None,
                 Some("send") => {
                     let pick = if m.get("inspect").and_then(|v| v.as_bool()) == Some(true) { pending.take() } else { None };

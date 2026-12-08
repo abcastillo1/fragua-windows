@@ -337,6 +337,31 @@ impl TerminalView {
     fn pick_in_brave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picking {
             crate::brave::cancel_pick();
+            crate::plugins::browser::inspect::cancel_pick();
+            return;
+        }
+        // With Fragua's browser on, the element is picked in its tab instead of Brave.
+        if crate::plugins::browser::enabled() {
+            let Some(win) = window.window_handle().downcast::<crate::workspace::Workspace>() else { return };
+            self.picking = true;
+            self.claude_menu = None;
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let res = crate::plugins::browser::inspect::pick_for_terminal(win, cx).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.picking = false;
+                    window.focus(&this.focus_handle);
+                    cx.notify();
+                    match res {
+                        Ok(Some(pick)) => this.send_pick(pick, cx),
+                        Ok(None) => {}
+                        Err(e) => {
+                            let _ = window.prompt(gpui::PromptLevel::Warning, "Inspector", Some(&e), &["OK"], cx);
+                        }
+                    }
+                });
+            })
+            .detach();
             return;
         }
         // With the Brave plugin on, the page's own launcher takes over after the pick

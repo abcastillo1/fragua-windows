@@ -179,6 +179,26 @@ impl Workspace {
             .collect();
         ide.set_editors(editors);
 
+        // A web page in front: its URL stands for the file (and its selected text for the
+        // selection), so Claude Code shows it in the prompt like code.
+        let page = active.as_ref().and_then(|e| e.read(cx).browser.clone()).and_then(|p| {
+            let p = p.read(cx);
+            let url = p.current_url().filter(|u| u.starts_with("http"))?;
+            let mut text = p.selection().trim().to_string();
+            if text.len() > MAX_SELECTION_TEXT {
+                let mut cut = MAX_SELECTION_TEXT;
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.truncate(cut);
+            }
+            let end = if text.is_empty() { (0, 0) } else { (text.lines().count().saturating_sub(1), text.lines().last().map_or(0, |l| l.chars().count())) };
+            Some(Selection { file: PathBuf::from(url), start: (0, 0), end, text })
+        });
+        if page.is_some() {
+            ide.set_selection(page);
+            return;
+        }
         let selection = active.and_then(|e| {
             let v = e.read(cx);
             let path = v.path()?.clone();

@@ -166,11 +166,22 @@ fn main() {
         };
         // Plugins switched off take their tools (and instructions) with them.
         let wa_on = plugins::enabled(plugins::WHATSAPP);
-        let tools = brave::tools().into_iter().chain(if wa_on { wa_mcp::tools() } else { Vec::new() }).collect();
-        let call = move |name: &str, args: &serde_json::Value| brave::call(name, args).or_else(|| if wa_on { wa_mcp::call(name, args) } else { None });
+        // With the browser plugin on, Claude drives Fragua's own browser instead of Brave.
+        let web_on = plugins::browser::enabled();
+        let web_tools = if web_on { plugins::browser::mcp::tools() } else { brave::tools() };
+        let tools = web_tools.into_iter().chain(if wa_on { wa_mcp::tools() } else { Vec::new() }).collect();
+        let call = move |name: &str, args: &serde_json::Value| {
+            let web = if web_on { plugins::browser::mcp::call(name, args) } else { brave::call(name, args) };
+            web.or_else(|| if wa_on { wa_mcp::call(name, args) } else { None })
+        };
         let hidden = claude_tools::hidden_builtin_tools();
         let off = claude_tools::disabled();
-        let instructions = format!("{}{}", if off.contains("brave") { "" } else { brave::INSTRUCTIONS }, if off.contains("whatsapp") || !wa_on { "" } else { wa_mcp::INSTRUCTIONS });
+        let web_instructions = match (web_on, off.contains(claude_tools::web_group_id())) {
+            (_, true) => "",
+            (true, false) => plugins::browser::mcp::INSTRUCTIONS,
+            (false, false) => brave::INSTRUCTIONS,
+        };
+        let instructions = format!("{web_instructions}{}", if off.contains("whatsapp") || !wa_on { "" } else { wa_mcp::INSTRUCTIONS });
         ssh_remote::mcp::serve_stdio_with(&ssh_remote::mcp::Extra { dev_servers: &dev_servers, tools, call: &call, instructions: &instructions, hidden: &hidden });
         return;
     }
@@ -217,6 +228,11 @@ fn main() {
         plugins::brave_fab::fab::init(cx);
         // Idles while the plugin is off (it's off by default); the hotkey checks it on press.
         plugins::passwords::init(cx);
+        // Hides the Dock, or puts it back if it was hidden and the option is now off.
+        plugins::desktop::apply_dock();
+        if plugins::browser::enabled() {
+            plugins::browser::init(cx);
+        }
         if plugins::enabled(plugins::WHATSAPP) {
             wa_bridge::init(cx);
         }
@@ -237,6 +253,7 @@ fn main() {
         search_panel::bind_keys(cx);
         quick_open::bind_keys(cx);
         diff_view::bind_keys(cx);
+        plugins::browser::page::bind_keys(cx);
         // Fallback when no window handles Quit (e.g. no window open).
         cx.on_action(|_: &workspace::Quit, cx| cx.quit());
         cx.set_menus(vec![
@@ -498,6 +515,7 @@ fn bind_keys(cx: &mut App) {
         crate::kb("ctrl-tab", w::NextEditor, Some("Editor")),
         crate::kb("ctrl-shift-tab", w::PreviousEditor, Some("Editor")),
         crate::kb("cmd-t", w::NewTerminal, Some("Workspace")),
+        crate::kb("cmd-shift-b", w::NewBrowserTab, Some("Workspace")),
         crate::kb("cmd-shift-n", w::NewWindow, Some("Workspace")),
         crate::kb("cmd-n", w::NewFile, Some("Workspace")),
         crate::kb("cmd-w", w::CloseTerminal, Some("Workspace")),

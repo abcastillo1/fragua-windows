@@ -226,6 +226,12 @@ impl TextInput {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        // Double click selects the whole field.
+        if event.click_count >= 2 && !event.modifiers.shift {
+            self.is_selecting = false;
+            self.select_all_text(cx);
+            return;
+        }
         self.is_selecting = true;
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);

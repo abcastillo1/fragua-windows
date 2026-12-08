@@ -68,10 +68,19 @@ fn names(tools: Vec<Value>) -> Vec<String> {
     tools.iter().filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from)).collect()
 }
 
+/// Group of the web tools in use: Fragua's browser when its plugin is on, else Brave.
+pub fn web_group_id() -> &'static str {
+    if crate::plugins::browser::enabled() { "browser" } else { "brave" }
+}
+
 fn builtin_groups() -> Vec<Group> {
     let g = |id: &str, name: &str, desc: &str, items: Vec<String>| Group { id: id.into(), name: name.into(), desc: desc.into(), kind: Kind::Builtin, items };
     vec![
-        g("brave", "Brave", "Your browser with your logins: tabs, open, screenshot, run JS", names(crate::brave::tools())),
+        if crate::plugins::browser::enabled() {
+            g("browser", "Navegador de Fragua", "Fragua's browser (plugin): tabs, open, screenshot, run JS, pick an element", names(crate::plugins::browser::mcp::tools()))
+        } else {
+            g("brave", "Brave", "Your browser with your logins: tabs, open, screenshot, run JS", names(crate::brave::tools()))
+        },
         g("whatsapp", "WhatsApp", "List, read and search chats, media, send (with approval)", names(crate::wa_mcp::tools())),
         g("ssh", "SSH servers", "The project's servers: list them and run commands", vec!["list_servers".into(), "ssh_exec".into()]),
         g("dev-servers", "Dev servers", "Local ports of the project, so Claude uses localhost", vec!["list_dev_servers".into()]),

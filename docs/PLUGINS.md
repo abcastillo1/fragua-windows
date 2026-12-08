@@ -22,6 +22,8 @@ crates/app/src/plugins/
   ssh/                Servidores SSH (client in crates/ssh_remote)
   ai_usage/           Métricas de uso de IA (⌘⇧U)
   website_blocker/    Bloqueo de sitios (adult, gambling, YouTube…: /etc/hosts + Brave)
+  browser/            Navegador (WKWebView en tabs del editor; off by default)
+  desktop.rs          Ventana y Dock (pantalla completa, Dock oculto, apps abiertas; off by default)
 
 ~/Library/Application Support/juan-terminal/
   plugins.json        on/off and settings of every plugin
@@ -57,6 +59,8 @@ shortcuts, notifications and Dock badge). Their version is the app's: they updat
 | `ai-usage` | Métricas de uso de IA | Botón en la barra lateral |
 | `website-blocker` | Bloqueo de sitios | /etc/hosts · Brave (bloqueados, horarios, sin video) · filtro adulto |
 | `video-editor` | Editor de video (off by default) | Sugerir abrirlo al detectar `video-studio.json` · modelo de Claude (Opus/Sonnet). Modo ⌥⌘V: biblioteca del proyecto, estudio con vista previa nativa, marcas, revisión con IA y render (Chromium CDP + ffmpeg); los envíos a Claude van a una terminal real |
+| `browser` | Navegador (off by default) | Abrir links en Fragua · bloquear anuncios · bloquear cookies de terceros · restaurar tabs · inspector web · buscador. Tabs del editor con un `WKWebView` nativo (perfil persistente propio, reglas `WKContentRuleList`); ⌘⇧B nuevo tab, ⌘⇧↵ tamaño completo; cerrar un tab termina su proceso web. Con el plugin activo, el MCP de Fragua da a Claude `browser_*` (tabs, abrir, captura, JS, elegir elemento; socket `<state>/browser/control.sock`) en vez de `brave_*`, y el bloqueador de sitios aplica sus reglas de Brave (listas, horarios, filtro adulto, sin video) también aquí |
+| `desktop` | Ventana y Dock (off by default) | Siempre a pantalla completa (la ventana ocupa la pantalla; el doble clic en la barra no la achica) · ocultar el Dock (`defaults` autohide + delay 1000; los valores previos en `<state>/desktop-dock.json` vuelven al apagarlo). Con el Dock oculto, una franja abajo hace de Dock: Finder, Papelera y las apps abiertas (clic: ir; ×: cerrar); la ventana ocupa también el alto del Dock |
 
 Switching off:
 

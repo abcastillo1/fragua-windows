@@ -22,7 +22,9 @@
 
 pub mod ai_usage;
 pub mod brave_fab;
+pub mod browser;
 pub mod clipboard;
+pub mod desktop;
 pub mod detail;
 pub mod google;
 pub mod http;
@@ -53,9 +55,11 @@ pub const HTTP: &str = "http";
 pub const BRAVE_FAB: &str = "brave-fab";
 pub const PASSWORDS: &str = "passwords";
 pub const VIDEO_EDITOR: &str = "video-editor";
+pub const BROWSER: &str = "browser";
+pub const DESKTOP: &str = "desktop";
 
 /// Built-ins that start switched off (they need permissions and act in other apps).
-const DEFAULT_OFF: &[&str] = &[PASSWORDS, VIDEO_EDITOR];
+const DEFAULT_OFF: &[&str] = &[PASSWORDS, VIDEO_EDITOR, BROWSER, DESKTOP];
 
 /// Turning these off only takes effect after this long.
 const OFF_DELAY_SECS: i64 = 24 * 3600;
@@ -198,12 +202,14 @@ pub fn builtins() -> Vec<Manifest> {
         brave_fab::manifest(),
         website_blocker::manifest(),
         video_editor::manifest(),
+        browser::manifest(),
+        desktop::manifest(),
     ];
     all.into_iter().filter(|m| available(&m.id)).collect()
 }
 
 /// Built-ins that rely on macOS (Keychain, AVFoundation, Accessibility, AppleScript…).
-const MAC_ONLY: &[&str] = &[MEDIA, CLIPBOARD, PASSWORDS, BRAVE_FAB, WEBSITE_BLOCKER, TWO_FACTOR, GOOGLE, VIDEO_EDITOR];
+const MAC_ONLY: &[&str] = &[MEDIA, CLIPBOARD, PASSWORDS, BRAVE_FAB, WEBSITE_BLOCKER, TWO_FACTOR, GOOGLE, VIDEO_EDITOR, BROWSER, DESKTOP];
 
 /// Whether the plugin can run on this OS (hidden and off where it can't).
 pub fn available(id: &str) -> bool {
@@ -261,6 +267,8 @@ pub fn about(id: &str) -> &'static str {
         BRAVE_FAB => brave_fab::ABOUT,
         PASSWORDS => passwords::ABOUT,
         VIDEO_EDITOR => video_editor::ABOUT,
+        BROWSER => browser::ABOUT,
+        DESKTOP => desktop::ABOUT,
         _ => "",
     }
 }
@@ -369,7 +377,7 @@ pub fn wanted(id: &str) -> bool {
 }
 
 fn is_builtin(id: &str) -> bool {
-    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB, PASSWORDS, VIDEO_EDITOR].contains(&id)
+    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB, PASSWORDS, VIDEO_EDITOR, BROWSER, DESKTOP].contains(&id)
 }
 
 /// Whether the plugin is active right now.
@@ -620,6 +628,8 @@ pub fn app_icon(id: &str) -> Option<&'static str> {
         BRAVE_FAB => "icons/app-brave.svg",
         WEBSITE_BLOCKER => "icons/app-lock.svg",
         PASSWORDS => "icons/app-passwords.svg",
+        BROWSER => "icons/app-browser.svg",
+        DESKTOP => "icons/app-desktop.svg",
         _ => return None,
     })
 }

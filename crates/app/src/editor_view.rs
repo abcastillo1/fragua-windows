@@ -115,6 +115,12 @@ pub enum EditorEvent {
     AskClaude { jid: String, instruction: String },
     /// Open another WhatsApp chat (a group member from the info sheet).
     OpenChat { jid: String, name: String },
+    /// Browser tab: open a page (or a popup's view) in another tab, or an empty one.
+    OpenBrowser { url: Option<String>, popup: Option<u64>, background: bool },
+    /// Browser tab: the page closed itself.
+    CloseSelf,
+    /// Browser tab: full-size layout (no sidebar / terminal panel).
+    ToggleBrowserFull,
 }
 
 /// A view shown as an editor tab instead of a file (plugin details, HTTP client, agenda…).
@@ -279,6 +285,10 @@ pub struct EditorView {
     pub chat: Option<Entity<crate::chat_view::ChatView>>,
     chat_title: Option<SharedString>,
     _chat_sub: Option<Subscription>,
+    /// Web page shown in this tab (plugin `browser`).
+    pub browser: Option<Entity<crate::plugins::browser::page::BrowserPage>>,
+    _browser_sub: Option<Subscription>,
+    browser_title: Option<SharedString>,
     /// CSV/TSV: `asset` is the table view of `doc` (Table/Edit toggle).
     csv_source: bool,
     /// CSV showing the table (vs. the text editor).
@@ -400,6 +410,9 @@ impl EditorView {
             chat: None,
             chat_title: None,
             _chat_sub: None,
+            browser: None,
+            _browser_sub: None,
+            browser_title: None,
             csv_source: false,
             table_mode: false,
             _asset_sub: None,
@@ -507,6 +520,34 @@ impl EditorView {
         this.chat_title = Some(chat.read(cx).name.clone().into());
         this.chat = Some(chat);
         this
+    }
+
+    /// Browser tab (see `plugins::browser::page`).
+    pub fn new_browser(page: Entity<crate::plugins::browser::page::BrowserPage>, font_size: f32, cx: &mut Context<Self>) -> Self {
+        use crate::plugins::browser::page::BrowserEvent as B;
+        let mut this = Self::new(Document::from_str("", Language::PlainText), font_size, cx);
+        this._browser_sub = Some(cx.subscribe(&page, |this, page, e: &B, cx| match e {
+            B::Changed => {
+                this.browser_title = Some(page.read(cx).tab_title());
+                cx.emit(EditorEvent::Changed);
+            }
+            B::OpenTab { url, popup, background } => cx.emit(EditorEvent::OpenBrowser { url: Some(url.clone()), popup: *popup, background: *background }),
+            B::NewTab => cx.emit(EditorEvent::OpenBrowser { url: None, popup: None, background: false }),
+            B::SelectionChanged => cx.emit(EditorEvent::SelectionChanged),
+            B::Close => cx.emit(EditorEvent::CloseSelf),
+            B::ToggleFullSize => cx.emit(EditorEvent::ToggleBrowserFull),
+        }));
+        this.browser_title = Some(page.read(cx).tab_title());
+        this.browser = Some(page);
+        this
+    }
+
+    /// Browser tab: (icon, page URL).
+    pub fn browser_info(&self, cx: &App) -> Option<(Option<PathBuf>, Option<String>)> {
+        self.browser.as_ref().map(|b| {
+            let b = b.read(cx);
+            (b.icon(), b.current_url())
+        })
     }
 
     /// A plugin page as a tab (see `Page`).
@@ -942,6 +983,9 @@ impl EditorView {
     }
 
     pub fn title(&self) -> SharedString {
+        if let Some(b) = &self.browser_title {
+            return b.clone();
+        }
         if let Some(name) = &self.chat_title {
             return name.clone();
         }
@@ -963,7 +1007,7 @@ impl EditorView {
 
     /// New buffer (⌘N) that has never been saved.
     pub fn is_untitled(&self) -> bool {
-        self.doc.path.is_none() && self.asset.is_none() && self.chat.is_none() && self.page.is_none()
+        self.doc.path.is_none() && self.asset.is_none() && self.chat.is_none() && self.page.is_none() && self.browser.is_none()
     }
 
     /// Give an untitled buffer its file: the language follows the new extension.
@@ -1961,7 +2005,10 @@ impl EditorView {
 }
 
 impl Focusable for EditorView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if let Some(b) = &self.browser {
+            return b.read(cx).focus.clone();
+        }
         self.page.as_ref().and_then(|p| p.focus.clone()).unwrap_or_else(|| self.focus_handle.clone())
     }
 }
@@ -2010,6 +2057,9 @@ impl Render for EditorView {
         let slash_menu = if self.markdown_live { self.render_slash_menu(cx) } else { None };
         if let Some(p) = &self.page {
             return div().id("editor").size_full().child(p.view.clone());
+        }
+        if let Some(b) = self.browser.clone() {
+            return div().id("editor").size_full().child(b);
         }
         if let Some(chat) = self.chat.clone() {
             let name: SharedString = chat.read(cx).name.clone().into();

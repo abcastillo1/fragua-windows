@@ -26,7 +26,7 @@ impl Browser {
         }
     }
 
-    fn dir(self) -> PathBuf {
+    pub(crate) fn dir(self) -> PathBuf {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let base = home.join("Library/Application Support");
         match self {
@@ -101,7 +101,7 @@ fn add(logins: Vec<Login>, mut report: Report) -> Result<Report> {
 
 // ---- Brave / Chrome ----------------------------------------------------------------------------
 
-fn safe_storage_key(b: Browser) -> Result<[u8; 16]> {
+pub(crate) fn safe_storage_key(b: Browser) -> Result<[u8; 16]> {
     let out = crate::sys::command("/usr/bin/security").args(["find-generic-password", "-w", "-s", b.keychain_service()]).stdin(Stdio::null()).output().context("No se pudo ejecutar security")?;
     if !out.status.success() {
         bail!("No se pudo leer “{}” del Llavero (¿lo rechazaste?)", b.keychain_service());

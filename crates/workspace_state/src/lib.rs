@@ -58,6 +58,9 @@ pub struct Project {
     /// Files open in the editor, restored on activation.
     pub open_files: Vec<PathBuf>,
     pub active_file: Option<usize>,
+    /// Pages open in browser tabs (plugin `browser`), restored after the files.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub browser_tabs: Vec<String>,
     /// Expanded folders in the file tree.
     pub expanded: Vec<PathBuf>,
     /// SSH servers for this project (Servers tab, SFTP, Claude's ssh_exec tool).

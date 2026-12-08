@@ -777,7 +777,7 @@ impl Render for ToolsPanel {
             header("BROWSER", "Moli · skills for Claude", false)
                 .child(div().flex_1())
                 .child(icon_action("moli-refresh", "icons/fetch.svg", "Re-check").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_moli(cx))))
-                .child(icon_action("moli-docs", "icons/external.svg", "Docs").on_click(|_, _, cx| cx.open_url("https://github.com/lexmount/moli"))),
+                .child(icon_action("moli-docs", "icons/external.svg", "Docs").on_click(|_, _, cx| crate::music::open_url("https://github.com/lexmount/moli", cx))),
         );
         let want_ref = moli::ref_for(m.version.as_deref());
         let skills_stale = m.version.is_some() && m.skills.as_deref().is_some_and(|r| !r.is_empty() && r != want_ref);

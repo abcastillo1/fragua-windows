@@ -276,9 +276,15 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
             "Screenshot failed: macOS needs the Screen Recording permission for Fragua (System Settings › Privacy & Security › Screen & System Audio Recording › enable Fragua, then restart Fragua). ({err})"
         ));
     }
+    let full = args.get("quality").and_then(|v| v.as_str()) == Some("full");
+    shot_content(path, full, &format!("Brave window {window}: {title} — {url}"))
+}
+
+/// MCP content for a screenshot PNG at `path`: the image, compressed per `full`, plus a line
+/// with `header`, its size and where it's saved.
+pub(crate) fn shot_content(path: PathBuf, full: bool, header: &str) -> Result<Vec<Value>, String> {
     // Por defecto sale en grises, comprimida y chica: basta para leer y ubicar clics, y no se manda la pantalla
     // completa a color. `quality: "full"` la deja a color (lado largo 1600 px) para revisar diseño o detalle.
-    let full = args.get("quality").and_then(|v| v.as_str()) == Some("full");
     let (path, mime) = if full {
         let _ = crate::sys::command("sips").args(["-Z", "1600"]).arg(&path).output();
         (path, "image/png")
@@ -307,7 +313,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
     Ok(vec![
         text(format!(
-            "Brave window {window}: {title} — {url}\nImage: {} {}\nSaved: {}",
+            "{header}\nImage: {} {}\nSaved: {}",
             if full { "full color" } else { "low (grayscale, compressed)" },
             size.unwrap_or_default(),
             path.display()
@@ -323,7 +329,7 @@ fn screenshot(args: &Value) -> Result<Vec<Value>, String> {
 
 static PICK_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-const PICK_JS: &str = r#"(() => {
+pub(crate) const PICK_JS: &str = r#"(() => {
   if (window.__jtPickCleanup) window.__jtPickCleanup();
   window.__jtPick = '';
   const Z = 2147483647, ACC = '#7aa2f7';
@@ -506,14 +512,15 @@ pub fn pick_element(timeout: Duration) -> Result<Option<Pick>, String> {
             path
         })
     });
-    Ok(Some(Pick { summary: pick_summary(&v, shot.as_deref()), shot }))
+    Ok(Some(Pick { summary: pick_summary(&v, shot.as_deref(), "Brave"), shot }))
 }
 
-fn pick_summary(v: &Value, shot: Option<&std::path::Path>) -> String {
+/// Markdown context of a picked element (`v`: the page's pick result); `source`: the browser.
+pub(crate) fn pick_summary(v: &Value, shot: Option<&std::path::Path>, source: &str) -> String {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
     let list = |k: &str| v.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
     let n = |a: &str, b: &str| v.pointer(&format!("/{a}/{b}")).and_then(|x| x.as_f64()).unwrap_or(0.);
-    let mut out = format!("Element selected in Brave: <{}>", s("tag"));
+    let mut out = format!("Element selected in {source}: <{}>", s("tag"));
     let text = s("text");
     if !text.is_empty() {
         out.push_str(&format!(" \"{text}\""));

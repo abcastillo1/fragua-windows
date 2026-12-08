@@ -208,7 +208,7 @@ impl ServersPanel {
                         .tooltip(move |_, cx| cx.new(|_| Tooltip("Open in browser")).into())
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            cx.open_url(&format!("http://localhost:{port}"))
+                            crate::music::open_url(&format!("http://localhost:{port}"), cx)
                         })
                         .child(format!(":{port}")),
                 );
