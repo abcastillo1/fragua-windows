@@ -1,4 +1,4 @@
-//! The engine video pages import (`/engine/engine.js`, fonts, sfx, the music engine and the Node
+//! The engine video pages import (`/engine/engine.js`, the music engine and the Node
 //! hook that resolves `/engine/…`). It ships inside the app and is extracted to
 //! `<state>/video-engine/` (only the files whose content changed, so mtimes stay put).
 
@@ -11,8 +11,7 @@ macro_rules! files {
 }
 
 const FILES: &[(&str, &[u8])] = files![
-    "engine.js", "sound.mjs", "hook.mjs", "resolve.mjs", "fonts/inter.woff2", "fonts/mono.woff2", "sfx/boom.mp3", "sfx/braam.mp3", "sfx/error.mp3", "sfx/glitch.mp3", "sfx/hit.mp3", "sfx/keys.mp3",
-    "sfx/reverse.mp3", "sfx/slam.mp3", "sfx/stamp.mp3", "sfx/sub.mp3", "sfx/whip.mp3", "sfx/riser.mp3",
+    "engine.js", "sound.mjs", "hook.mjs", "resolve.mjs",
 ];
 
 pub fn dir() -> PathBuf {

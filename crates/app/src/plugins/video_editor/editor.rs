@@ -333,6 +333,19 @@ impl VideoEditor {
         cx.notify();
     }
 
+    /// Opens the studio straight on a video folder (`<root>/<name>`).
+    pub fn show_video(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let Some((root, name)) = model::video_at(&dir) else { return self.show_folder(dir, cx) };
+        let ix = match self.roots.iter().position(|r| r.path == root.path) {
+            Some(i) => i,
+            None => {
+                self.roots.push(root);
+                self.roots.len() - 1
+            }
+        };
+        self.open_video(ix, &name, None, cx);
+    }
+
     pub fn close_studio(&mut self) {
         if let Some(s) = self.studio.take() {
             s.stage.blank();

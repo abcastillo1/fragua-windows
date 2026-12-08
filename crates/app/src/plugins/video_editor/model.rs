@@ -293,6 +293,19 @@ pub fn dirs_of(root: &Path, name: &str) -> Vec<String> {
     v
 }
 
+/// A video (studio project) folder: a direct child of a video root with its own timeline(s).
+pub fn video_at(dir: &Path) -> Option<(VideoRoot, String)> {
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    if SKIP.contains(&name.as_str()) || name.starts_with('.') {
+        return None;
+    }
+    let root = root_at(dir.parent()?)?;
+    if dirs_of(&root.path, &name).is_empty() {
+        return None;
+    }
+    Some((root, name))
+}
+
 fn mp4s(root: &Path, dir: &str) -> Vec<String> {
     let in_ = |d: String| -> Vec<String> {
         let abs = root.join(&d);

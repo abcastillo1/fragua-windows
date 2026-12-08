@@ -2,15 +2,20 @@
 // A video's music.mjs sets globalThis.__TL = its timeline (DURATION, BEAT, BAR, bar, LINES, DIR = the video's folder;
 // optional DROP_BAR, FADE, AUDIO = folder of the voice takes, default DIR/audio), then imports this, arranges with the
 // exported instruments and calls finish(): voices, reverb, delay, sidechain pump, mix → DIR/out/soundtrack.wav.
-// Recorded hits live in shared/sfx.
-import { mkdirSync, writeFileSync } from 'node:fs'
+// Recorded hits live in the repo's shared/sfx (found by walking up from the video's folder).
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const { BAR, BEAT, DURATION, LINES, bar } = globalThis.__TL
-const SHARED = dirname(fileURLToPath(import.meta.url))
 const DIR = globalThis.__TL.DIR
+const SFX = () => {
+  for (let d = DIR; ; d = dirname(d)) {
+    if (existsSync(join(d, 'shared/sfx'))) return join(d, 'shared/sfx')
+    if (dirname(d) === d) throw new Error('shared/sfx not found above ' + DIR)
+  }
+}
 const AUDIO = globalThis.__TL.AUDIO ?? join(DIR, 'audio')
 const SR = 48000
 const N = Math.round(DURATION * SR)
@@ -637,7 +642,7 @@ function sample(name, t, gain = 0.5, sendAmt = 0.15) {
   if (!SMP[name]) {
     const pcm = execFileSync(
       'ffmpeg',
-      ['-v', 'error', '-i', join(SHARED, `sfx/${name}.mp3`), '-ac', '2', '-ar', String(SR), '-f', 'f32le', '-'],
+      ['-v', 'error', '-i', join(SFX(), `${name}.mp3`), '-ac', '2', '-ar', String(SR), '-f', 'f32le', '-'],
       { maxBuffer: 64 << 20 },
     )
     SMP[name] = new Float32Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.length))

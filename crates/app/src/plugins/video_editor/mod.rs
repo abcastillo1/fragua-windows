@@ -33,7 +33,7 @@ Convierte Fragua en un **editor de video** para las carpetas de video de tus pro
 
 ## Requisitos
 `node` (música y línea de tiempo de cada video), `ffmpeg`/`ffprobe` y un Chromium (el de Playwright o `CHROME_PATH`).
-El motor que importan las páginas (`/engine/engine.js`, fuentes, sfx) viene dentro de Fragua."#;
+El motor que importan las páginas (`/engine/engine.js`, motor de música) viene dentro de Fragua; fuentes, sfx y demás assets van en la carpeta `shared/` del repo."#;
 
 use super::{Manifest, builtin, choice, spec};
 

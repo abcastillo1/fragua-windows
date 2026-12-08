@@ -5586,6 +5586,19 @@ const VIDEO_CLAUDE_TAB: &str = "Claude · Video";
 impl Workspace {
     /// A folder with `video-studio.json` (only while the plugin is on); checked at most every 5 s per folder.
     fn is_video_dir(&self, dir: &Path) -> bool {
+        self.video_dir_kind(dir).is_some()
+    }
+
+    /// `Some(false)`: folder with `video-studio.json`; `Some(true)`: one video inside it.
+    fn video_dir_kind(&self, dir: &Path) -> Option<bool> {
+        if self.video_dir_marker(dir) {
+            return Some(false);
+        }
+        let parent = dir.parent()?;
+        (self.video_dir_marker(parent) && crate::plugins::video_editor::model::video_at(dir).is_some()).then_some(true)
+    }
+
+    fn video_dir_marker(&self, dir: &Path) -> bool {
         if !crate::plugins::enabled(crate::plugins::VIDEO_EDITOR) {
             return false;
         }
@@ -5606,7 +5619,8 @@ impl Workspace {
             self.toggle_video_mode(window, cx);
         }
         if let Some(v) = self.video_editor.clone() {
-            v.update(cx, |v, cx| v.show_folder(dir, cx));
+            let single = self.video_dir_kind(&dir) == Some(true);
+            v.update(cx, |v, cx| if single { v.show_video(dir, cx) } else { v.show_folder(dir, cx) });
         }
         cx.notify();
     }
