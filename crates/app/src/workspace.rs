@@ -3416,6 +3416,26 @@ impl Workspace {
                     })),
             );
         }
+        list = list.child(div().h(px(1.)).my(px(4.)).bg(theme::rgb(0x33363d))).child(
+            div()
+                .id("project-menu-open")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(theme::rgb(theme::TEXT_MUTED))
+                .hover(|s| s.bg(theme::rgb(theme::BRAND_DEEP)).text_color(theme::rgb(theme::TEXT)))
+                .child(gpui::svg().path("icons/plus.svg").size(px(14.)).flex_none().text_color(theme::rgb(theme::TEXT_MUTED)))
+                .child("Abrir proyecto…")
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.project_menu = None;
+                    this.open_project(&OpenProject, w, cx);
+                })),
+        );
         Some(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(list)).with_priority(1).into_any_element())
     }
 
@@ -3972,7 +3992,9 @@ impl Workspace {
             rows.push(Row::Hint);
         }
         let active_file: Option<PathBuf> = None;
-        let projects = self.state.projects.clone();
+        // Only the current project: the title-bar dropdown switches or opens others.
+        let current = self.state.active_project.clone();
+        let projects: Vec<_> = self.state.projects.iter().filter(|p| current.is_none() || current.as_deref() == Some(p.id.as_str())).cloned().collect();
         for project in &projects {
             let active = self.state.active_project.as_deref() == Some(project.id.as_str());
             let expanded = active && !self.collapsed.contains(&project.id);
