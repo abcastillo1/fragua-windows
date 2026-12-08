@@ -521,7 +521,7 @@ unsafe fn shade(parent: Id, top: bool) -> Id {
 /// the player took it (a click on its controls) and is hidden or removed, the window keeps the
 /// focus: GPUI stops getting keys and every event beeps. Hand it back to GPUI when the player,
 /// or nothing (the window itself), holds it.
-fn restore_responder(host: Id, player: Id) {
+pub(crate) fn restore_responder(host: Id, player: Id) {
     if host.is_null() {
         return;
     }
@@ -544,12 +544,17 @@ fn restore_responder(host: Id, player: Id) {
     }
 }
 
-fn gpui_view(window: &Window) -> Option<Id> {
+pub(crate) fn gpui_view(window: &Window) -> Option<Id> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as Id),
         _ => None,
     }
+}
+
+/// Frame counter shared with the other native views (`video_editor::webview`).
+pub(crate) fn generation() -> u64 {
+    GEN.with(|g| g.get())
 }
 
 /// Empty element filling its parent; the native player is shown over it.
@@ -574,6 +579,7 @@ pub fn frame_end(suppress: bool) -> impl IntoElement {
                     }
                 }
             });
+            crate::plugins::video_editor::webview::end_frame(host, suppress, g);
             GEN.with(|c| c.set(g + 1));
         },
     )

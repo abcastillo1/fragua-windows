@@ -91,6 +91,7 @@ fn builtin_commands() -> Vec<Command> {
         c("View: Reset Font Size", "⌘0", Box::new(w::ResetFontSize)),
         c("View: Música, podcasts y videos", "⌘⇧M", Box::new(w::ToggleMusic)),
         c("App: Plugins (activar, configurar, instalar)", "", Box::new(w::ShowPlugins)),
+        c("Video: Editor de video (alternar con el IDE)", "⌥⌘V", Box::new(w::ToggleVideoMode)),
         c("HTTP: Cliente HTTP (colecciones de Postman)", "", Box::new(w::OpenHttpClient)),
         c("Portapapeles: Historial", "⌃⌘V", Box::new(w::OpenClipboardHistory)),
         c("Google: Agenda y correo", "", Box::new(w::OpenAgenda)),

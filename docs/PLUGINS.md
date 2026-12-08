@@ -56,6 +56,7 @@ shortcuts, notifications and Dock badge). Their version is the app's: they updat
 | `ssh` | Servidores SSH | — |
 | `ai-usage` | Métricas de uso de IA | Botón en la barra lateral |
 | `website-blocker` | Bloqueo de sitios | /etc/hosts · Brave (bloqueados, horarios, sin video) · filtro adulto |
+| `video-editor` | Editor de video (off by default) | Sugerir abrirlo al detectar `video-studio.json` · modelo de Claude (Opus/Sonnet). Modo ⌥⌘V: biblioteca del proyecto, estudio con vista previa nativa, marcas, revisión con IA y render (Chromium CDP + ffmpeg); los envíos a Claude van a una terminal real |
 
 Switching off:
 

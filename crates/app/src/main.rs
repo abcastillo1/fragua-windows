@@ -130,6 +130,21 @@ fn main() {
         }
         return;
     }
+    // Still frames of a video part for a Claude terminal (video-editor plugin).
+    if args.get(1).map(|s| s.as_str()) == Some("--video-still") {
+        if let Err(e) = plugins::video_editor::cli::still(&args[2..]) {
+            eprintln!("video-still: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--video-library") {
+        if let Err(e) = plugins::video_editor::cli::library(&args[2..]) {
+            eprintln!("video-library: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // PreToolUse hook of the read-only WhatsApp reply drafts.
     if args.get(1).map(|s| s.as_str()) == Some("--wa-tool-gate") {
         wa_gate::run();
@@ -283,6 +298,7 @@ fn main() {
                     MenuItem::action("Agent Usage", workspace::ShowUsage),
                     MenuItem::action("Música, podcasts y videos…", workspace::ToggleMusic),
                     MenuItem::action("Plugins", workspace::ShowPlugins),
+                    MenuItem::action("Editor de video", workspace::ToggleVideoMode),
                     MenuItem::action("Cliente HTTP", workspace::OpenHttpClient),
                     MenuItem::action("Portapapeles", workspace::OpenClipboardHistory),
                     MenuItem::action("Agenda y correo", workspace::OpenAgenda),
@@ -457,6 +473,7 @@ fn bind_keys(cx: &mut App) {
         crate::kb("cmd-p", w::ToggleQuickOpen, Some("Workspace")),
         crate::kb("cmd-shift-p", w::ToggleCommandPalette, Some("Workspace")),
         crate::kb("cmd-alt-t", w::ToggleTheme, Some("Workspace")),
+        crate::kb("cmd-alt-v", w::ToggleVideoMode, Some("Workspace")),
         crate::kb("cmd-shift-u", w::ShowUsage, Some("Workspace")),
         crate::kb("cmd-shift-m", w::ToggleMusic, Some("Workspace")),
         crate::kb("cmd-shift-f", w::SearchInProject, Some("Workspace")),

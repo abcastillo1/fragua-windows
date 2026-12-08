@@ -104,6 +104,7 @@ actions!(
         ShowUsage,
         ToggleMusic,
         ShowPlugins,
+        ToggleVideoMode,
         OpenHttpClient,
         OpenClipboardHistory,
         OpenAgenda,
@@ -260,6 +261,17 @@ pub struct Workspace {
     whatsapp_panel: Option<Entity<crate::whatsapp_panel::WhatsAppPanel>>,
     /// Plugins view (switch on/off, settings, install / update external plugins).
     plugins_panel: Option<Entity<crate::plugins::panel::PluginsPanel>>,
+    /// Video-editor mode (plugin `video-editor`): the editor replaces the sidebar and the editor area.
+    video_editor: Option<Entity<crate::plugins::video_editor::editor::VideoEditor>>,
+    video_mode: bool,
+    video_panel: Option<Entity<crate::plugins::video_editor::panel::VideoPanel>>,
+    video_panel_active: bool,
+    video_dirs: std::cell::RefCell<HashMap<PathBuf, (bool, std::time::Instant)>>,
+    video_sub: Option<Subscription>,
+    /// Project offered the video editor (banner) and the ones told "don't ask again".
+    video_offer: Option<String>,
+    video_declined: HashSet<String>,
+    _video_task: Option<Task<()>>,
     /// GitHub Actions section under the file tree (hidden when no repo has workflows).
     actions_panel: Option<Entity<crate::actions_panel::ActionsPanel>>,
     /// Release tags section under GitHub Actions.
@@ -417,6 +429,15 @@ impl Workspace {
             pending_chat: None,
             pending_import: Vec::new(),
             pending_ask: None,
+            video_editor: None,
+            video_mode: false,
+            video_panel: None,
+            video_panel_active: false,
+            video_dirs: Default::default(),
+            video_sub: None,
+            video_offer: None,
+            video_declined: crate::plugins::video_editor::declined(),
+            _video_task: None,
             _ask_task: None,
             next_terminal_id: 1,
             pending_restore: None,
@@ -675,6 +696,7 @@ impl Workspace {
     }
 
     fn ensure_project_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.video_project_changed(cx);
         self.rediscover_repositories(cx);
         if let (Some(repos), Some(gp)) = (self.pending_git_repos.take(), self.git_panel.clone()) {
             gp.update(cx, |g, cx| g.set_repos(repos, window, cx));
@@ -1458,6 +1480,10 @@ impl Workspace {
     /// it runs once, in the window where the change was made.
     pub(crate) fn plugins_changed(&mut self, app_wide: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::plugins::{self, AI_USAGE, MEDIA, WHATSAPP};
+        if self.video_mode && !plugins::enabled(plugins::VIDEO_EDITOR) {
+            self.video_mode = false;
+            self.video_offer = None;
+        }
         let media = plugins::enabled(MEDIA);
         if app_wide {
             if media {
@@ -4165,6 +4191,17 @@ impl Workspace {
                             .bg(theme::rgb(theme::HOVER))
                             .invisible()
                             .group_hover(group.clone(), |s| s.visible())
+                            .when(self.is_video_dir(&path), |d| {
+                                let p = path.clone();
+                                d.child(
+                                    icon_button(SharedString::from(format!("vid-{}", path.display())), "icons/video-camera.svg")
+                                        .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Abrir en el editor de video")).into())
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                            cx.stop_propagation();
+                                            this.open_video_folder(p.clone(), w, cx);
+                                        })),
+                                )
+                            })
                             .child(icon_button(SharedString::from(format!("term-{}", path.display())), "icons/terminal.svg").on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 this.open_repo_terminal(&pid_t, &name_t, w, cx)
@@ -4248,6 +4285,17 @@ impl Workspace {
                             .when(gone, |d| d.line_through())
                             .child(entry.name.clone()),
                     )
+                    .when(is_dir && !gone && self.is_video_dir(&entry.path), |d| {
+                        let p = entry.path.clone();
+                        d.child(
+                            icon_button(SharedString::from(format!("vid-{}", entry.path.display())), "icons/video-camera.svg")
+                                .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Abrir en el editor de video")).into())
+                                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                                    cx.stop_propagation();
+                                    this.open_video_folder(p.clone(), w, cx);
+                                })),
+                        )
+                    })
                     .when_some(mark, |d, m| {
                         // Folder counts are quieter than a file's status letter.
                         let (label, size, weight) = match m.letter {
@@ -4409,6 +4457,12 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(px(4.))
+                            .when(crate::plugins::enabled(crate::plugins::VIDEO_EDITOR), |d| d.child(
+                                icon_button("video-mode", "icons/video-camera.svg")
+                                    .when(self.video_mode, |d| d.bg(theme::rgb(theme::SELECTED)))
+                                    .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Editor de video (⌥⌘V)")).into())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.toggle_video_mode(w, cx))),
+                            ))
                             .when(media_on, |d| d.child(
                                 icon_button("music", "icons/music.svg")
                                     .tooltip(|_, cx| cx.new(|_| crate::git_panel::Tooltip("Música, podcasts y videos (⌘⇧M)")).into())
@@ -4558,8 +4612,17 @@ impl Workspace {
                     window.titlebar_double_click();
                 }
             });
+        let video_tab = self.video_mode && self.video_editor.as_ref().is_some_and(|v| v.read(cx).has_studio());
+        let panel_on = video_tab && self.video_panel_active;
+        if video_tab {
+            bar = bar.child(tab_chip("video-panel-tab", "icons/video-camera.svg", 0xe0714f, "Marcadores".into(), panel_on, false, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.video_panel_active = true;
+                cx.notify();
+            })));
+        }
         for (ix, tab) in tabs.iter().enumerate() {
-            let is_active = ix == active;
+            let is_active = ix == active && !panel_on;
             let t = tab.read(cx);
             if t.hidden {
                 continue;
@@ -4581,6 +4644,7 @@ impl Workspace {
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
+                        this.video_panel_active = false;
                         this.select_terminal(ix, w, cx)
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
@@ -4603,9 +4667,10 @@ impl Workspace {
                 })),
             ),
         );
-        let content: AnyElement = match self.active_terminal(cx) {
-            Some(t) => t.clone().into_any_element(),
-            None => self.render_terminal_empty(cx),
+        let content: AnyElement = match (panel_on.then(|| self.video_panel.clone()).flatten(), self.active_terminal(cx)) {
+            (Some(p), _) => p.into_any_element(),
+            (None, Some(t)) => t.clone().into_any_element(),
+            (None, None) => self.render_terminal_empty(cx),
         };
         div()
             .flex()
@@ -5086,17 +5151,23 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.window_title = title;
         }
-        let sidebar = self.sidebar_visible.then(|| self.render_sidebar(window, cx));
+        let sidebar = (self.sidebar_visible && !self.video_mode).then(|| self.render_sidebar(window, cx));
         let context_menu = self.render_context_menu(cx);
         let new_tab_menu = self.render_new_tab_menu(cx);
         let term_menu = self.render_term_menu(cx);
         let project_menu = self.render_project_menu(cx);
         let name_prompt = self.render_name_prompt(cx);
-        let center = self.render_editor_area(cx);
+        let video = self.video_mode.then(|| self.video_editor.clone()).flatten();
+        let video_overlay = video.as_ref().is_some_and(|v| v.read(cx).has_overlay());
+        let center = match video {
+            Some(v) => div().flex_1().min_w_0().h_full().child(v).into_any_element(),
+            None => self.render_editor_area(cx),
+        };
+        let video_banner = self.render_video_offer(cx);
         let right = self.terminal_visible.then(|| self.render_terminal_panel(cx));
         let resizing = self.resizing_sidebar || self.resizing_terminal || self.resizing_actions;
         // Native video players sit above GPUI content: hide them while an overlay is open.
-        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || term_menu.is_some() || project_menu.is_some() || name_prompt.is_some();
+        let overlay = self.palette.is_some() || self.quick_open.is_some() || self.usage.is_some() || self.music_search.is_some() || context_menu.is_some() || new_tab_menu.is_some() || term_menu.is_some() || project_menu.is_some() || name_prompt.is_some() || video_overlay;
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -5128,6 +5199,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_usage))
             .on_action(cx.listener(Self::toggle_music))
             .on_action(cx.listener(Self::show_plugins_action))
+            .on_action(cx.listener(|this, _: &ToggleVideoMode, w, cx| this.toggle_video_mode(w, cx)))
             .on_action(cx.listener(|this, _: &OpenHttpClient, w, cx| {
                 this.open_http(w, cx);
             }))
@@ -5224,7 +5296,7 @@ impl Render for Workspace {
                     )
             })
             .children(sidebar)
-            .when(self.sidebar_visible, |d| {
+            .when(self.sidebar_visible && !self.video_mode, |d| {
                 d.child(
                     div()
                         .id("sidebar-resize")
@@ -5324,6 +5396,7 @@ impl Render for Workspace {
                         .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(p)),
                 )
             })
+            .children(video_banner)
             .children(context_menu)
             .children(new_tab_menu)
             .children(term_menu)
@@ -5503,4 +5576,208 @@ fn relaunch_app() {
         None => format!("sleep 1; {} >/dev/null 2>&1 &", q(&path)),
     };
     let _ = crate::sys::command("sh").args(["-c", &cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+}
+
+// ---- video-editor mode (plugin) ---------------------------------------------------------------
+
+/// Tab label of the Claude terminal the video editor writes its requests to.
+const VIDEO_CLAUDE_TAB: &str = "Claude · Video";
+
+impl Workspace {
+    /// A folder with `video-studio.json` (only while the plugin is on); checked at most every 5 s per folder.
+    fn is_video_dir(&self, dir: &Path) -> bool {
+        if !crate::plugins::enabled(crate::plugins::VIDEO_EDITOR) {
+            return false;
+        }
+        let mut cache = self.video_dirs.borrow_mut();
+        if let Some((v, at)) = cache.get(dir) {
+            if at.elapsed().as_secs() < 5 {
+                return *v;
+            }
+        }
+        let v = dir.join("video-studio.json").is_file();
+        cache.insert(dir.to_path_buf(), (v, std::time::Instant::now()));
+        v
+    }
+
+    /// Opens the video editor on that folder's videos.
+    fn open_video_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.video_mode {
+            self.toggle_video_mode(window, cx);
+        }
+        if let Some(v) = self.video_editor.clone() {
+            v.update(cx, |v, cx| v.show_folder(dir, cx));
+        }
+        cx.notify();
+    }
+
+    fn video_paths(&self) -> (String, Vec<PathBuf>) {
+        match self.active_project() {
+            Some(p) => (p.name.clone(), p.repositories.iter().map(|r| r.path.clone()).chain(p.root.clone()).collect()),
+            None => (String::new(), Vec::new()),
+        }
+    }
+
+    pub(crate) fn toggle_video_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::plugins::enabled(crate::plugins::VIDEO_EDITOR) {
+            return;
+        }
+        self.video_offer = None;
+        if self.video_mode {
+            self.video_mode = false;
+            self.video_panel_active = false;
+            if let Some(v) = &self.video_editor {
+                v.update(cx, |v, _| v.close_studio());
+            }
+            self.focus_main(window, cx);
+            return cx.notify();
+        }
+        use crate::plugins::video_editor::editor::VideoEditor;
+        let (name, paths) = self.video_paths();
+        match self.video_editor.clone() {
+            Some(v) => v.update(cx, |v, cx| v.set_project(name, paths, cx)),
+            None => {
+                let v = cx.new(|cx| VideoEditor::new(name, paths, cx));
+                self.video_sub = Some(cx.subscribe_in(&v, window, |this, _, e, window, cx| this.on_video_event(e, window, cx)));
+                self.video_panel = Some(cx.new(|cx| crate::plugins::video_editor::panel::VideoPanel::new(v.clone(), cx)));
+                self.video_editor = Some(v);
+            }
+        }
+        self.video_mode = true;
+        if let Some(v) = &self.video_editor {
+            window.focus(&v.read(cx).focus);
+        }
+        cx.notify();
+    }
+
+    fn on_video_event(&mut self, e: &crate::plugins::video_editor::editor::EditorEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::plugins::video_editor::editor::EditorEvent;
+        match e {
+            EditorEvent::Exit => self.toggle_video_mode(window, cx),
+            EditorEvent::StudioOpened => {
+                self.terminal_visible = true;
+                self.video_panel_active = true;
+                cx.notify();
+            }
+            EditorEvent::Notice(t) => {
+                self.error = Some(t.clone().into());
+                cx.notify();
+            }
+            EditorEvent::SendToClaude { prompt, cwd, model, .. } => self.video_to_claude(prompt.clone(), cwd.clone(), model.clone(), window, cx),
+        }
+    }
+
+    /// Writes an editor request into the project's "Claude · Video" terminal (a new one if none is running).
+    fn video_to_claude(&mut self, prompt: PathBuf, cwd: PathBuf, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_visible = true;
+        self.video_panel_active = false;
+        let key = self.active_key();
+        let existing = self.terminals.get(&key).and_then(|t| t.tabs.iter().position(|v| v.read(cx).label.as_deref() == Some(VIDEO_CLAUDE_TAB) && !v.read(cx).has_exited()));
+        if let Some(ix) = existing {
+            let text = std::fs::read_to_string(&prompt).unwrap_or_default();
+            let view = self.terminals.get_mut(&key).map(|t| {
+                t.active = ix;
+                t.tabs[ix].clone()
+            });
+            if let Some(view) = view {
+                view.update(cx, |t, cx| {
+                    t.hidden = false;
+                    t.send_input(&format!("\x1b[200~{text}\x1b[201~\r"));
+                    cx.notify();
+                });
+                window.focus(&view.focus_handle(cx));
+            }
+            return cx.notify();
+        }
+        let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        let model = if !model.is_empty() && model.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') { format!(" --model {model}") } else { String::new() };
+        let line = format!("claude{model} \"$(<{})\"\r", q(&prompt));
+        if let Some(view) = self.spawn_terminal(Some(cwd), None, window, cx) {
+            view.update(cx, |t, cx| {
+                t.label = Some(VIDEO_CLAUDE_TAB.into());
+                t.send_input(&line);
+                cx.notify();
+            });
+            self.persist(cx);
+        }
+    }
+
+    /// The active project changed (or loaded): update the editor and, if it has video folders, offer it.
+    fn video_project_changed(&mut self, cx: &mut Context<Self>) {
+        let (name, paths) = self.video_paths();
+        if let Some(v) = self.video_editor.clone() {
+            v.update(cx, |v, cx| v.set_project(name, paths.clone(), cx));
+        }
+        self.video_offer = None;
+        let id = self.state.active_project.clone();
+        let (Some(id), true) = (id, crate::plugins::enabled(crate::plugins::VIDEO_EDITOR) && crate::plugins::setting(crate::plugins::VIDEO_EDITOR, "suggest") && !self.video_mode) else { return };
+        if self.video_declined.contains(&id) {
+            return;
+        }
+        let pid = id.clone();
+        self._video_task = Some(cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { !crate::plugins::video_editor::model::project_roots(&paths).is_empty() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if found && this.state.active_project.as_deref() == Some(pid.as_str()) && !this.video_mode {
+                    this.video_offer = Some(pid);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn render_video_offer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.video_offer.clone().filter(|id| self.state.active_project.as_deref() == Some(id.as_str()))?;
+        let name = self.active_project().map(|p| p.name.clone()).unwrap_or_default();
+        let chip = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .when(primary, |d| d.bg(theme::rgb(theme::BRAND_EDGE)).text_color(theme::rgb(0xffffff)).hover(|d| d.bg(theme::rgb(theme::ACCENT))))
+                .when(!primary, |d| d.text_color(theme::rgb(theme::TEXT_MUTED)).hover(|d| d.bg(theme::rgb(theme::HOVER))))
+                .child(label)
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(48.))
+                .right(px(16.))
+                .w(px(340.))
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .rounded(px(12.))
+                .bg(theme::rgb(0x202227))
+                .border_1()
+                .border_color(theme::rgb(0x33363d))
+                .shadow_lg()
+                .occlude()
+                .child(div().flex().items_center().gap(px(8.)).child(gpui::svg().path("icons/video-camera.svg").size(px(16.)).text_color(theme::rgb(theme::ACCENT))).child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Proyecto de video")))
+                .child(div().text_size(px(12.5)).text_color(theme::rgb(theme::TEXT_MUTED)).child(format!("{name} tiene carpetas de video (video-studio.json). ¿Abrirlo en el editor de video?")))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(chip("vo-open", "Abrir editor", true).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.toggle_video_mode(w, cx))))
+                        .child(chip("vo-later", "Ahora no", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.video_offer = None;
+                            cx.notify();
+                        })))
+                        .child(chip("vo-never", "No volver a preguntar", false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.video_declined.insert(id.clone());
+                            crate::plugins::video_editor::save_declined(&this.video_declined);
+                            this.video_offer = None;
+                            cx.notify();
+                        }))),
+                )
+                .into_any_element(),
+        )
+    }
 }

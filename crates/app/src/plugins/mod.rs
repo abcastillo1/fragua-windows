@@ -16,7 +16,7 @@
 //!
 //! Layout: one folder per built-in plugin, `plugins/<plugin>/mod.rs` with its `manifest()`, an
 //! `ABOUT` text for its page and its code (`media/`, `whatsapp/`, `google/`, `http/`,
-//! `clipboard/`, `two_factor/`, `passwords/`, `ssh/`, `ai_usage/`, `brave_fab/`, `website_blocker/`); `panel.rs` is the
+//! `clipboard/`, `two_factor/`, `passwords/`, `ssh/`, `ai_usage/`, `brave_fab/`, `website_blocker/`, `video_editor/`); `panel.rs` is the
 //! Plugins list in the sidebar and `detail.rs` the page each plugin opens in a tab. The host (workspace, launcher, MCP server) asks
 //! `plugins::enabled(id)` / `plugins::setting(id, key)` at each integration point.
 
@@ -31,6 +31,7 @@ pub mod panel;
 pub mod passwords;
 pub mod ssh;
 pub mod two_factor;
+pub mod video_editor;
 pub mod website_blocker;
 pub mod whatsapp;
 
@@ -51,9 +52,10 @@ pub const GOOGLE: &str = "google";
 pub const HTTP: &str = "http";
 pub const BRAVE_FAB: &str = "brave-fab";
 pub const PASSWORDS: &str = "passwords";
+pub const VIDEO_EDITOR: &str = "video-editor";
 
 /// Built-ins that start switched off (they need permissions and act in other apps).
-const DEFAULT_OFF: &[&str] = &[PASSWORDS];
+const DEFAULT_OFF: &[&str] = &[PASSWORDS, VIDEO_EDITOR];
 
 /// Turning these off only takes effect after this long.
 const OFF_DELAY_SECS: i64 = 24 * 3600;
@@ -195,12 +197,13 @@ pub fn builtins() -> Vec<Manifest> {
         ai_usage::manifest(),
         brave_fab::manifest(),
         website_blocker::manifest(),
+        video_editor::manifest(),
     ];
     all.into_iter().filter(|m| available(&m.id)).collect()
 }
 
 /// Built-ins that rely on macOS (Keychain, AVFoundation, Accessibility, AppleScript…).
-const MAC_ONLY: &[&str] = &[MEDIA, CLIPBOARD, PASSWORDS, BRAVE_FAB, WEBSITE_BLOCKER, TWO_FACTOR, GOOGLE];
+const MAC_ONLY: &[&str] = &[MEDIA, CLIPBOARD, PASSWORDS, BRAVE_FAB, WEBSITE_BLOCKER, TWO_FACTOR, GOOGLE, VIDEO_EDITOR];
 
 /// Whether the plugin can run on this OS (hidden and off where it can't).
 pub fn available(id: &str) -> bool {
@@ -257,6 +260,7 @@ pub fn about(id: &str) -> &'static str {
         HTTP => http::ABOUT,
         BRAVE_FAB => brave_fab::ABOUT,
         PASSWORDS => passwords::ABOUT,
+        VIDEO_EDITOR => video_editor::ABOUT,
         _ => "",
     }
 }
@@ -365,7 +369,7 @@ pub fn wanted(id: &str) -> bool {
 }
 
 fn is_builtin(id: &str) -> bool {
-    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB, PASSWORDS].contains(&id)
+    [MEDIA, WHATSAPP, TWO_FACTOR, SSH, AI_USAGE, WEBSITE_BLOCKER, CLIPBOARD, GOOGLE, HTTP, BRAVE_FAB, PASSWORDS, VIDEO_EDITOR].contains(&id)
 }
 
 /// Whether the plugin is active right now.
