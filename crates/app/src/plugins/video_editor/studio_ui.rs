@@ -610,85 +610,105 @@ impl VideoEditor {
         }
         let marks_n = s.saved.marks.len();
         let part_name = part.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-        let composer = div()
-            .flex_none()
+        let send_label = if marks_n > 0 { format!("Enviar {}", if marks_n == 1 { "la marca".to_string() } else { format!("{marks_n} marcas") }) } else { format!("Enviar sobre {part_name}") };
+        let chips = div().flex().flex_wrap().gap(px(6.)).children(QUICK.iter().enumerate().map(|(i, (label, txt))| {
+            let txt = *txt;
+            div()
+                .id(("st-quick", i))
+                .h(px(24.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .bg(theme::rgb(RAISE))
+                .border_1()
+                .border_color(theme::rgb(theme::BORDER))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(theme::rgb(theme::TEXT_MUTED))
+                .hover(|d| d.bg(theme::rgb(theme::HOVER)).text_color(theme::rgb(theme::TEXT)))
+                .child(*label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(s) = this.studio.as_mut() {
+                        let cur = s.note.read(cx).content.trim().to_string();
+                        let next = if cur.is_empty() { txt.to_string() } else { format!("{cur}\n{txt}") };
+                        s.note.update(cx, |n, cx| n.set_text(&next, cx));
+                    }
+                }))
+        }));
+        let models_seg = div().flex().p(px(2.)).gap(px(2.)).rounded(px(7.)).bg(theme::rgb(theme::APP_BG)).border_1().border_color(theme::rgb(theme::BORDER)).children(models().iter().map(|(id, label)| {
+            let on = s.model == *id;
+            let id = id.to_string();
+            div()
+                .id(SharedString::from(format!("st-model-{id}")))
+                .px(px(8.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .when(on, |d| d.bg(theme::rgb(theme::SELECTED)).text_color(theme::rgb(theme::TEXT)).font_weight(gpui::FontWeight::MEDIUM))
+                .when(!on, |d| d.text_color(theme::rgb(theme::TEXT_FAINT)).hover(|d| d.text_color(theme::rgb(theme::TEXT_MUTED))))
+                .child(*label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(s) = this.studio.as_mut() {
+                        s.model = id.clone();
+                    }
+                    cx.notify();
+                }))
+        }));
+        let review = div()
+            .id("st-review")
+            .h(px(26.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(theme::rgb(theme::TEXT_MUTED))
+            .hover(|d| d.bg(theme::rgb(theme::HOVER)).text_color(theme::rgb(theme::TEXT)))
+            .child(format!("Revisar {part_name}"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.review(cx)));
+        let send = div()
+            .id("st-send")
+            .h(px(26.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .bg(theme::rgb(theme::BRAND_EDGE))
+            .hover(|d| d.bg(theme::rgb(theme::ACCENT)))
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme::rgb(0xffffff))
+            .child(send_label)
+            .child(div().px(px(5.)).h(px(16.)).flex().items_center().rounded(px(4.)).bg(gpui::rgba(0xffffff26)).text_size(px(10.5)).font_weight(gpui::FontWeight::MEDIUM).child("⌘↵"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx)));
+        let card = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(12.))
-            .border_t_1()
+            .rounded(px(10.))
+            .bg(theme::rgb(RAISE))
+            .border_1()
             .border_color(theme::rgb(theme::BORDER))
-            .child(div().flex().flex_wrap().gap(px(6.)).children(QUICK.iter().enumerate().map(|(i, (label, txt))| {
-                let txt = *txt;
-                div()
-                    .id(("st-quick", i))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme::rgb(theme::BORDER))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(theme::rgb(theme::TEXT_MUTED))
-                    .hover(|d| d.text_color(theme::rgb(theme::TEXT)).border_color(theme::rgb(theme::TEXT_FAINT)))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(s) = this.studio.as_mut() {
-                            let cur = s.note.read(cx).content.trim().to_string();
-                            let next = if cur.is_empty() { txt.to_string() } else { format!("{cur}\n{txt}") };
-                            s.note.update(cx, |n, cx| n.set_text(&next, cx));
-                        }
-                    }))
-            })))
-            .child(
-                div()
-                    .min_h(px(70.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .bg(theme::rgb(RAISE))
-                    .border_1()
-                    .border_color(theme::rgb(theme::BORDER))
-                    .child(s.note.clone()),
-            )
+            .child(div().min_h(px(64.)).px(px(12.)).pt(px(10.)).pb(px(4.)).child(s.note.clone()))
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(px(8.))
-                    .child(div().flex().rounded(px(8.)).border_1().border_color(theme::rgb(theme::BORDER)).children(models().iter().map(|(id, label)| {
-                        let on = s.model == *id;
-                        let id = id.to_string();
-                        div()
-                            .id(SharedString::from(format!("st-model-{id}")))
-                            .px(px(8.))
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .when(on, |d| d.bg(theme::rgb(theme::SELECTED)).text_color(theme::rgb(theme::TEXT)))
-                            .when(!on, |d| d.text_color(theme::rgb(theme::TEXT_MUTED)))
-                            .child(*label)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(s) = this.studio.as_mut() {
-                                    s.model = id.clone();
-                                }
-                                cx.notify();
-                            }))
-                    })))
-                    .child(button("st-review", format!("Revisar {part_name}")).border_1().border_color(theme::rgb(theme::BORDER)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.review(cx))))
-                    .child(
-                        primary(
-                            "st-send",
-                            if marks_n > 0 { format!("Enviar {}", if marks_n == 1 { "la marca".to_string() } else { format!("{marks_n} marcas") }) } else { format!("Enviar sobre {part_name}") },
-                            true,
-                        )
-                        .flex_1()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx))),
-                    ),
-            )
-            .child(text(11., theme::TEXT_FAINT, "Se escribe en una terminal con Claude Code (⌘ Enter)"));
+                    .px(px(8.))
+                    .py(px(8.))
+                    .child(div().flex().items_center().gap(px(8.)).child(models_seg).child(text(11., theme::TEXT_FAINT, "Claude Code")))
+                    .child(div().flex().items_center().gap(px(4.)).child(review).child(send)),
+            );
+        let composer = div().flex_none().flex().flex_col().gap(px(10.)).p(px(12.)).border_t_1().border_color(theme::rgb(theme::BORDER)).child(chips).child(card);
         div().flex_1().min_h_0().flex().flex_col().child(list).child(composer).into_any_element()
     }
 
